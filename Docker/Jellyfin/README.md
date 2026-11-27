@@ -277,8 +277,10 @@ sign-ins only; running sessions stay until revoked in Dashboard -> Devices.
 
 **Help links:** side menu "Help Holy Grail" -> `https://wiki.holy-grail.ch/apps/jellyfin/` and "Holy Grail" -> `https://sso.holy-grail.ch/` (`Dockerfile`, `menuLinks`); sign-in page "Need help?" -> the same wiki page (signed-in wiki; only the account sign-up links the public guide) (`scripts/login-help.py`, tests `python3 -m unittest test_login_help`). Shown wherever the app loads Jellyfin's web client (browser, phone apps, Samsung/LG TV, desktop player); native apps (Android TV, Swiftfin, Findroid) ignore both.
 
-No Branding custom CSS is needed: in "Disable for all users" mode the plugin does the
+The password form needs no custom CSS: in "Disable for all users" mode the plugin does the
 hiding itself (it is the plugin's documented SSO-only mode).
+
+**Unlink is blocked; break-glass = shell on host.** Traefik on fastpi answers the unlink calls with 403 (`sso-unlink-block.yml`), `scripts/unlink-hide.py` (`--beta` for the beta) hides the Unlink buttons with Branding custom CSS.
 
 **Second layer, in Traefik on fastpi** (`HomeLab-FastPi` ->
 `Docker/Traefik/traefik/dynamic/jellyfin.yml`, router `jellyfin-password-login-block`):

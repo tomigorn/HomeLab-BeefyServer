@@ -1,0 +1,1 @@
+ul.space-y-4 > li.ring-gray-700:has(> div.w-12) > button { display: none !important; }

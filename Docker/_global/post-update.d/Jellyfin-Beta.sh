@@ -7,6 +7,7 @@ if want jellyfin-beta; then
   check jfb.no-webhooks '^0 hooks$' "$(jfb_conf 'grep -c "<HookConfig>" /config/data/plugins/configurations/Jellyfin.Webhooks.xml || true') hooks"
   check jfb.no-library-writes '^0$' "$(jfb_conf 'cat /config/data/root/default/*/options.xml' | grep -cE '<(EnableRealtimeMonitor|EnableTrickplayImageExtraction|SaveLocalMetadata|EnableChapterImageExtraction)>true<')"
   check jfb.no-seerr '^false( false)*$' "$(jfb_conf 'sed -n "s/.*<SeerrEnabled>\(.*\)<\/SeerrEnabled>.*/\1/p" /config/data/plugins/configurations/Moonfin.Server.xml' | xargs)"
+  check jfb.unlink-hide '/\* hg: unlink-hide \*/ #oidc-admin-panel button\.button-delete, .*\[data-oidc-status-text\]' "$(curl -s -m 10 http://127.0.0.1:8196/Branding/Css 2>&1)"
   check jfb.no-timed-tasks '^no timed triggers$' "$(cd "$JFB_DIR/scripts" && python3 beta_tasks.py --check 2>&1 | tail -1)"
   check jfb.own-server-id '^own$' "$(a=$(curl -s -m 5 http://127.0.0.1:8196/System/Info/Public | jq -r .Id); b=$(curl -s -m 5 http://127.0.0.1:8096/System/Info/Public | jq -r .Id); [ -n "$a" ] && [ "$a" != "$b" ] && echo own || echo "same or down")"
   check jfb.admin-and-key '^api key ok, beta-admin ok$' "$(cd "$JFB_DIR/scripts" && python3 beta_admin.py --check 2>&1 | tail -1)"
