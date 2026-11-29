@@ -782,7 +782,7 @@ Why this shape:
   the house does Dolby Vision.
 - **Golden Rule**: x265 only for HDR/4K (`x265 (no HDR/DV)` −50000000); 1080p stays x264,
   which direct-plays everywhere. Not applied to the anime profiles.
-- **Unwanted**: BR-DISK, LQ groups, 3D, AV1, upscaled, extras-only releases (Radarr: own `Extras: only`, Sonarr: TRaSH `Extras`), generated HDR, … −50000000.
+- **Unwanted**: BR-DISK, LQ groups, 3D, AV1, upscaled, extras-only releases (Radarr: own `Extras: only`, Sonarr: TRaSH `Extras`), generated HDR, … −50000000. AV1 rejected: Sony and Apple TV can't decode it, 4K transcode measured 1.07× (2026-11-29).
 - **Languages**: see [Release scoring](#release-scoring) and [Languages](#languages) — the same scores in every profile.
 - Renamed 2026-10-27 from `Any quality - old & rare (upgrades to 4K)`: behaviour, IDs and scores unchanged; "Any quality" below means this profile (and its `- English original` twin). Scripts and Recyclarr match it by the new name.
 - **Old and rare titles**<a id="old-and-rare-titles"></a>: the 4K profiles allow nothing below 1080p, so a film that only exists on DVD (e.g. *The Ring Thing*, 2004) is rejected. `4K preferred · older versions allowed` (Radarr and Sonarr) has every custom format and score of the default (languages, rejects, HDR rules, Golden Rule), but allows SDTV/DVD up to 2160p and upgrades until Bluray-2160p / WEB 2160p. Quality `Unknown` (e.g. `Title (2004) [XVID]`, no source in the name) is allowed but ranks lowest and is upgraded by any known quality; the same holds for the Swiss German profile. Not allowed: CAM/TS/screener, DVD-R/BR-DISK images, remuxes, Raw-HD. Its twin `… - English original` has `Language: Original + English` at 0, like the 4K twin.
