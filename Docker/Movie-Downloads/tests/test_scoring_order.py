@@ -986,6 +986,20 @@ class AnimeQualities(unittest.TestCase):
                     self.assertFalse([q for q in self.qualities(app, PROFILES[app][kind])[1] if "Remux" in q])
 
 
+class SeriesBluray4k(unittest.TestCase):
+    """2026-11-29 owner: older series exist in 4K only on disc (Westworld S01), so the series 4K profiles allow Bluray-2160p encodes below WEB 2160p; no remux."""
+
+    def test_series_4k_profiles_allow_bluray_encodes_below_web(self):
+        for name in (PROFILES["sonarr"]["4k"], PROFILES["sonarr"]["4k"] + TWIN):
+            with self.subTest(profile=name):
+                inst = CFG["sonarr"]["series"]
+                p = next(q for q in inst["quality_profiles"] if q.get("name") == name)
+                self.assertEqual([q["name"] for q in p.get("qualities") or []], ["WEB 2160p", "Bluray-2160p", "WEB 1080p"])
+                flat = [x for q in p["qualities"] for x in (q.get("qualities") or [q["name"]])]
+                self.assertFalse([q for q in flat if "Remux" in q])
+                self.assertEqual(p["upgrade"]["until_quality"], "WEB 2160p")
+
+
 class QualitySizes(unittest.TestCase):
     """2026-11-15: TRaSH's series minimum for Bluray-1080p (50.4 MB/min) rejected normal anime Blu-ray encodes (x265 10-bit, ~18 MB/min),
     so only bloated packs passed. Sonarr 4 has one size table for all profiles: Bluray-1080p gets the WEB 1080p floor (15)."""
