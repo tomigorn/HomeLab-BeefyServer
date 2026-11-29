@@ -919,8 +919,8 @@ sonarr:
     quality_profiles:
       # DEFAULT profile. TRaSH "WEB-2160p (Combined)": WEB 2160p first, WEB 1080p as
       # the lower tier, so a series that has no 4K release gets 1080p now and is
-      # upgraded to 4K when one appears. Mirrors the movie profile; WEB rather than
-      # Bluray because TV is released on WEB first and Bluray TV encodes are rare.
+      # upgraded to 4K when one appears. Bluray-2160p encodes (no remux) rank below WEB 2160p:
+      # older series exist in 4K only on disc (Westworld S01, owner 2026-11-29).
       # Sonarr has no profile language: `Language: Not Original` (-50000000) is what
       # rejects a release without the original audio.
       - trash_id: c4cadd6b35b95f62c3d47a408e53e2f7  # WEB-2160p (Combined)
@@ -936,6 +936,12 @@ sonarr:
           until_quality: WEB 2160p
           until_score: 25000000
         min_upgrade_format_score: 25
+        qualities:
+          - name: WEB 2160p
+            qualities: [WEBRip-2160p, WEBDL-2160p]
+          - name: Bluray-2160p
+          - name: WEB 1080p
+            qualities: [WEBRip-1080p, WEBDL-1080p]
 
       # Same profile for English-original titles (scripts/language-policy.sh switches them).
       # `Language: Original + English` stays 0: on an English title it fires on any extra dub.
@@ -950,6 +956,12 @@ sonarr:
           until_quality: WEB 2160p
           until_score: 20000000
         min_upgrade_format_score: 25
+        qualities:
+          - name: WEB 2160p
+            qualities: [WEBRip-2160p, WEBDL-2160p]
+          - name: Bluray-2160p
+          - name: WEB 1080p
+            qualities: [WEBRip-1080p, WEBDL-1080p]
 
       # Old and rare series, picked per request in Seerr (see the Radarr profile).
       - trash_id: c4cadd6b35b95f62c3d47a408e53e2f7  # WEB-2160p (Combined)
