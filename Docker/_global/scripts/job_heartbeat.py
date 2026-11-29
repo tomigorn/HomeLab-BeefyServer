@@ -20,6 +20,10 @@ MULTI = {"TimersCalendar", "TimersMonotonic"}
 UNITS = {"us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3, "s": 1, "sec": 1, "min": 60, "m": 60, "h": 3600, "hr": 3600, "d": 86400, "w": 604800, "month": 2629800, "y": 31557600}
 ITERATIONS = 10
 SCOPES = [("system", ["systemctl"]), ("user", ["systemctl", "--user"])]
+RUNNING = ("activating", "active", "deactivating", "reloading")
+# Timers with the same AccuracySec fire in the same second, so a short job is often still running when sampled.
+SETTLE_SECONDS = 10
+SETTLE_STEP = 2
 
 
 def parse_show(text):
@@ -95,11 +99,25 @@ def timer_period(props, run, gaps):
     return min(periods) if periods else None
 
 
+def own_unit(cgroup_text):
+    path = cgroup_text.strip().splitlines()[-1].rpartition(":")[2] if cgroup_text.strip() else ""
+    name = path.rstrip("/").rpartition("/")[2]
+    return name if name.endswith(".service") else None
+
+
+def query_services(run, base, units):
+    out = {}
+    if units:
+        for b in parse_show(run(base + ["show", "--no-pager", "-p", PROPS_SERVICE] + units)):
+            out[b.get("Id")] = b
+    return out
+
+
 def esc(value):
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def build(host, scopes, run, state, now, now_mono, boot_time, meta=True):
+def build(host, scopes, run, state, now, now_mono, boot_time, meta=True, self_unit=None, sleep=time.sleep):
     gaps = dict(state.get("_gaps", {}))
     new_state = {"_gaps": gaps}
     series = {n: [] for n in ("success", "result", "first", "age", "failed")}
@@ -109,10 +127,15 @@ def build(host, scopes, run, state, now, now_mono, boot_time, meta=True):
         mine = new_state.setdefault(scope, {})
         timers = [b for b in parse_show(run(base + ["show", "*.timer", "--no-pager", "-p", PROPS_TIMER])) if b.get("ActiveState") == "active" and b.get("Unit", "").endswith(".service")]
         units = sorted({b["Unit"] for b in timers})
-        svc = {}
-        if units:
-            for b in parse_show(run(base + ["show", "--no-pager", "-p", PROPS_SERVICE] + units)):
-                svc[b.get("Id")] = b
+        svc = query_services(run, base, units)
+        waited = 0
+        while waited < SETTLE_SECONDS:
+            busy = [u for u in units if u != self_unit and svc.get(u, {}).get("ActiveState") in RUNNING]
+            if not busy:
+                break
+            sleep(SETTLE_STEP)
+            waited += SETTLE_STEP
+            svc.update(query_services(run, base, busy))
         periods = {}
         for t in timers:
             p = timer_period(t, run, gaps)
@@ -124,12 +147,15 @@ def build(host, scopes, run, state, now, now_mono, boot_time, meta=True):
             rec.setdefault("first_seen", now)
             b = svc.get(unit, {})
             mono = int(b.get("ExecMainExitTimestampMonotonic", "0") or 0)
-            running = b.get("ActiveState") in ("activating", "active", "deactivating", "reloading")
+            running = b.get("ActiveState") in RUNNING
             ran = mono > 0 and not running
             ok = ran and b.get("Result") == "success" and b.get("ExecMainCode") == "1" and b.get("ExecMainStatus") == "0"
             failed_run = (b.get("Result", "success") != "success" or b.get("ActiveState") == "failed") or (ran and not ok)
-            if ok:
-                finished = now - (now_mono - mono / 1e6)
+            if unit == self_unit and running:
+                rec["last_success"] = now
+                failed_run = False
+            elif ok:
+                finished = min(now, now - (now_mono - mono / 1e6))
                 rec["last_success"] = max(finished, rec.get("last_success", 0))
             mine[unit] = rec
             lbl = f'host="{host}",scope="{scope}",unit="{esc(unit)}"'
@@ -197,7 +223,12 @@ def main():
     ap.add_argument("--no-meta", action="store_true", help="leave out HELP/TYPE lines (beefy's file is merged with fastpi's by node-exporter)")
     args = ap.parse_args()
     now, now_mono = time.time(), time.monotonic()
-    text, new_state = build(args.host, SCOPES, run_cmd, load_state(args.state), now, now_mono, now - time.clock_gettime(time.CLOCK_BOOTTIME), not args.no_meta)
+    try:
+        with open("/proc/self/cgroup") as f:
+            me = own_unit(f.read())
+    except OSError:
+        me = None
+    text, new_state = build(args.host, SCOPES, run_cmd, load_state(args.state), now, now_mono, now - time.clock_gettime(time.CLOCK_BOOTTIME), not args.no_meta, me)
     write_atomic(args.state, json.dumps(new_state, indent=1, sort_keys=True))
     write_atomic(args.out, text)
 

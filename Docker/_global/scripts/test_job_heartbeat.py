@@ -141,7 +141,7 @@ class Parse(unittest.TestCase):
 class Collect(unittest.TestCase):
     def build(self, state=None, failed=FAILED):
         runner = fake_runner(failed)
-        text, new = hb.build("fastpi", [("system", ["systemctl"])], runner, state or {}, NOW, NOW_MONO, BOOT)
+        text, new = hb.build("fastpi", [("system", ["systemctl"])], runner, state or {}, NOW, NOW_MONO, BOOT, sleep=lambda s: None)
         return metrics(text), new, runner, text
 
     def key(self, name, unit, scope="system"):
@@ -228,11 +228,11 @@ class Collect(unittest.TestCase):
         n = sum(1 for c in runner.calls if c[0] == "systemd-analyze")
         self.assertEqual(n, 2)
         runner2 = fake_runner()
-        hb.build("fastpi", [("system", ["systemctl"])], runner2, new, NOW, NOW_MONO, BOOT)
+        hb.build("fastpi", [("system", ["systemctl"])], runner2, new, NOW, NOW_MONO, BOOT, sleep=lambda s: None)
         self.assertEqual(sum(1 for c in runner2.calls if c[0] == "systemd-analyze"), 0)
 
     def test_no_meta_drops_help_and_type_lines(self):
-        text, _ = hb.build("beefy", [("system", ["systemctl"])], fake_runner(), {}, NOW, NOW_MONO, BOOT, meta=False)
+        text, _ = hb.build("beefy", [("system", ["systemctl"])], fake_runner(), {}, NOW, NOW_MONO, BOOT, meta=False, sleep=lambda s: None)
         self.assertNotIn("# HELP", text)
         self.assertNotIn("# TYPE", text)
         self.assertIn('systemd_job_last_result{host="beefy"', text)
@@ -241,6 +241,44 @@ class Collect(unittest.TestCase):
         _, _, _, text = self.build()
         series = [l.rsplit(" ", 1)[0] for l in text.splitlines() if l and not l.startswith("#")]
         self.assertEqual(len(series), len(set(series)))
+
+    def test_own_unit_counts_as_succeeding_now(self):
+        old = SERVICES["minutely.service"]
+        runner = fake_runner()
+        text, new = hb.build("fastpi", [("system", ["systemctl"])], runner, {}, NOW, NOW_MONO, BOOT, self_unit="minutely.service", sleep=lambda s: None)
+        m = metrics(text)
+        self.assertEqual(SERVICES["minutely.service"], old)
+        self.assertEqual(m[self.key("systemd_job_last_success_timestamp_seconds", "minutely.service")], NOW)
+        self.assertEqual(m[self.key("systemd_job_last_result", "minutely.service")], 0)
+        self.assertEqual(new["system"]["minutely.service"]["last_success"], NOW)
+
+    def test_short_job_running_at_sample_time_is_waited_for(self):
+        old = SERVICES["minutely.service"]
+        done = dict(Result="success", ActiveState="inactive", ExecMainCode="1", ExecMainStatus="0", ExecMainExitTimestampMonotonic=str(int((NOW_MONO + 1) * 1e6)))
+        sleeps = []
+
+        def sleep(s):
+            sleeps.append(s)
+            SERVICES["minutely.service"] = done
+
+        try:
+            text, _ = hb.build("fastpi", [("system", ["systemctl"])], fake_runner(), {}, NOW, NOW_MONO, BOOT, sleep=sleep)
+        finally:
+            SERVICES["minutely.service"] = old
+        m = metrics(text)
+        self.assertEqual(len(sleeps), 1)
+        self.assertEqual(m[self.key("systemd_job_last_success_timestamp_seconds", "minutely.service")], NOW)
+
+    def test_long_running_job_is_waited_for_only_briefly(self):
+        sleeps = []
+        state = {"system": {"minutely.service": {"last_success": NOW - 50, "first_seen": NOW - 999}}}
+        text, _ = hb.build("fastpi", [("system", ["systemctl"])], fake_runner(), state, NOW, NOW_MONO, BOOT, sleep=sleeps.append)
+        self.assertLessEqual(sum(sleeps), hb.SETTLE_SECONDS)
+        self.assertEqual(metrics(text)[self.key("systemd_job_last_success_timestamp_seconds", "minutely.service")], NOW - 50)
+
+    def test_own_unit_from_cgroup(self):
+        self.assertEqual(hb.own_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/job-heartbeat.service\n"), "job-heartbeat.service")
+        self.assertIsNone(hb.own_unit("0::/user.slice/user-1000.slice/session-4.scope\n"))
 
 
 class Files(unittest.TestCase):
