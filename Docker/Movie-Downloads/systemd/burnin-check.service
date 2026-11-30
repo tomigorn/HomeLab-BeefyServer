@@ -1,0 +1,21 @@
+[Unit]
+Description=Burnt-in check of new downloads: corner logo or burnt-in subtitles = blocklist and search again, file kept (README Burnt-in check)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/dlpool
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+# root for docker only; ffmpeg runs as Jellyfin's uid in a throw-away container of the Jellyfin image, no network, the pool read-only
+Type=oneshot
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/burnin-check.py run
+ExecStopPost=-/usr/bin/docker rm -f burnin-check
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/buntu/.local/state/movie-downloads /run/lock
+UMask=0022
