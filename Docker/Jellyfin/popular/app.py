@@ -180,12 +180,12 @@ class Config:
 
 
 def seerr_status(kind, season, media):
-    """None, available, requested, declined, removed (requested once, gone again)."""
+    """None, available, requested, declined, removed (requested once, gone again); a series without season = the whole series (suggestion lists)."""
     if not media:
         return None
     status = media.get("status")
     reqs = media.get("requests") or []
-    if kind == "tv":
+    if kind == "tv" and season is not None:
         status = {s.get("seasonNumber"): s.get("status") for s in media.get("seasons") or []}.get(season)
         reqs = [r for r in reqs if any(s.get("seasonNumber") == season for s in r.get("seasons") or [])]
     if status == 5:
@@ -1122,7 +1122,7 @@ class Core:
         now = self.clock()
         entries = {}
         for x, e in self.allow().items():
-            st = seerr_status(e["kind"], e["season"], media.get(f"{e['kind']}/{e['tmdb']}"))
+            st = seerr_status(e["kind"], None if e.get("all") else e["season"], media.get(f"{e['kind']}/{e['tmdb']}"))
             st = "owned" if st == "available" else "requested" if st == "requested" or e["ref"] in recent else "declined" if st == "declined" else "requestable"
             entries[x] = {"state": st, "badge": badge(e["kind"], e["tmdb"], rs, now) if st == "requested" else None}
         return 200, {"limit": self.cfg.limit, "days": self.cfg.days, "left": left, "dailyFull": today >= self.cfg.daily_max, "entries": entries}
@@ -1240,7 +1240,7 @@ class Core:
 
     def send(self, user, entry, mode, check, log, create_service=True):
         details = self.seerr("GET", f"/api/v1/{entry['kind']}/{entry['tmdb']}?language=en")
-        st = seerr_status(entry["kind"], entry["season"], details.get("mediaInfo"))
+        st = seerr_status(entry["kind"], None if entry.get("all") else entry["season"], details.get("mediaInfo"))
         if st in ("available", "requested", "declined"):
             state = "owned" if st == "available" else st
             self.audit(**log, decision=f"refused: {state}")
@@ -1258,7 +1258,7 @@ class Core:
         try:
             payload = {"mediaType": entry["kind"], "mediaId": entry["tmdb"]}
             if entry["kind"] == "tv":
-                payload["seasons"] = [entry["season"]]
+                payload["seasons"] = "all" if entry.get("all") else [entry["season"]]
             if mode == "now":
                 tag = self.now_tag(entry["kind"])
                 if tag is None:

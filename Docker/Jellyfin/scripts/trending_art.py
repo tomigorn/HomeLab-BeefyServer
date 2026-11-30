@@ -64,6 +64,7 @@ GEMS = ("#059669", "#02241c")
 USER = ("#c026d3", "#2a0533")
 # region rows (region-rows.py)
 REGION = ("#0d9488", "#0b1f3a")
+SUGGEST = {"suggest-horror-tv": ("#991b1b", "#14040a"), "suggest-intriguing-tv": ("#b45309", "#1f1206")}
 OTHER = ("#6d4bb8", "#140f2a")
 TILE = ("#3b2f8f", "#0a0918")
 
@@ -126,6 +127,8 @@ def palette(key):
         return tuple(map(rgb, USER))
     if (key or "").startswith("region-"):
         return tuple(map(rgb, REGION))
+    if (key or "").startswith("suggest-"):
+        return tuple(map(rgb, SUGGEST.get(key, OTHER)))
     return tuple(map(rgb, OTHER))
 
 

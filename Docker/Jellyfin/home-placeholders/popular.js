@@ -178,7 +178,8 @@
     var url = posterUrl(it, lang);
     if (url) poster.style.backgroundImage = 'url("' + url + '")';
     else poster.appendChild(el(doc, "div", "hssTopNoPoster", name));
-    if (it.k === "tv" && it.s) poster.appendChild(el(doc, "div", "hssTopSeason", tr(lang, "season") + it.s));
+    // a: suggestion lists request the whole series, so no season
+    if (it.k === "tv" && it.s && !it.a) poster.appendChild(el(doc, "div", "hssTopSeason", tr(lang, "season") + it.s));
     c.appendChild(poster);
     if (entry.jf) {
       // Play on TV (details.js, window.HssPlayTv): the native card icon; its click handler keeps the card link from opening.
