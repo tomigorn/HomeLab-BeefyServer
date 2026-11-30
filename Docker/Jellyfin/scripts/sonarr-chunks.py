@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Chunk requests of big seasons (over 30 episodes, chunks of 25) from the Popular pages: the internet-facing popular sidecar only queues them, this job does the Sonarr part.
 Queue: /srv/appdata/jellyfin-popular-chunks/<ms>-<hex>.json (written by jellyfin-popular). Each record is checked against the published allow-list (entry, offered season, chunk bounds, ref); anything else is dropped.
-Per chunk: the series is added to Sonarr the way Seerr adds one (Seerr's Sonarr settings: profile, root folder, series type, tags; anime by the TMDB keyword) but unmonitored (addOptions.monitor none: Sonarr unmonitors the series and every episode), then, once Sonarr finished the add, exactly the chunk's episodes are monitored and searched (EpisodeSearch).
+Per chunk: the series is added to Sonarr the way Seerr adds one (Seerr's Sonarr settings: profile, root folder, series type, tags; anime by the TMDB keyword) with every season and episode unmonitored and no new items (addOptions.monitor none, monitorNewItems none); once Sonarr finished the add the series is monitored again (Sonarr unmonitors a series added with monitor none), so RSS later picks up the chunk's episodes that had no release at the first search.
+Then exactly the chunk's episodes are monitored and searched (EpisodeSearch). A series already in Sonarr (Seerr, an earlier chunk) is never changed or unmonitored: only the chunk's episodes are monitored (download-now adds its tag).
 download-now (⚡) puts Sonarr's download-now tag on the series. Result per chunk in /srv/appdata/jellyfin-popular/chunks.json (requested / owned / failed + why), read by the sidecar for the card state; a failed chunk can be asked again.
 Usage: sonarr-chunks.py [--dry-run] [--refresh]   (--refresh: file counts of the requested chunks, all there = owned). Never prints API keys.
 Unit: jellyfin-chunks.path (a file in the queue) -> jellyfin-chunks.service."""
@@ -144,7 +145,7 @@ def ensure_series(sonarr, settings, e, mode, say):
     if not look:
         raise Failed(f"Sonarr lookup found no TVDB {e['tvdb']}")
     body = dict(look, **add_profile(settings, bool(e.get("anime"))))
-    body.update(monitored=False, monitorNewItems="none", seasons=[{"seasonNumber": x["seasonNumber"], "monitored": False} for x in look.get("seasons") or []],
+    body.update(monitored=True, monitorNewItems="none", seasons=[{"seasonNumber": x["seasonNumber"], "monitored": False} for x in look.get("seasons") or []],
                 addOptions={"monitor": "none", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False, "ignoreEpisodesWithFiles": True})
     if tag is not None:
         body["tags"] = body["tags"] + [tag]
@@ -154,12 +155,20 @@ def ensure_series(sonarr, settings, e, mode, say):
 
 
 def wait_added(sonarr, sid, sleep):
-    """Sonarr applies addOptions (monitor none) after its first refresh and then drops them; monitoring before that would be undone."""
+    """The series once Sonarr applied addOptions (monitor none, after its first refresh, then dropped); monitoring before that would be undone."""
     for _ in range(EPISODE_POLLS):
-        if not (sonarr("GET", f"/series/{sid}") or {}).get("addOptions"):
-            return
+        s = sonarr("GET", f"/series/{sid}") or {}
+        if not s.get("addOptions"):
+            return s
         sleep(EPISODE_POLL_S)
     raise Failed("Sonarr did not finish adding the series")
+
+
+def monitor_new(sonarr, s):
+    """A series this job added: monitored (Sonarr's monitor none unmonitored it), seasons as they are (unmonitored), no new items."""
+    if s.get("monitored") and s.get("monitorNewItems") == "none":
+        return s
+    return sonarr("PUT", f"/series/{s['id']}", dict(s, monitored=True, monitorNewItems="none"))
 
 
 def season_episodes(sonarr, sid, season, sleep, wait):
@@ -174,7 +183,7 @@ def season_episodes(sonarr, sid, season, sleep, wait):
 def request_chunk(sonarr, settings, e, rec, first, last, sleep, say):
     s, new = ensure_series(sonarr, settings, e, rec["mode"], say)
     if new:
-        wait_added(sonarr, s["id"], sleep)
+        s = monitor_new(sonarr, wait_added(sonarr, s["id"], sleep))
     eps = [x for x in season_episodes(sonarr, s["id"], rec["season"], sleep, new) if first <= (x.get("episodeNumber") or 0) <= last]
     if not eps:
         raise Failed(f"Sonarr has no episodes {first}-{last} of season {rec['season']}")
