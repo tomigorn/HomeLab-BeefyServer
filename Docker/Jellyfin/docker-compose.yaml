@@ -131,7 +131,8 @@ services:
       interval: 60s
       timeout: 5s
       retries: 3
-    mem_limit: 64m
+    # 128m: the Popular tabs (tabs-*.json) and details.json of about 3,000 titles parsed in memory
+    mem_limit: 128m
     pids_limit: 64
     logging:
       driver: "json-file"
