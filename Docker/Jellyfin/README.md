@@ -662,6 +662,26 @@ For a title you are no longer interested in: it leaves Continue watching, nothin
 | Netflix rows per season | Netflix lists a show once per ranked season (Lupin Part 1, 3, 4): `popular.py` keeps each title once at its best rank, with that entry's season, and closes the ranks up (fewer than 10 shows is possible: no refill from other sources) | |
 | Netflix title → TMDB id | Seerr search, exact title (also original title), most popular of the type; series season from Netflix's season name (`Season 4`, a TMDB season name, `Limited Series` = the only season, else the latest aired). Wrong or missing match: `scripts/popular-overrides.tsv` (`kind<TAB>Netflix title<TAB>TMDB id`) | |
 
+### Suggestion lists (2026-11-30)
+Two series rows on the **Popular shows** page after the genre rows and two collections in Collections & Trending (TV, Moonfin); not on the home. Suggestions only: nothing is downloaded in advance. Spec `docs/specs/suggestion-lists.md`.
+
+| | Intriguing shows / Spannende Serien | Horror & thriller series / Horror- & Thriller-Serien |
+|---|---|---|
+| Row id / collection | `suggest-intriguing-tv` / "Intriguing shows" | `suggest-horror-tv` / "Horror & thriller series" |
+| Genres (any of) | crime, thriller, mystery, drama, sci-fi & fantasy | horror, mystery, thriller |
+| IMDb cutoff | ≥ 6.4, ≥ 5,000 votes | ≥ 6.0, ≥ 2,000 votes |
+
+| | |
+|---|---|
+| Candidates | Seerr TMDB discover per region CH, DE, GB, US, SE, NO, DK (every provider of the region, any original language, `first_air_date.desc`, aired by today), read 5 pages per region per round until both lists hold 50 (at most `POP_SUGGEST_PAGES` 200 pages per region); a list only takes titles at or after the oldest date every unfinished region has reached |
+| Filters | IMDb rating and votes from MDBList; genre = a TMDB genre id of the discover result (crime 80, mystery 9648, drama 18, sci-fi & fantasy 10765) or an MDBList genre name (TMDB has no horror or thriller genre for series); subscription = `flatrate` in one of the regions in the title's Seerr details (`subs` in the details cache) |
+| Order, size | first air date, newest first; 50 each; a title may be in both. Owned = the real item, missing = placeholder with the band and 🌙 / ⚡ |
+| Requests | allow-list entry with `"all": true` (ref `tv/<id>/s<n>/all`): Seerr request for the whole series (`seasons: "all"`, existing language profiles); same limits, audit and paths as the other rows (page, TV clip, Moonfin facade: any season list = the whole series). The release check is the latest aired season's, as for the other series rows. No season badge on the card |
+| Refresh | built once per 20 h (`SUGGEST_TTL`) in the normal run (04:39, 22:20); release checks after all other rows, inside `POP_SEARCH_MAX` (300); a failed build keeps the last lists (`suggestions: skipped this run`) |
+| MDBList | batch lookup `POST /tmdb/show` (200 ids per request), ratings cached per title for 7 days in the state (`mdblist.ratings`). Free plan 1,000 requests per UTC day (reset 01:00 CET); own cap `POP_MDBLIST_DAILY_MAX` 800, counted in the state (`mdblist.n`, the account's own count from `GET /user` when higher; `/user` does not count). Cap reached or HTTP 429 = cached ratings only, titles without one wait for the next day; dry runs make no MDBList request. Key `secrets/mdblist.apikey` (buntu, 0600), only in the request URL, never logged |
+| Limits shown | Seerr bar chip **MDBList** (Seerr README "Indexer bar"); metrics `jf_popular_mdblist_requests`, `jf_popular_mdblist_limit`; fastpi `JellyfinPopularMdblistNearLimit` at ≥ 90 % (digest) |
+| Measured 2026-11-30 | build 54 s, 350 discover pages, 2,150 titles, 10 MDBList requests (cold cache); 49 of 50 per list with a release found on the first run |
+
 ### Release check (never grabs)
 
 | | |
@@ -671,7 +691,7 @@ For a title you are no longer interested in: it leaves Continue watching, nothin
 | Throttle | ≤ `POP_SEARCH_MAX` (300) searches per run, `POP_SEARCH_DELAY` 2 s apart; only the 10 listed titles of each row are looked up and checked. A check is cached per title and shared by every row it is in; what the budget leaves unchecked is checked the next run (22:20 / 04:39) |
 | Errors | one title failing (Seerr/TMDB error, timeout) is skipped for this run and keeps its cached details, so its button stays; more than 20 % of the lookups (at least 4) failing = the run fails and the published lists and allow-list stay as they were. fastpi alerts `JellyfinPopularFailed` (success 0) and `JellyfinPopularStale` (no run for 2 days), HomeLab-FastPi `Docker/grafana/prometheus/rules/jellyfin-popular.yml` |
 | Cache | `~/.local/state/jellyfin-popular.json`: no release → again the next night (20 h), found → weekly, owned → never; a title whose release shows up flips to the buttons on that run; lists and TMDB details rebuilt weekly. Search budget used up: a found title keeps its old check date; not re-checked for 14 days = no longer offered |
-| Metrics | `~/.local/state/jellyfin-popular.prom` (atomic, every run incl. failure, not `--dry-run`): `jf_popular_last_run_timestamp_seconds`, `jf_popular_last_run_success` (1/0), `jf_popular_errors` (titles skipped this run), `jf_popular_items{list}`, `jf_popular_items_available{list}` (release found or owned; lists `home-shows`, `home-movies`, `service-*-movie|tv`, `genre-*-movie|tv`), `jf_popular_searches_total`; fastpi `beefy-idle-pull` copies it |
+| Metrics | `~/.local/state/jellyfin-popular.prom` (atomic, every run incl. failure, not `--dry-run`): `jf_popular_last_run_timestamp_seconds`, `jf_popular_last_run_success` (1/0), `jf_popular_errors` (titles skipped this run), `jf_popular_items{list}`, `jf_popular_items_available{list}` (release found or owned; lists `home-shows`, `home-movies`, `service-*-movie|tv`, `genre-*-movie|tv`, `suggest-*-tv`), `jf_popular_searches_total`, `jf_popular_mdblist_requests` / `jf_popular_mdblist_limit` (MDBList account, today); fastpi `beefy-idle-pull` copies it |
 | Schedule | user timer `jellyfin-popular.timer` 04:39 (maintenance window) and 22:20 (only when beefy is awake for night downloads; never wakes it). Netflix list fetched only when a new week is due (Tuesday) |
 
 ### Requests: backend and threat model
@@ -704,14 +724,14 @@ Any signed-in Jellyfin user may press a button; no Seerr login or `streaming-req
 | Backend | `sudo docker compose up -d --no-deps popular`, after a code change (`popular/*.py`, a mounted dir: `up -d` keeps the running process) `sudo docker compose restart popular`; `curl -s localhost:8097/hss-popular/health` |
 | Timer | `cp systemd/jellyfin-popular.* ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now jellyfin-popular.timer` |
 | Audit | `sudo tail /srv/appdata/jellyfin-popular-state/audit.jsonl`; refusal counters `sudo docker exec jellyfin-popular python3 -c 'import sqlite3; print(sqlite3.connect("/state/state.db").execute("select * from rejects").fetchall())'` |
-| Tests | `cd scripts && python3 -m unittest test_popular test_popular_ui test_tmdb_details test_upcoming_popularity test_injector_lock`; `cd popular && python3 -m unittest test_app`; JS: `node --test popular.test.mjs details.test.mjs play-on-tv.test.mjs home-layout.test.mjs` in `home-placeholders/` (same docker command as above). `test_studio_logos` needs Pillow (`python3-pil`, installed on beefy), else that test is skipped |
+| Tests | `cd scripts && python3 -m unittest test_popular test_suggest_lists test_popular_ui test_tmdb_details test_upcoming_popularity test_injector_lock`; `cd popular && python3 -m unittest test_app`; JS: `node --test popular.test.mjs details.test.mjs play-on-tv.test.mjs home-layout.test.mjs` in `home-placeholders/` (same docker command as above). `test_studio_logos` needs Pillow (`python3-pil`, installed on beefy), else that test is skipped |
 
 ## Native TV: Collections & Trending (2026-10-29)
 The Popular lists on the TV apps, which cannot run the injected page. Same lists as Popular movies and shows, as normal Jellyfin collections with placeholder titles.
 
 | Where | What |
 |---|---|
-| TV, phone apps | Media / My media → **Collections & Trending** → a list (grid: `Top 10 Switzerland · Movies`, `· Shows`, one per service, one per genre, `Coming soon` (sort title `90 …`), `Hidden Gems` (`91 …`), then the real collections; a real collection whose name starts with a number sorts among the numbered lists) → film → **Version** → Play; series → **Specials** → episode → Play |
+| TV, phone apps | Media / My media → **Collections & Trending** → a list (grid: `Top 10 Switzerland · Movies`, `· Shows`, one per service, one per genre, `Intriguing shows`, `Horror & thriller series` (suggestion lists: no list marks on posters, rank = date order), `Coming soon` (sort title `90 …`), `Hidden Gems` (`91 …`), then the real collections; a real collection whose name starts with a number sorts among the numbered lists) → film → **Version** → Play; series → **Specials** → episode → Play |
 | Web browser (2026-11-16) | the household's own lists (Seerr Collections page, also Leaving soon / Left the server) show in the grid, the automatic lists (Top 10, services, genres, Coming soon) stay hidden: the web has the Popular pages (owner 2026-11-16). `trending.py` writes the own-list BoxSet ids as `HssTrendingHide.user`; `popular.js` `hideTrending` hides the two trending libraries, the placeholders and every other list BoxSet; on an own list's page its placeholders show with the band. The Top 10 rows and Popular page cards (TMDB posters) draw the same `⬇ Not downloaded yet` band in CSS (`.hssTopBand`, de "Noch nicht heruntergeladen"); owned cards none. After a change: `python3 scripts/popular-ui.py` (+ `systemctl --user start jellyfin-trending.service` for the data entry), then Ctrl+Shift+R. Check `jf.web-band-collections` |
 | Films | versions `⬇ Download movie now` (listed first) and `🌙 Download movie tonight · lower power cost`. Not downloadable yet: one clip, no download versions |
 | Series | real Series (rows "Series" in Swiftfin, "TV series" on Android TV): Specials = `S00E01 ⬇ Download series now`, `S00E02 🌙 Download series tonight · lower power cost`. Not downloadable / requested / coming soon: one episode with that state as title |
