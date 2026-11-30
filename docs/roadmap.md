@@ -1,8 +1,7 @@
 # Roadmap
 
 ## Media
-- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (started 2026-11-30; season picker + parts of 25 live 2026-11-30; tabs: owner's rules built and dry run 2 done (0 shared between Classics and Intriguing), waiting for the owner's OK; list builder `popular_tabs.py` with dry run, not wired yet)
-- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30, home rows on the web and in Moonfin too; Moonfin hand check and 4 owner answers open)
+- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; next: owner hand test, verifier screenshots, open questions)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
@@ -10,23 +9,19 @@
 ## Open questions
 - Owned series have no season choice (normal card), so a second part of One Piece can't be asked once the first part landed: ⭐ a "More seasons" button on owned series cards with the same choice · keep → [spec](specs/popular-tabs.md) "Series requests per season"
 - Title status in Seerr: keep ⭐ A (band) or switch to B (pill) / C (solid band + banner)? Pick at https://claude-mockups.holy-grail.ch/seerr-title-status/ → [spec](specs/archive/title-status.md)
-- Suggestion lists, 4 questions (built option ⭐) → [spec](specs/suggestion-lists.md) "Open questions":
-  - genre match: ⭐ TMDB or MDBList genre (widest) · MDBList only · keep, but no documentaries/animation in Intriguing shows
-  - rows: ⭐ at the end of Popular shows · right after Top 10 Shows
-  - rank numbers 1–50 on web cards: ⭐ keep · hide on these two rows
-  - release check of a whole-series request: ⭐ latest aired season · season 1 · both
-- Old Popular service and genre rows ask Seerr with `language=en`, so they only show English-original titles (CH: 6,110 of 13,339): ⭐ switch to any language like the suggestion lists · keep → `Docker/Jellyfin/scripts/popular.py`
+- Popular tabs, release checks: 300 searches per run against about 2,900 titles not in the library, so a first check of every title takes about 2 weeks (the 6 Top rows and the first 5 of every row are checked first; the rest shows "not checked yet"): ⭐ keep 300 (indexer API limits, what is on screen first is checked first) · raise `POP_SEARCH_MAX` (e.g. 600) for two weeks, if the indexers allow it → [spec](specs/popular-tabs.md) "Decisions"
 - Burnt-in check, library hits (report only so far, first: Rick and Morty S08E07): ⭐ quality Unknown + search per title the owner confirms, file kept until a replacement · leave them → [spec](specs/burnin-check.md)
 - Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
 - Docker engine on beefy (29.10.1 waits): update automatically in the night window with check + rollback ⭐ (fastpi stays by hand, an engine restart there restarts the edge) · keep by hand. Spec: [fastpi](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md).
 
 ## By hand
-- ✋ Suggestion lists: check both collections in Moonfin (Collections & Trending) and the two home rows after Top 10 Shows → [spec](specs/suggestion-lists.md)
+- ✋ Popular tabs: on the website open Popular movies, switch Popular → Classics & gems → Intriguing; on the home the rows Top Switzerland / Top Classics & gems / Top Intriguing (series after Recently added, movies after Recently watched series); on the TV / in Moonfin the new lists under Collections & Trending → [spec](specs/popular-tabs.md)
 - ✋ Title status: on a phone with Moonfin, tap ▶ Play on Jellyfin on an In-library title page: Moonfin should open that title → [spec](specs/archive/title-status.md)
 - ✋ Docker engine 29.10.1 waits on beefy (blacklisted from unattended-upgrades): apply by hand when nobody streams, then check the stacks are up
 - ✋ Old scratch from November in `/home/buntu/.cache/claude-work` (1.8 GB of disk space, seerr-build etc.): delete when you like
 
 ## Done
+- 🗑️ Media: Suggestion lists (Intriguing shows, Horror & thriller series), replaced by the Popular tabs 2026-11-30 → [spec](specs/archive/suggestion-lists.md)
 - ✅ Server: Telegram only for what needs the owner, queue-watchdog part (blocked downloads one message per app, disabled indexers digest first) → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/archive/telegram-owner-only.md), README `Docker/Movie-Downloads`
 - ✅ Media: original-audio waits for each file's ClamAV scan, per-file steps → [spec](specs/archive/original-audio-per-file.md)
 - ✅ Media: Seerr Discover "Recent Requests" newest first, size sort only on Requests (833f422)
