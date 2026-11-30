@@ -100,6 +100,12 @@ class Art(unittest.TestCase):
         im = Image.open(io.BytesIO(ta.collection_poster("user-pat", "Pat produced · by jane", None, [])))
         self.assertEqual(im.size, (600, 900))
 
+    def test_suggestion_lists_have_their_own_colours(self):
+        others = {ta.palette(k) for k in ("home-movies", "coming", "gems", "user-pat", "region-nordic", "service-8-movie", "genre-drama-movie", "genre-horror-movie", "other")}
+        self.assertNotIn(ta.palette("suggest-horror-tv"), others)
+        self.assertNotIn(ta.palette("suggest-intriguing-tv"), others | {ta.palette("suggest-horror-tv")})
+        self.assertEqual(load(ta.collection_poster("suggest-horror-tv", "Horror & thriller series", None, [img()])).size, (600, 900))
+
     def test_region_rows_have_their_own_colour_and_a_globe_mark(self):
         others = {ta.palette(k) for k in ("home-movies", "coming", "gems", "user-pat", "service-8-movie", "genre-drama-movie", "other")}
         self.assertNotIn(ta.palette("region-nordic"), others)

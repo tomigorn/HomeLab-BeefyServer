@@ -5,6 +5,7 @@ Every rank is listed; a title not in the library is requestable only when a suit
 Writes the JavaScript Injector entry "Currently popular" (window.HssPopular), the request allow-list for the popular backend (opaque entry ids; the backend accepts nothing else)
 lists.json next to it (the published lists, for the trending sync) and details.json (the details overlay of every listed title not owned, by its own opaque id; tmdb_details.py).
 The household's own lists (Seerr "Collections" page, /srv/appdata/seerr-collections/lists.json) become lists.json "user" rows with their own search budget; never on the web Popular page.
+Suggestion lists (suggest_lists.py: Intriguing shows, Horror & thriller series): 50 series each by IMDb rating and votes (MDBList, own daily cap), newest first, rebuilt once a day; requests take the whole series. Rows after the genre rows, release checks inside the same search budget after the other rows.
 --user-lists: the own lists published at once from what is cached, no searches (no Netflix fetch, no list refresh), run again when they changed meanwhile; titles never checked are "pending".
 --user-checks: the same, but the own lists' release checks run (daily budget, at least USER_GAP s after the previous checks run). Runs wait for each other (lock).
 Never prints API keys. Usage: popular.py [--dry-run] [--user-lists | --user-checks] [--tsv FILE]  (FILE: the Netflix TSV downloaded elsewhere, when netflix.com is unreachable from beefy)"""
@@ -26,6 +27,7 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import suggest_lists  # noqa: E402
 import tmdb_details  # noqa: E402
 
 NAME = "Currently popular"
@@ -83,6 +85,7 @@ FAIL_SHARE = 0.2
 FAIL_MIN = 3
 FAILURES = (OSError, urllib.error.URLError, ValueError, KeyError, TypeError)
 LISTS_TTL = datetime.timedelta(days=7)
+SUGGEST_TTL = datetime.timedelta(hours=20)
 DETAILS_TTL = datetime.timedelta(days=7)
 POSTER_TTL = datetime.timedelta(days=1)
 MIN_GB = {"movie": 1.5, "episode": 0.3, "pack": 1.0}
@@ -368,6 +371,9 @@ class Io:
         import jellyfin_api
         return jellyfin_api.injector_lock()
 
+    def mdblist(self, method, path, body=None):
+        return suggest_lists.http(method, path, body)
+
 
 def load_json(path):
     try:
@@ -408,7 +414,7 @@ def follow_poster(io_, d, kind, tmdb, now):
 def details(io_, state, kind, tmdb, now):
     key = f"{kind}/{tmdb}"
     d = state.setdefault("details", {}).get(key)
-    if fresh(d, DETAILS_TTL, now) and "info" in d:
+    if fresh(d, DETAILS_TTL, now) and "info" in d and (kind != "tv" or "subs" in d):
         return follow_poster(io_, d, kind, tmdb, now)
     en, info = tmdb_details.fetch(io_.seerr, kind, tmdb)
     de = {"title": info["t"]["de"], "posterPath": info["p"]["de"]}
@@ -419,6 +425,8 @@ def details(io_, state, kind, tmdb, now):
          "year": int((en.get("releaseDate") or en.get("firstAirDate") or "0")[:4] or 0) or None,
          "imdb": en.get("imdbId") or ext.get("imdbId"), "tvdb": ext.get("tvdbId"),
          "seasons": [{"seasonNumber": s.get("seasonNumber"), "name": s.get("name"), "airDate": s.get("airDate")} for s in en.get("seasons") or []], "info": info}
+    if kind == "tv":
+        d["subs"] = sorted({w.get("iso_3166_1") for w in en.get("watchProviders") or [] if isinstance(w, dict) and w.get("flatrate") and isinstance(w.get("iso_3166_1"), str)})
     state["details"][key] = d
     return d
 
@@ -464,6 +472,9 @@ def write_prom(path, now, ok, stats):
         lines += ["# TYPE jf_popular_items gauge"] + [f'jf_popular_items{{list="{k}"}} {n}' for k, (n, _) in stats["lists"].items()]
         lines += ["# TYPE jf_popular_items_available gauge"] + [f'jf_popular_items_available{{list="{k}"}} {a}' for k, (_, a) in stats["lists"].items()]
         lines += ["# TYPE jf_popular_searches_total gauge", f"jf_popular_searches_total {stats['searches']}"]
+    if "mdblist" in stats:
+        used, limit = stats["mdblist"]
+        lines += ["# TYPE jf_popular_mdblist_requests gauge", f"jf_popular_mdblist_requests {used}", "# TYPE jf_popular_mdblist_limit gauge", f"jf_popular_mdblist_limit {limit}"]
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("\n".join(lines) + "\n")
@@ -472,7 +483,7 @@ def write_prom(path, now, ok, stats):
 
 
 def main(argv, io_=None, now=None, state_file=STATE_FILE, overrides_file=OVERRIDES, out=sys.stdout, sleep=time.sleep, services=None, genres=None, allow_file=ALLOW_FILE, prom_file=PROM_FILE,
-         user_file=None, lock_file=None):
+         user_file=None, lock_file=None, suggestions=None):
     now = now or datetime.datetime.now()
     user_file = USER_FILE if user_file is None else user_file
     args = list(argv)
@@ -498,16 +509,16 @@ def main(argv, io_=None, now=None, state_file=STATE_FILE, overrides_file=OVERRID
                     sleep(wait)
                     now = fixed or datetime.datetime.now()
             before = file_stamp(user_file)
-            code = main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file)
+            code = main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file, suggestions)
             if again or code != 0 or not ({"--user-lists", "--user-checks"} & set(argv)) or file_stamp(user_file) == before:
                 return code
             print("own lists changed during the run, once more", file=out)
 
 
-def main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file):
+def main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file, suggestions=None):
     stats = {}
     try:
-        code = run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file)
+        code = run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file, suggestions)
     except BaseException:
         if "--dry-run" not in argv:
             write_prom(prom_file, now, False, stats)
@@ -519,7 +530,7 @@ def main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, 
     return code
 
 
-def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file=None):
+def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file=None, suggestions=None):
     args = list(argv)
     tsv_file = None
     if "--tsv" in args:
@@ -538,6 +549,7 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
     io_ = io_ or Io()
     services = SERVICES if services is None else services
     genres = GENRES if genres is None else genres
+    suggestions = suggest_lists.LISTS if suggestions is None else suggestions
     layout = row_ids(services, genres)
     stamp = now.isoformat(timespec="seconds")
     today = now.date().isoformat()
@@ -627,14 +639,17 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             failure(key, e)
             return state.setdefault("details", {}).get(key)
 
-    def candidate(kind, tmdb, season_title=None, show=None, rank=None):
+    def candidate(kind, tmdb, season_title=None, show=None, rank=None, whole=False):
         d = safe_details(kind, tmdb)
         if d is None:
             return None
         season = season_number(show or d["title"], season_title, d["seasons"], today) if kind == "tv" else None
         if kind == "tv" and not season:
             return None
-        return {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d, "rank": rank}
+        c = {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d, "rank": rank}
+        if whole:
+            c["whole"] = True
+        return c
 
     def fill(cands, label, budget=budget, search=True):
         """Checks the release of every candidate that is due (search False: only what is cached)."""
@@ -692,6 +707,40 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
         if not dry:
             save_json(state_file, state)
 
+    def streams(tmdb):
+        d = safe_details("tv", tmdb)
+        return None if d is None or "subs" not in d else bool(set(d["subs"]) & set(suggest_lists.REGIONS))
+
+    def mdblist_account():
+        try:
+            return suggest_lists.account(io_.mdblist)
+        except FAILURES as e:
+            say(f"MDBList account not read ({type(e).__name__}): own count")
+            return None
+
+    sug = state.get("suggest")
+    # dry runs keep no state, so they may not spend MDBList requests either
+    ratings = suggest_lists.Ratings(io_.mdblist, state, now, cap=0 if dry else suggest_lists.DAILY_MAX)
+    if suggestions and not user_only and not (fresh(sug, SUGGEST_TTL, now) and sorted(sug.get("rows") or {}) == sorted(s["id"] for s in suggestions)):
+        acc = None if dry else mdblist_account()
+        if acc:
+            ratings.m["n"] = max(ratings.m["n"], acc[0])
+        try:
+            picked, info = suggest_lists.build(io_.seerr, ratings, streams, today, lists=suggestions)
+            sug = state["suggest"] = {"at": stamp, "rows": picked}
+            say("suggestions: " + ", ".join(f"{k} {len(v)}" for k, v in picked.items()) + f" ({info['note']}; {info['pages']} discover pages, {info['pool']} titles, MDBList {ratings.m['n']} requests today)")
+        except FAILURES as e:
+            failure("suggestions", e)
+    sug_cands = {}
+    for spec in suggestions:
+        cands = [c for c in (candidate("tv", t, whole=True) for t in ((sug or {}).get("rows") or {}).get(spec["id"]) or []) if c]
+        fill(cands, spec["id"], search=not user_only)
+        sug_cands[spec["id"]] = cands
+        if not dry:
+            save_json(state_file, state)
+    if not dry:
+        stats["mdblist"] = mdblist_account() or (ratings.m["n"], suggest_lists.PLAN_LIMIT)
+
     user_lists = read_user_lists(user_file) if user_file else []
     if user_lists is None:
         prev = load_json(allow_file.with_name("lists.json")).get("user") or []
@@ -720,7 +769,7 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
     allow = {}
     details_file = allow_file.with_name("details.json")
     infos = {}
-    for c in [c for cs in list(home_cands.values()) + list(row_cands.values()) + list(user_cands.values()) for c in cs]:
+    for c in [c for cs in list(home_cands.values()) + list(row_cands.values()) + list(sug_cands.values()) + list(user_cands.values()) for c in cs]:
         if not c.get("unmatched") and status(c["ref"]) != "owned" and c["d"].get("info"):
             infos[f"{c['kind']}/{c['tmdb']}"] = c["d"]["info"]
     dtokens = tmdb_details.assign(details_file, infos)
@@ -738,10 +787,15 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
         it["n"] = not it["o"] and not it["f"]
         if not it["o"] and f"{c['kind']}/{c['tmdb']}" in dtokens:
             it["d"] = dtokens[f"{c['kind']}/{c['tmdb']}"]
+        if c.get("whole"):
+            it["a"] = True
         if it["f"] and not it["o"]:
-            tok = tokens.get(c["ref"]) or secrets.token_urlsafe(18)
-            tokens[c["ref"]] = it["x"] = tok
-            allow[tok] = {"kind": c["kind"], "tmdb": c["tmdb"], "season": c["season"], "title": d["title"], "res": it["f"], "ref": c["ref"]}
+            key = c["ref"] + "/all" if c.get("whole") else c["ref"]
+            tok = tokens.get(key) or secrets.token_urlsafe(18)
+            tokens[key] = it["x"] = tok
+            allow[tok] = {"kind": c["kind"], "tmdb": c["tmdb"], "season": c["season"], "title": d["title"], "res": it["f"], "ref": key}
+            if c.get("whole"):
+                allow[tok]["all"] = True
         return it
 
     for key, cands in home_cands.items():
@@ -756,6 +810,9 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             en, de, typ, logo = src[1], src[2], "genre", None
         shown = row_cands.get(rid, [])
         rows.append({"id": rid, "kind": kind, "type": typ, "name": {"en": en, "de": de}, "logo": logo, "items": [item(c, i) for i, c in enumerate(shown, 1)]})
+    for spec in suggestions:
+        rows.append({"id": spec["id"], "kind": "tv", "type": "suggest", "name": {"en": spec["en"], "de": spec["de"]}, "logo": None,
+                     "items": [item(c, i) for i, c in enumerate(sug_cands.get(spec["id"], []), 1)]})
     data = {"week": state["top"].get("week"), "lists": lists["at"], "home": home, "rows": rows}
     user_rows = [{"id": ul["id"], "kind": "mixed", "type": "user", "name": {"en": ul["name"], "de": ul["name"]}, "logo": None, "owner": ul["owner"], "query": ul["query"],
                   "items": [item(c, i) for i, c in enumerate(user_cands[ul["id"]], 1)]} for ul in user_lists]

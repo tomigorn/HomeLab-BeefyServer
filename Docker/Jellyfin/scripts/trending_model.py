@@ -1,4 +1,4 @@
-"""Pure model of the trending libraries: the published lists (lists.json, coming-list.json) and their details become placeholder folders and 37 collections.
+"""Pure model of the trending libraries: the published lists (lists.json, coming-list.json) and their details become placeholder folders and 39 collections.
 plan() decides each title's placeholder (folder, state, clips, badge, Top 10 rank, list marks, sort title) or its real library item and its list marks; nfo() writes its movie.nfo or tvshow.nfo, episode_nfos() a series' Season 00 episodes. No I/O: trending.py applies the plan."""
 import dataclasses
 import datetime
@@ -83,6 +83,10 @@ def collection_specs(lists):
     out = [{"key": key, "name": name, "logo": None} for key, _, name in HOME]
     out.append({"key": COMING[0], "name": COMING[1], "logo": None})
     for r in lists.get("rows") or []:
+        # suggestion lists (suggest_lists.py) are named as on the page and give no list marks: newest first, so their rank says nothing
+        if r.get("type") == "suggest":
+            out.append({"key": r["id"], "name": r["name"]["en"], "logo": None, "suggest": True})
+            continue
         out.append({"key": r["id"], "name": f"{r['name']['en']} · {KIND_NAME[r['kind']]}", "logo": r.get("logo")})
     listed = [s for s in out if s["key"] != COMING[0]]
     for i, s in enumerate(listed, 1):
@@ -218,7 +222,7 @@ def plan(lists, coming, details, owned, states):
             if t["entry"] is None or (e.get("x") and not t["entry"].get("x")):
                 t["entry"] = e
             t["info"] = t["info"] or details.get(e.get("d")) or by_ref.get(key)
-            if e.get("r") and not spec.get("user") and not any(k == spec["key"] for k, _ in found.get(key, ())):
+            if e.get("r") and not spec.get("user") and not spec.get("suggest") and not any(k == spec["key"] for k, _ in found.get(key, ())):
                 found.setdefault(key, []).append((spec["key"], int(e["r"])))
 
     real = {key: owned[key] for key, t in titles.items() if key in owned}

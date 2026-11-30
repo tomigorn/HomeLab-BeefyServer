@@ -68,6 +68,22 @@ class CollectionSpecs(unittest.TestCase):
         self.assertEqual(sorted(specs, key=lambda s: s["sort"])[-1]["name"], "Coming soon")
 
 
+class SuggestionLists(unittest.TestCase):
+    def test_named_as_on_the_page_after_the_genres_and_no_list_marks(self):
+        rows = [row("genre-drama-tv", "tv", "Drama", [item("tv", 202, 1, "Shared", f="2160p", x="g202", season=4)], typ="genre"),
+                row("suggest-horror-tv", "tv", "Horror & thriller series", [item("tv", 202, 1, "Shared", f="2160p", x="s202", season=4),
+                                                                             item("tv", 203, 2, "Owned", o=True)], typ="suggest")]
+        l = lists(rows=rows)
+        specs = tm.collection_specs(l)
+        self.assertEqual([(s["key"], s["name"], s["sort"]) for s in specs][-2:], [("genre-drama-tv", "Drama · Shows", "03 Drama · Shows"),
+                                                                                 ("suggest-horror-tv", "Horror & thriller series", "04 Horror & thriller series")])
+        p = tm.plan(l, coming(), {}, {"tv/203": "jf203"}, {})
+        members = dict((s["key"], m) for s, m in p.collections)
+        self.assertEqual(members["suggest-horror-tv"], [("ph", "Shared (2026)"), ("real", "jf203")])
+        self.assertEqual(p.placeholders["Shared (2026)"].marks, [("genre-drama-tv", 1)])
+        self.assertNotIn("jf203", p.real_marks)
+
+
 def user_row(rid, name, items, owner="jane", query="producer:Pat Example"):
     return {"id": rid, "kind": "mixed", "type": "user", "name": {"en": name, "de": name}, "logo": None, "owner": owner, "query": query, "items": items}
 

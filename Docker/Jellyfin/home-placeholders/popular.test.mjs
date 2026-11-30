@@ -70,6 +70,12 @@ test("requestable card is dimmed and has the two buttons with the entry id", () 
   assert.match(card.querySelector(".hssTopSeason").textContent, /S4/);
 });
 
+test("suggestion card (whole series) shows no season badge", () => {
+  const card = pp.card(doc(), { item: Object.assign({}, FOUND, { a: true }), jf: null }, "en", false, null);
+  assert.equal(card.querySelector(".hssTopSeason"), null);
+  assert.equal(card.querySelectorAll("button[data-hss-x]").length, 2);
+});
+
 test("card state: requested shows the badge, limit reached disables the buttons", () => {
   const d = doc();
   const c1 = pp.card(d, { item: FOUND, jf: null }, "en", false, { entries: { tokTV: { state: "requested", badge: "night" } }, left: 5 });

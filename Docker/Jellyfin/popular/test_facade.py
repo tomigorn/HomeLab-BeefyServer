@@ -855,6 +855,14 @@ class CreateRequest(FacadeBase):
             self.assertEqual(self.requests()[-1][1], {"mediaType": "tv", "mediaId": 202, "seasons": [4]}, seasons)
             self.assertEqual([s["seasonNumber"] for s in out["seasons"]], [4])
 
+    def test_suggestion_entry_requests_the_whole_series_for_any_season_list(self):
+        data = json.loads(self.allow.read_text())
+        data["entries"]["tok-tv-xxxxxxxxxxxxxxx"].update(all=True, ref="tv/202/s4/all")
+        self.allow.write_text(json.dumps(data))
+        status, out, _ = self.post(dict(self.TV, seasons=[1, 3]))
+        self.assertEqual(status, 201, out)
+        self.assertEqual(self.requests()[-1][1], {"mediaType": "tv", "mediaId": 202, "seasons": "all"})
+
     def test_tv_list_without_season_403_message(self):
         self.assertEqual(self.post(dict(self.TV, seasons=[1, 3]))[:2], (403, {"message": "Only season 4 can be requested"}))
         self.assertEqual(self.requests(), [])

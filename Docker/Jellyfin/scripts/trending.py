@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trending sync: fills the hidden libraries "Trending items" (films: movie.nfo, poster.jpg and landscape.jpg with the "Not downloaded yet" band, fanart.jpg, clips as hard links) and "Trending shows" (series: tvshow.nfo, art, clips as Season 00 episodes) with one placeholder folder per listed title not in the library, keeps the 37 collections (BoxSets tagged hss-trending) in step,
+"""Trending sync: fills the hidden libraries "Trending items" (films: movie.nfo, poster.jpg and landscape.jpg with the "Not downloaded yet" band, fanart.jpg, clips as hard links) and "Trending shows" (series: tvshow.nfo, art, clips as Season 00 episodes) with one placeholder folder per listed title not in the library, keeps the 39 collections (BoxSets tagged hss-trending) in step,
 writes the request index for the TV hook (/srv/appdata/jellyfin-popular/trending-index.json) and the JavaScript Injector entry "Trending hidden" (window.HssTrendingHide).
 Inputs: lists.json, coming-list.json, details.json, coming.json, Seerr media (read only), request-state.json. Never prints API keys.
 --check-band (read only): a sample of placeholders must serve a Primary and a Thumb with the "Not downloaded yet" band and no top-left "Download" pill, owned titles a Primary without the band.

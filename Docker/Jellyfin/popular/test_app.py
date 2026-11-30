@@ -207,6 +207,23 @@ class Requests(Base):
         a = self.audit()[-1]
         self.assertEqual((a["user"], a["title"], a["mode"], a["decision"], a["seerrUser"]), ("jane", "The Diplomat", "night", "requested", 7))
 
+    def test_suggestion_entry_requests_the_whole_series(self):
+        data = json.loads(self.allow.read_text())
+        data["entries"]["tok-all-xxxxxxxxxxxxxx"] = {"kind": "tv", "tmdb": 202, "season": 4, "title": "The Diplomat", "res": "2160p", "ref": "tv/202/s4/all", "all": True}
+        self.allow.write_text(json.dumps(data))
+        # season 4 owned, the series not: a whole-series entry is still requestable, a season entry is not
+        self.seerr.media["tv/202"] = {"status": 4, "seasons": [{"seasonNumber": 4, "status": 5}], "requests": []}
+        media = self.seerr.media["tv/202"]
+        self.assertEqual((app.seerr_status("tv", 4, media), app.seerr_status("tv", None, media)), ("available", "requested"))
+        self.seerr.media["tv/202"] = {"status": 1, "seasons": [], "requests": []}
+        code, body = self.post({"id": "tok-all-xxxxxxxxxxxxxx", "mode": "now"})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(self.seerr.posts[-1][1], {"mediaType": "tv", "mediaId": 202, "seasons": "all", "tags": [5]})
+        a = self.audit()[-1]
+        self.assertEqual((a["ref"], a["decision"]), ("tv/202/s4/all", "requested"))
+        self.seerr.media["tv/202"] = {"status": 5, "seasons": [], "requests": []}
+        self.assertEqual(self.post({"id": "tok-all-xxxxxxxxxxxxxx"})[1]["state"], "owned")
+
     def test_now_adds_the_download_now_tag(self):
         self.post({"id": "tok-movie-xxxxxxxxxxxx", "mode": "now"})
         self.assertEqual(self.seerr.posts[-1][1], {"mediaType": "movie", "mediaId": 101, "tags": [5]})

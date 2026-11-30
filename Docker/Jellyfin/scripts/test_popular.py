@@ -226,7 +226,7 @@ class OwnedQuery(unittest.TestCase):
 
 class FakeIo:
     def __init__(self):
-        self.searches, self.scripts, self.tsv_fetches = [], [], 0
+        self.searches, self.scripts, self.tsv_fetches, self.mdb = [], [], 0, []
         self.injector = {"CustomJavaScripts": []}
         self.releases = {"movie/101": [rel("Animals.2026.1080p.NF.WEB-DL.x264", 4)], "tv/202/s4": [rel("The.Diplomat.US.S04E01.2160p.NF.WEB-DL.x265", 3)]}
 
@@ -248,6 +248,8 @@ class FakeIo:
                                 "Nothing%20Found": [hit("movie", 103, "Nothing Found", 1)], "Ghost": []}.get(q, [])}
         if path.startswith("/api/v1/discover/movies"):
             return {"results": [{"id": 104, "popularity": 90}, {"id": 101, "popularity": 50}] if "page=1" in path else []}
+        if path.startswith("/api/v1/discover/tv") and "first_air_date.desc" in path:
+            return {"results": [{"id": 202, "firstAirDate": "2023-04-20", "genreIds": [18]}] if "page=1&" in path else [], "totalPages": 1}
         if path.startswith("/api/v1/discover/tv"):
             return {"results": [{"id": 202, "popularity": 70}] if "page=1" in path else []}
         kind, tid = path.split("?")[0].split("/")[3:5]
@@ -256,7 +258,14 @@ class FakeIo:
         if kind == "movie":
             names = {"101": ("Animals", "Tiere"), "103": ("Nothing Found", "Nichts"), "104": ("Owned Film", "Eigener Film"), "105": ("Fifth Film", "Fünfter Film")}[tid]
             return dict(base, title=names[1] if de else names[0], releaseDate="2026-10-01", imdbId=f"tt{tid}")
-        return dict(base, name="Diplomatische Beziehungen" if de else "The Diplomat", firstAirDate="2023-04-20", seasons=seasons("1", "2", "3", "4"))
+        return dict(base, name="Diplomatische Beziehungen" if de else "The Diplomat", firstAirDate="2023-04-20", seasons=seasons("1", "2", "3", "4"),
+                    watchProviders=[{"iso_3166_1": "CH", "flatrate": [{"id": 8}], "buy": []}, {"iso_3166_1": "FR", "flatrate": [], "buy": [{"id": 2}]}])
+
+    def mdblist(self, method, path, body=None):
+        self.mdb.append((method, path, body))
+        if path == "/user":
+            return {"api_requests_count": sum(1 for c in self.mdb if c[1] != "/user") + 5, "api_requests": 1000}
+        return [{"ids": {"tmdb": i}, "ratings": [{"source": "imdb", "value": 8.0, "votes": 230000}], "genres": [{"title": "Drama"}, {"title": "Thriller"}]} for i in body["ids"]]
 
     def indexers(self):
         return {"NzbPlanet": 2, "NZBgeek": 1, "Knaben": 7}
@@ -284,11 +293,11 @@ class FakeIo:
 class Main(unittest.TestCase):
     NOW = datetime.datetime(2026, 10, 21, 4, 39)
 
-    def run_main(self, fake, sf, argv=(), now=None, sleep=None):
+    def run_main(self, fake, sf, argv=(), now=None, sleep=None, suggestions=()):
         out = io.StringIO()
         code = pop.main(list(argv), io_=fake, now=now or self.NOW, state_file=sf, overrides_file=pathlib.Path("/nonexistent"), out=out, sleep=sleep or (lambda s: None),
                         services=[(8, "Netflix")], genres=[("drama", "Drama", "Drama", "18", "18")], allow_file=sf.with_name("allow.json"), prom_file=sf.with_name("p.prom"),
-                        user_file=sf.with_name("user-lists.json"), lock_file=sf.with_name("popular.lock"))
+                        user_file=sf.with_name("user-lists.json"), lock_file=sf.with_name("popular.lock"), suggestions=list(suggestions))
         return code, out.getvalue()
 
     def data(self, fake):
@@ -658,6 +667,89 @@ class Main(unittest.TestCase):
             self.run_main(FakeIo(), sf, ["--dry-run"])
             self.assertFalse(sf.with_name("p.prom").exists())
 
+
+
+SUGGEST = {"id": "suggest-x-tv", "en": "Intriguing shows", "de": "Spannende Serien", "tmdb": {80}, "genres": {"thriller"}, "rating": 6.4, "votes": 5000}
+
+
+class Suggestions(unittest.TestCase):
+    NOW, run_main, data, prom = Main.NOW, Main.run_main, Main.data, Main.prom
+
+    def test_row_after_the_genres_whole_series_entry_and_metrics(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
+            self.assertEqual(code, 0, out)
+            data = self.data(fake)
+            row = data["rows"][-1]
+            self.assertEqual((row["id"], row["kind"], row["type"], row["name"]), ("suggest-x-tv", "tv", "suggest", {"en": "Intriguing shows", "de": "Spannende Serien"}))
+            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i.get("a")) for i in row["items"]], [(1, 202, 4, "2160p", True)])
+            genre = next(r for r in data["rows"] if r["id"] == "genre-drama-tv")
+            self.assertNotEqual(genre["items"][0]["x"], row["items"][0]["x"])
+            self.assertNotIn("a", genre["items"][0])
+            allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
+            self.assertEqual(allow[row["items"][0]["x"]], {"kind": "tv", "tmdb": 202, "season": 4, "title": "The Diplomat", "res": "2160p", "ref": "tv/202/s4/all", "all": True})
+            self.assertNotIn("all", allow[genre["items"][0]["x"]])
+            self.assertEqual([c[:2] for c in fake.mdb], [("GET", "/user"), ("POST", "/tmdb/show"), ("GET", "/user")])
+            self.assertEqual(fake.mdb[1][2], {"ids": [202]})
+            m = self.prom(sf)
+            self.assertEqual((m["jf_popular_mdblist_requests"], m["jf_popular_mdblist_limit"]), (6, 1000))
+            self.assertEqual(m['jf_popular_items{list="suggest-x-tv"}'], 1)
+            state = json.loads(sf.read_text())
+            self.assertEqual((state["mdblist"]["n"], state["details"]["tv/202"]["subs"]), (6, ["CH"]))
+            self.assertIn("suggestions: suggest-x-tv 1", out)
+            # the next run within 20 h reuses the lists and the cached ratings
+            self.run_main(fake, sf, suggestions=[SUGGEST], now=self.NOW + datetime.timedelta(hours=10))
+            self.assertEqual([c[1] for c in fake.mdb].count("/tmdb/show"), 1)
+
+    def test_cap_reached_uses_cached_ratings_only(self):
+        fake = FakeIo()
+        old = pop.suggest_lists.DAILY_MAX
+        pop.suggest_lists.DAILY_MAX = 0
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                sf = pathlib.Path(d) / "s.json"
+                code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
+                rows = self.data(fake)["rows"]
+        finally:
+            pop.suggest_lists.DAILY_MAX = old
+        self.assertEqual(code, 0)
+        self.assertNotIn("/tmdb/show", [c[1] for c in fake.mdb])
+        self.assertEqual(rows[-1]["items"], [])
+        self.assertIn("MDBList cap 0 reached", out)
+
+    def test_title_without_subscription_in_the_regions_is_left_out(self):
+        fake = FakeIo()
+        detail = fake.seerr
+
+        def seerr(path):
+            r = detail(path)
+            return dict(r, watchProviders=[{"iso_3166_1": "FR", "flatrate": [{"id": 8}]}]) if path.startswith("/api/v1/tv/") else r
+        fake.seerr = seerr
+        with tempfile.TemporaryDirectory() as d:
+            self.run_main(fake, pathlib.Path(d) / "s.json", suggestions=[SUGGEST])
+        self.assertEqual(self.data(fake)["rows"][-1]["items"], [])
+
+    def test_dry_run_spends_no_mdblist_request(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            code, _ = self.run_main(fake, pathlib.Path(d) / "s.json", argv=["--dry-run"], suggestions=[SUGGEST])
+        self.assertEqual((code, fake.mdb), (0, []))
+
+    def test_mdblist_down_keeps_the_run(self):
+        fake = FakeIo()
+
+        def down(method, path, body=None):
+            raise urllib.error.URLError("down")
+        fake.mdblist = down
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
+            m = self.prom(sf)
+        self.assertEqual(code, 0, out)
+        self.assertIn("suggestions: skipped this run", out)
+        self.assertEqual((m["jf_popular_mdblist_requests"], m["jf_popular_mdblist_limit"]), (1, 1000))
 
 
 def user_lists(*lists):
