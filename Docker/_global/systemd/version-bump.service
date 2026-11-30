@@ -1,0 +1,31 @@
+[Unit]
+Description=Weekly version bump: tags, digest pins, own base images, lockfiles, with tests, checks and rollback (Docker/_global/scripts/version_bump.py)
+Documentation=file:///home/buntu/Projects/README.md#image-auto-update
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=buntu
+Group=buntu
+# The docker group for this service only; buntu itself stays outside it (CLAUDE.md).
+SupplementaryGroups=docker
+StateDirectory=version-bump
+Environment=HOME=/home/buntu
+Environment=BUMP_HOST=beefy
+Environment=BUMP_MIN_AGE_DAYS=3
+# no apply starts after 04:38; the window waits for the unit
+Environment=BUMP_DEADLINE=04:38
+Environment=BUMP_TEXTFILE=/var/lib/auto-update/textfile
+# bridge builds have no DNS here (DOCKER-USER): lockfile builds use the host network like the compose builds
+Environment=BUMP_BUILD_NETWORK=host
+ExecStartPre=+/usr/local/sbin/beefy-keep-awake on version-bump
+ExecStart=/usr/bin/python3 /home/buntu/Projects/Docker/_global/scripts/auto_update.py --bump
+ExecStopPost=+/usr/local/sbin/beefy-keep-awake off version-bump
+TimeoutStartSec=60min
+Nice=10
+IOSchedulingClass=idle
+# Edits and commits the repo, builds and drives docker, which is root-equivalent anyway: no ProtectHome.
+NoNewPrivileges=true
+PrivateTmp=true
