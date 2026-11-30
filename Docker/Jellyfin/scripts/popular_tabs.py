@@ -3,6 +3,7 @@
 Per tab: Top (20, ranked), one row per streaming service (20, ranked), genre rows and region rows (40 each, unique among their kind of row, shuffled stable for the ISO week, hidden below MIN_SHOWN).
 Popular: what streams flatrate in CH on one of the services, by TMDB popularity (Seerr discover, watch region CH); Top = Netflix CH Top 10 (popular.py's list and matches, read only) then the next by popularity.
 Classics & gems / Intriguing: a TMDB candidate pool (Seerr discover, at least PREFILTER TMDB votes) rated by IMDb through MDBList batch lookups, ordered by weighted rating; service rows = tab titles streaming flatrate on that service in CH.
+Intriguing = released in the last 3 years (series: last aired episode, from Seerr details); Classics & gems = released at least 3 years ago (series: first air date) minus every Intriguing title.
 Refresh in stages (services = Top + services, genres, regions), one stage per run, each cached in state["tabs"] for STAGE_TTL; MDBList requests count against suggest_lists' daily cap (state["mdblist"]).
 Usage: popular_tabs.py --dry-run [--out FILE]  (builds every stage at once, changes nothing; ratings and providers cached in SCRATCH, report to FILE)"""
 import datetime
@@ -44,8 +45,9 @@ POP_ROUND = 10
 TOP_PAGES = 4
 SERVICE_PAGES = 10
 REGION_PAGES = 10
-RULES = {"classics": {"rating": 7.5, "votes": {"movie": 10000, "tv": 10000}, "years": 3},
-         "intriguing": {"rating": 6.4, "votes": {"movie": 10000, "tv": 5000}, "years": 0}}
+# older: released at least that many years ago; newer: released (series: last episode aired) within that many years.
+RULES = {"classics": {"rating": 7.5, "votes": {"movie": 10000, "tv": 10000}, "older": 3},
+         "intriguing": {"rating": 6.4, "votes": {"movie": 10000, "tv": 5000}, "newer": 3}}
 # Minimum TMDB votes of the candidate pool (measured against the IMDb cutoffs, see the dry run).
 PREFILTER = {"movie": 100, "tv": 20}
 TOP_NAMES = {"popular": ("Top Switzerland", "Top Schweiz"), "classics": ("Top Classics & gems", "Top Klassiker & Geheimtipps"),
@@ -87,14 +89,22 @@ def years_before(today, years):
         return d.replace(year=d.year - years, day=28).isoformat()
 
 
-def qualifies(tab, kind, rating, date, today):
-    """The tab's IMDb rating and vote minimum; Classics & gems also released at least its years ago."""
+def rated_enough(tab, kind, rating):
+    """The tab's IMDb rating and vote minimum."""
     rule = RULES[tab]
     if not rating or rating.get("r") is None or rating.get("v") is None:
         return False
-    if rating["r"] < rule["rating"] or rating["v"] < rule["votes"][kind]:
+    return rating["r"] >= rule["rating"] and rating["v"] >= rule["votes"][kind]
+
+
+def qualifies(tab, kind, rating, date, today, last=None):
+    """rated_enough and the tab's age: date = release or first air date, last = a series' last aired episode (None: unknown, the first air date counts)."""
+    if not rated_enough(tab, kind, rating) or not date:
         return False
-    return not rule["years"] or bool(date) and date <= years_before(today, rule["years"])
+    rule = RULES[tab]
+    if "older" in rule:
+        return date <= years_before(today, rule["older"])
+    return max(date, last or "") > years_before(today, rule["newer"])
 
 
 def genre_keys(kind, info, rating):
@@ -192,16 +202,17 @@ def sync_account(ratings):
 
 
 class Providers:
-    """Flatrate provider ids in CH per title (Seerr details), cached in cache for STAGE_TTL; None when the details failed."""
+    """Flatrate provider ids in CH and a series' last air date per title (one Seerr details call), cached in cache for STAGE_TTL; None when the details failed."""
 
     def __init__(self, seerr, cache, now):
         self.seerr, self.cache, self.now, self.calls = seerr, cache, now, 0
         for k in [k for k, v in cache.items() if now - datetime.datetime.fromisoformat(v["at"]) >= STAGE_TTL]:
             del cache[k]
 
-    def flat(self, kind, tmdb):
+    def details(self, kind, tmdb):
         key = f"{kind}/{tmdb}"
-        if key not in self.cache:
+        c = self.cache.get(key)
+        if c is None or kind == "tv" and "la" not in c:
             self.calls += 1
             try:
                 d = self.seerr(f"/api/v1/{'movie' if kind == 'movie' else 'tv'}/{int(tmdb)}")
@@ -209,8 +220,18 @@ class Providers:
                 return None
             p = sorted({x.get("id") for w in d.get("watchProviders") or [] if isinstance(w, dict) and w.get("iso_3166_1") == popular.COUNTRY
                         for x in w.get("flatrate") or [] if isinstance(x, dict)})
-            self.cache[key] = {"p": p, "at": self.now.isoformat(timespec="seconds")}
-        return set(self.cache[key]["p"])
+            c = self.cache[key] = {"p": p, "at": self.now.isoformat(timespec="seconds")}
+            if kind == "tv":
+                c["la"] = d.get("lastAirDate") or None
+        return c
+
+    def flat(self, kind, tmdb):
+        c = self.details(kind, tmdb)
+        return None if c is None else set(c["p"])
+
+    def last_aired(self, kind, tmdb):
+        c = self.details(kind, tmdb)
+        return None if c is None else c.get("la")
 
 
 def discover(seerr, kind, params, page, pages):
@@ -348,11 +369,22 @@ def rated_rows(ctx, kind, tabs, stages, st):
     pool = discover_all(seerr, kind, {"voteCountGte": vote_min}, ctx.pages, end=ctx.today)
     st["candidates"] = len(pool)
     ratings.lookup(kind, list(pool))
+    cutoff = years_before(ctx.today, RULES["intriguing"]["newer"])
+
+    def last(i):
+        # A series first aired within the window is recent anyway: details only for older ones.
+        if kind != "tv" or not pool[i]["d"] or pool[i]["d"] > cutoff or not rated_enough("intriguing", kind, ratings.get(kind, i)):
+            return None
+        return prov.last_aired(kind, i)
+    recent = {i for i in pool if qualifies("intriguing", kind, ratings.get(kind, i), pool[i]["d"], ctx.today, last(i))}
     on = {}
     out = {}
     for tab in tabs:
         m = RULES[tab]["votes"][kind]
-        q = [i for i in pool if qualifies(tab, kind, ratings.get(kind, i), pool[i]["d"], ctx.today)]
+        if tab == "intriguing":
+            q = [i for i in pool if i in recent]
+        else:
+            q = [i for i in pool if i not in recent and qualifies(tab, kind, ratings.get(kind, i), pool[i]["d"], ctx.today)]
         c = sum(ratings.get(kind, i)["r"] for i in q) / len(q) if q else 0
         wr = {i: weighted(ratings.get(kind, i)["r"], ratings.get(kind, i)["v"], m, c) for i in q}
         order = sorted(q, key=lambda i: (-wr[i], -ratings.get(kind, i)["v"], i))
@@ -472,6 +504,11 @@ def overlap(rows):
     return out
 
 
+def cross_tab(rows):
+    """{kind: titles in both Classics & gems and Intriguing (all rows)}."""
+    return {kind: len({i for r in tabs.get("classics") or [] for i in r["ids"]} & {i for r in tabs.get("intriguing") or [] for i in r["ids"]}) for kind, tabs in rows.items()}
+
+
 def report(rows, stats, owned, tops, meta):
     """The dry run's Markdown report."""
     lines = [f"# Popular tabs: dry run {meta['at']}", "",
@@ -512,6 +549,9 @@ def report(rows, stats, owned, tops, meta):
     horror = next((r for r in rows.get("tv", {}).get("intriguing") or [] if r["id"].endswith("genre-horror")), None)
     if horror is not None and len(horror["ids"]) < MIN_SHOWN:
         flags.append("Intriguing series: horror row below 8 titles")
+    both = cross_tab(rows)
+    lines += ["Titles in both Classics & gems and Intriguing: " + ", ".join(f"{k} {n}" for k, n in both.items()) + " (must be 0).", ""]
+    flags += [f"{k}: {n} titles in both Classics & gems and Intriguing" for k, n in both.items() if n]
     lines += ["## 2. Overlap per tab", "", "Every pair of rows: shared titles in total, in both rows' top 5, of A's top 5 in B, of B's top 5 in A (top 5 = the first 5 shown, shuffled order for genre and region rows). Sorted by shared, then top 5.", ""]
     for kind in KINDS:
         for tab in TABS:

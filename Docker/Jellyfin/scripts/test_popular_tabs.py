@@ -29,15 +29,15 @@ def show(tid, pop=1.0, genres=(18,), lang="en", date="2010-01-01", origin=("US",
 class Seerr:
     """Seerr fake: discover filters titles by provider, language, genre and dates; details give the CH flatrate providers."""
 
-    def __init__(self, titles, on=None, flat=None, per_page=2):
-        self.titles, self.on, self.flat, self.per_page, self.paths = titles, on or {}, flat, per_page, []
+    def __init__(self, titles, on=None, flat=None, per_page=2, last=None):
+        self.titles, self.on, self.flat, self.per_page, self.paths, self.last = titles, on or {}, flat, per_page, [], last or {}
 
     def __call__(self, path):
         self.paths.append(path)
         if "/discover/" not in path:
             tid = int(path.split("?")[0].rsplit("/", 1)[1])
             provs = self.flat.get(tid, []) if self.flat is not None else [p for p, ids in self.on.items() if tid in ids]
-            return {"watchProviders": [{"iso_3166_1": "CH", "flatrate": [{"id": p} for p in provs], "buy": [{"id": 150}]}]}
+            return {"watchProviders": [{"iso_3166_1": "CH", "flatrate": [{"id": p} for p in provs], "buy": [{"id": 150}]}], "lastAirDate": self.last.get(tid)}
         q = params(path)
         rows = list(self.titles)
         if "watchProviders" in q:
@@ -93,10 +93,24 @@ class Qualifies(unittest.TestCase):
 
     def test_intriguing_vote_minimum_per_kind(self):
         self.assertTrue(pt.qualifies("intriguing", "tv", {"r": 6.4, "v": 5000}, "2026-11-01", TODAY))
+        self.assertFalse(pt.qualifies("intriguing", "tv", {"r": 6.3, "v": 99999}, "2026-11-01", TODAY))
         self.assertFalse(pt.qualifies("intriguing", "movie", {"r": 6.4, "v": 5000}, "2026-11-01", TODAY))
         self.assertTrue(pt.qualifies("intriguing", "movie", {"r": 6.4, "v": 10000}, "2026-11-01", TODAY))
         self.assertFalse(pt.qualifies("intriguing", "tv", {"r": None, "v": None}, "2020-01-01", TODAY))
         self.assertFalse(pt.qualifies("intriguing", "tv", None, "2020-01-01", TODAY))
+
+    def test_intriguing_released_in_the_last_3_years(self):
+        r = {"r": 7.0, "v": 50000}
+        self.assertTrue(pt.qualifies("intriguing", "movie", r, "2023-12-01", TODAY))
+        self.assertFalse(pt.qualifies("intriguing", "movie", r, "2023-11-30", TODAY))
+        self.assertFalse(pt.qualifies("intriguing", "movie", r, "", TODAY))
+
+    def test_intriguing_series_by_last_aired_episode(self):
+        r = {"r": 7.0, "v": 50000}
+        self.assertTrue(pt.qualifies("intriguing", "tv", r, "2010-01-01", TODAY, last="2025-06-01"))
+        self.assertFalse(pt.qualifies("intriguing", "tv", r, "2010-01-01", TODAY, last="2020-06-01"))
+        self.assertFalse(pt.qualifies("intriguing", "tv", r, "2010-01-01", TODAY))
+        self.assertTrue(pt.qualifies("intriguing", "tv", r, "2024-06-01", TODAY))
 
 
 class Genres(unittest.TestCase):
@@ -245,30 +259,83 @@ class PopularTab(unittest.TestCase):
 
 
 def rated_world():
-    titles = [movie(i, pop=i, date="2000-01-01", genres=(27,) if i < 5 else (18,), votes=200) for i in range(1, 13)]
+    titles = [movie(i, pop=i, date="2025-06-01" if i >= 10 else "2000-01-01", genres=(27,) if i < 5 else (18,), votes=200) for i in range(1, 13)]
     titles.append(movie(99, date="2000-01-01", votes=5))
     data = {i: (round(6.0 + i * 0.2, 1), 20000 + i, ["Horror"] if i < 5 else ["Drama"]) for i in range(1, 13)}
     data[99] = (9.9, 900000, ["Drama"])
-    on = {8: {2, 4, 10, 12}, 119: set(range(1, 13)), 691: {3, 11}}
+    on = {8: {2, 4, 10, 12}, 119: set(range(1, 13)), 691: {3, 9, 11}}
     flat = {2: [8], 4: [8], 10: [8], 12: [8]}
     return Seerr(titles, on=on, flat=flat, per_page=3), data
 
 
+def series_world():
+    """1 running (new season), 2 ended long ago, 3 and 5 new, 4 rated too low, 6 details fail."""
+    titles = [show(1, date="2010-01-01"), show(2, date="2010-01-01"), show(3, date="2025-01-01"), show(4, date="2012-01-01"), show(5, date="2024-06-01"),
+              show(6, date="2011-01-01")]
+    data = {1: (8.5, 50000, ["Drama"]), 2: (8.0, 50000, ["Drama"]), 3: (7.0, 6000, ["Drama"]), 4: (6.0, 50000, ["Drama"]), 5: (9.0, 20000, ["Drama"]),
+            6: (7.8, 40000, ["Drama"])}
+    last = {1: "2025-03-01", 2: "2016-05-01", 3: "2026-10-01", 4: "2025-01-01", 5: "2025-01-01"}
+    s = Seerr(titles, per_page=3, last=last)
+    plain = s.__call__
+
+    def seerr(path):
+        if path.startswith("/api/v1/tv/6"):
+            s.paths.append(path)
+            raise pt.popular.FAILURES[0]("down")
+        return plain(path)
+    seerr.paths = s.paths
+    return seerr, data
+
+
 class RatedTabs(unittest.TestCase):
-    def test_top_by_weighted_rating_and_services_by_flatrate(self):
+    def test_intriguing_recent_classics_older_both_by_weighted_rating(self):
         s, data = rated_world()
         rows, stats = pt.build(s, ratings(data), pt.Providers(s, {}, NOW), TOPS, NOW, kinds=("movie",), tabs=("classics", "intriguing"),
                                services=[(8, "Netflix"), (119, "Prime Video"), (691, "Play Suisse")], prefilter={"movie": 100, "tv": 10})
         intr = {r["id"]: r for r in rows["movie"]["intriguing"]}
-        self.assertEqual(intr["tab-intriguing-movie-top"]["ids"], [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2])
-        self.assertEqual(intr["tab-intriguing-movie-service-8"]["ids"], [12, 10, 4, 2])
+        self.assertEqual(intr["tab-intriguing-movie-top"]["ids"], [12, 11, 10])
+        self.assertEqual(intr["tab-intriguing-movie-service-8"]["ids"], [12, 10])
         self.assertEqual(intr["tab-intriguing-movie-service-119"]["ids"], [])
-        self.assertEqual(intr["tab-intriguing-movie-service-691"]["ids"], [11, 3])
+        self.assertEqual(intr["tab-intriguing-movie-service-691"]["ids"], [11])
+        self.assertEqual(sorted(intr["tab-intriguing-movie-genre-drama"]["ids"]), [10, 11, 12])
         cls = {r["id"]: r for r in rows["movie"]["classics"]}
-        self.assertEqual(cls["tab-classics-movie-top"]["ids"], [12, 11, 10, 9, 8])
+        self.assertEqual(cls["tab-classics-movie-top"]["ids"], [9, 8])
         self.assertEqual(cls["tab-classics-movie-top"]["en"], "Top Classics & gems")
-        self.assertEqual(sorted(intr["tab-intriguing-movie-genre-horror"]["ids"]), [2, 3, 4])
+        self.assertEqual(cls["tab-classics-movie-service-691"]["ids"], [9])
         self.assertEqual(stats["movie"]["candidates"], 12)
+        self.assertEqual(stats["movie"]["rated"]["qualifying"], {"classics": 2, "intriguing": 3})
+
+    def test_series_with_a_new_season_are_intriguing_not_classics(self):
+        s, data = series_world()
+        rows, stats = pt.build(s, ratings(data), pt.Providers(s, {}, NOW), TOPS, NOW, kinds=("tv",), tabs=("classics", "intriguing"),
+                               services=[], prefilter={"movie": 100, "tv": 10})
+        top = {t: next(r for r in rows["tv"][t] if r["type"] == "top")["ids"] for t in ("classics", "intriguing")}
+        self.assertEqual(top["intriguing"], [5, 1, 3])
+        self.assertEqual(top["classics"], [2, 6])
+        details = {int(p.rsplit("/", 1)[1]) for p in s.paths if "/discover/" not in p}
+        self.assertEqual(details, {1, 2, 6})
+
+    def test_classics_mean_without_the_intriguing_titles(self):
+        s, data = series_world()
+        _, stats = pt.build(s, ratings(data), pt.Providers(s, {}, NOW), TOPS, NOW, kinds=("tv",), tabs=("classics", "intriguing"),
+                            services=[], prefilter={"movie": 100, "tv": 10})
+        self.assertEqual(stats["tv"]["rated"]["mean"], {"classics": 7.9, "intriguing": round((8.5 + 7.0 + 9.0) / 3, 3)})
+
+
+class ProvidersCache(unittest.TestCase):
+    def test_one_details_call_for_flatrate_and_last_aired(self):
+        s = Seerr([], flat={7: [8]}, last={7: "2025-01-01"})
+        p = pt.Providers(s, {}, NOW)
+        self.assertEqual(p.flat("tv", 7), {8})
+        self.assertEqual(p.last_aired("tv", 7), "2025-01-01")
+        self.assertEqual(p.calls, 1)
+
+    def test_series_entry_without_last_aired_is_fetched_again(self):
+        s = Seerr([], flat={7: [8]}, last={7: "2025-01-01"})
+        p = pt.Providers(s, {"tv/7": {"p": [8], "at": NOW.isoformat()}, "movie/7": {"p": [8], "at": NOW.isoformat()}}, NOW)
+        self.assertEqual(p.last_aired("tv", 7), "2025-01-01")
+        self.assertEqual(p.flat("movie", 7), {8})
+        self.assertEqual(p.calls, 1)
 
 
 class Rotation(unittest.TestCase):
@@ -303,6 +370,12 @@ class Overlap(unittest.TestCase):
         self.assertEqual(pt.overlap(rows), [("a", "b", 3, 1, 2, 2)])
 
 
+class CrossTab(unittest.TestCase):
+    def test_titles_shared_by_classics_and_intriguing(self):
+        rows = {"movie": {"classics": [{"ids": [1, 2]}, {"ids": [3]}], "intriguing": [{"ids": [2, 3, 4]}]}, "tv": {"classics": [{"ids": [5]}], "intriguing": [{"ids": [6]}]}}
+        self.assertEqual(pt.cross_tab(rows), {"movie": 2, "tv": 0})
+
+
 class DryRun(unittest.TestCase):
     def test_changes_no_state(self):
         with tempfile.TemporaryDirectory() as d:
@@ -326,4 +399,5 @@ class DryRun(unittest.TestCase):
             text = (d / "out.md").read_text()
             self.assertIn("tab-intriguing-movie-top", text)
             self.assertIn("Overlap", text)
+            self.assertIn("Titles in both Classics & gems and Intriguing", text)
             self.assertTrue((d / "scratch" / "ratings.json").exists())
