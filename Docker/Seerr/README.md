@@ -772,6 +772,30 @@ Sidebar **My library** (DE **Meine Bibliothek**), `/my-library`: every downloade
 | Script | `indexer-bar/www/my-library.js` (injected last, page like Collections: Seerr's 404 hidden, `bar-early.js` + `menu-links.css` hide it on a fresh load), EN/DE, every text as `textContent` |
 | Tests | `python3 tests/test_my_library.py`, `test_retention_rules.py`, `test_retention_api.py`, `test_delete_early_api.py`; JS `my-library.test.mjs`, `retention.test.mjs`, `delete-early.test.mjs`, `menu-links.test.mjs`; browser `tests/test_my_library_layout.py` (1280 / 390 px, command in its docstring) |
 
+## Title status
+
+Status of a requested or downloaded title on every poster, on hover and on the title page, for every user (also requests by others). Owner 2026-11-30; options and the pick: Claude-Mockups `seerr-title-status` (⭐ A, band).
+
+| Where | What |
+|---|---|
+| Poster, always (all devices) | band at the bottom: `✓ In library` · `◐ 3 of 10` (series: episodes on disk of all) · `📅 Out 1 Feb` · `🌙 Tonight` · `⬇ On its way` · `⏳ Waiting for OK` · `🔍 Searching…`; dark fill, coloured top edge (green / sky / amber / indigo); not requested: none. Top tags unchanged |
+| Hover (tap on phones) | full-width bar where Request would be: downloaded → caption + green **▶ Play on Jellyfin**; requested → status bar with the long wording (`📅 Waiting for release · 1 Feb`, `🔍 Searching…`), not a link (a click opens the title). Seerr's own Request button: unchanged |
+| Title page | downloaded: marker `✓ In library` / `◐ 3 of 10 episodes` and Seerr's **Play on Jellyfin** split button turned green (its menu stays); requested: status button next to Trailer `🔍 Searching… · requested 12 Nov`, hint: what it means, release date, every request (date · name, declined left out) |
+| Play | laptop: Jellyfin web (`mediaUrl` from Seerr); iPhone / iPad / Android: Moonfin app, `moonfin://item?id=<item>&serverId=<server>` (Moonfin-Core `deep_link_service.dart`) |
+| German | `✓ In der Bibliothek`, `◐ 3 von 10`, `📅 Ab 1. Feb.`, `🔍 Wird gesucht…`, `angefragt 12. Nov.`, `▶ In Jellyfin abspielen` |
+
+| State | From |
+|---|---|
+| In library / ◐ | Seerr status Available / Partially Available; episode counts `request-state.json` `media` (`files`, `of`) |
+| Waiting for OK | Seerr Pending, or `pending` |
+| On its way · Out · Tonight · Searching | Seerr Processing + `queue` (not a problem) · `unreleased` · `canWait` · otherwise |
+
+| Part | What |
+|---|---|
+| Script | `indexer-bar/www/title-status.js` (injected after my-library.js), titles from Seerr's own API answers (its XHR calls; a poster without a link is matched by its poster path), states from `/_indexer-bar/request-state.json` (60 s), every text as `textContent`, hints via `tip.js`, EN/DE |
+| Tests | JS `title-status.test.mjs`, `inject.test.mjs`; live check: canary in `streaming-requesters`, Playwright 1280 / 390 px on Discover, search and the title pages |
+| Check | `seerr.title-status`: script served, Seerr's TitleCard still has the hover bottom bar, title page still has `media-actions` |
+
 ## Delete a title
 
 Title page → **Manage** (admin):

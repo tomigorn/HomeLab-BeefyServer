@@ -17,8 +17,9 @@ test("bar-early.js comes first, render-blocking (no defer), versioned, with the 
 test("deferred scripts: tip.js first, then menu-links.js (the hidden menu waits for it), then the rest", () => {
   const deferred = scripts.filter((s) => /\bdefer\b/.test(s)).map(name);
   assert.deepEqual(deferred.slice(0, 3), ["tip.js", "menu-links.js", "bar.js"]);
-  assert.equal(deferred.length, 14);
+  assert.equal(deferred.length, 15);
   assert.equal(deferred[11], "collections.js");
   assert.equal(deferred[12], "retention.js");
   assert.equal(deferred[13], "my-library.js");
+  assert.equal(deferred[14], "title-status.js");
 });
