@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -48,6 +49,7 @@ LOWER, MIDDLE = (0.6, 0.98), (0.2, 0.55)
 STATE = pathlib.Path(os.environ.get("BC_STATE", "/home/buntu/.local/state/movie-downloads/burnin-check.json"))
 LIBRARY_STATE = pathlib.Path(os.environ.get("BC_LIBRARY_STATE", "/home/buntu/.local/state/movie-downloads/burnin-library.json"))
 RESULTS = pathlib.Path(os.environ.get("BC_RESULTS", "/var/lib/clamav-scan/textfile/quality-results.jsonl"))
+EVENTS = pathlib.Path(os.environ.get("BC_EVENTS", "/home/buntu/.local/state/movie-downloads/burnin-events"))
 ACTION = os.environ.get("BC_ACTION", "act")
 ALERT = os.environ.get("BC_ALERT", str(HERE.parent.parent / "_global" / "scripts" / "oob-alert.sh"))
 BRANCHES = os.environ.get("BC_BRANCHES", "/srv/.disks/ssd-hot:/srv/.disks/ssd-hot2:/srv/.disks/hdd-cold").split(":")
@@ -499,11 +501,31 @@ def library_entry(res, size, mtime, title, at, seconds):
     return e
 
 
+def hit_title(e, path):
+    """'Film A subtitles', 'Series S01E02 logo' (digest line)."""
+    m = re.search(r"S\d{2}E\d{2}", os.path.basename(path), re.I)
+    what = " + ".join(w for w, on in (("logo", e.get("logo")), ("subtitles", e.get("subtitles"))) if on)
+    return " ".join(x for x in (str(e.get("title") or lc.folder_title(path)["title"]), m.group(0).upper() if m else "", what) if x)
+
+
+def hit_event(events, e, path, now):
+    """One digest event for queue-watchdog.py (kind burnin_hit); the folder belongs to the state dir's owner, which runs the watchdog."""
+    events.mkdir(parents=True, exist_ok=True)
+    owner = events.parent.stat()
+    if events.stat().st_uid != owner.st_uid:
+        os.chown(events, owner.st_uid, owner.st_gid)
+    f = events / f"{int(now * 1000)}-{os.getpid()}-{abs(hash(path)) % 10**6}.json"
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text(json.dumps({"app": "burnin-check", "kind": "burnin_hit", "title": hit_title(e, path), "path": path, "ts": int(now)}, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    tmp.replace(f)
+
+
 def library_unchanged(e, size, mtime):
     return isinstance(e, dict) and e.get("size") == size and e.get("mtime") == mtime and e.get("verdict") in ("clean", "hit")
 
 
-def library_run(deps, limit=None):
+def library_run(deps, limit=None, events=None):
     state = lc.load(deps.state)
     files = walk(deps.branches)
     here = {p for p, _ in files}
@@ -535,11 +557,14 @@ def library_run(deps, limit=None):
             r.update(current=os.path.basename(p), updated=lb.ts(deps.clock()))
             began = time.monotonic()
             res = deps.check(p)
+            was_hit = (state["files"].get(p) or {}).get("verdict") == "hit"
             state["files"][p] = library_entry(res, st.st_size, st.st_mtime_ns, names.get(p) or lc.folder_title(p), lb.ts(deps.clock()), time.monotonic() - began)
             r.update(checked=done(), updated=lb.ts(deps.clock()))
             lc.save(deps.state, state)
             n += 1
             e = state["files"][p]
+            if e["verdict"] == "hit" and not was_hit:
+                hit_event(events or EVENTS, e, p, deps.clock())
             if e["verdict"] != "clean":
                 print(f"{e['verdict']}: {e.get('title')}: {os.path.basename(p)}: {e['found']}", flush=True)
         else:

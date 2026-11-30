@@ -533,6 +533,7 @@ bash tests/test_guard_size.sh         # rule
 | indexer disabled for a request limit (429, `API Request Limit reached`, too many requests; any indexer) | digest `indexer_rate_limited` | at once, once while it stays limited |
 | indexers recovered | digest `indexer_recovered` | at once |
 | subtitle repaired / suspect ([Subtitle check](#subtitle-check)) | digest `subtitle_repaired` / `subtitle_suspect` | at once |
+| new burnt-in hit in the library ([Burnt-in check](#burnt-in-check)) | digest `burnin_hit`, written by `burnin-check.py library run` to `~/.local/state/movie-downloads/burnin-events` | at once |
 | permanent test film *Nosferatu* (TMDB 653, [public-domain-tests.md](public-domain-tests.md)) not in Radarr, or no file and nothing queued / without tag `keep-test` | digest `test_film_missing` / `test_film_untagged` (never Telegram, never a check failure) | every run, one line per day |
 
 | | |
@@ -546,7 +547,7 @@ bash tests/test_guard_size.sh         # rule
 | Sends log | `~/.local/state/movie-downloads/watchdog-sends.log`: `<ISO time> <kind> sent\|held\|digest <title>`, last 1000 lines |
 | State | `~/.local/state/movie-downloads/queue-watchdog.json`: first seen per condition, last `sizeleft`; entries of downloads that left the queue are dropped; an unreachable app keeps its entries (exit 1) |
 | Telegram | `../_global/scripts/oob-alert.sh` (direct to api.telegram.org, no edge); the token stays in `_global/secrets/` |
-| Env | `QW_AUTO_IMPORT` (`0` = off), `QW_DATA_ROOT` (`/srv/video`, the host path of `/data`), `QW_BLOCKED_MIN`, `QW_STALL_HOURS`, `QW_INDEXER_PAGE_HOURS` (24; `0` = Telegram at once), `QW_STATE`, `QW_EVENTS` (colon-separated dirs; default the two `guard-events` dirs + `/srv/appdata/bazarr/subtitle-check/events`), `QW_ALERT`, `QW_RADARR_CONFIG`, `QW_SONARR_CONFIG`, `QW_QBIT_URL`, `QW_QBIT_PASS`, `QW_SAB_URL`, `QW_SAB_KEY` (download client check for partial packs; defaults `127.0.0.1:8080`, `secrets/qbit-webui.password`, `127.0.0.1:8081`, `secrets/hook/sabnzbd.apikey`) |
+| Env | `QW_AUTO_IMPORT` (`0` = off), `QW_DATA_ROOT` (`/srv/video`, the host path of `/data`), `QW_BLOCKED_MIN`, `QW_STALL_HOURS`, `QW_INDEXER_PAGE_HOURS` (24; `0` = Telegram at once), `QW_STATE`, `QW_EVENTS` (colon-separated dirs; default the two `guard-events` dirs + `/srv/appdata/bazarr/subtitle-check/events` + `~/.local/state/movie-downloads/burnin-events`), `QW_ALERT`, `QW_RADARR_CONFIG`, `QW_SONARR_CONFIG`, `QW_QBIT_URL`, `QW_QBIT_PASS`, `QW_SAB_URL`, `QW_SAB_KEY` (download client check for partial packs; defaults `127.0.0.1:8080`, `secrets/qbit-webui.password`, `127.0.0.1:8081`, `secrets/hook/sabnzbd.apikey`) |
 | Tests | `python3 tests/test_queue_watchdog.py` |
 
 ```bash
@@ -1275,6 +1276,7 @@ Owner 2026-11-30 (`docs/specs/burnin-check.md`): Westworld S01 (CSWEB: Bilibili 
 | Told | no new grab within 24 h → one short Telegram "no clean release found, file kept" (`oob-alert.sh`, held 22:00-07:00); the rest only in the log and `status` |
 | New reject | `scripts/reject-replace.py` (`systemd/reject-replace.timer` 04:23, after the 04:15 Recyclarr sync, buntu): a new own reject format (`Bad Group: …`, `Hardcoded subs`) sets every library file it matches to `Unknown` and searches it (≤ 20 titles a night); nothing blocklisted or deleted; state `~/.local/state/movie-downloads/reject-replace.json` |
 | Library | `burnin-check.py library run` (`systemd/burnin-library.service`, not enabled): **report only**, SSDs first, the HDD last in one go, pauses during playback and 03:50-04:50, resumable; `~/.local/state/movie-downloads/burnin-library.json` |
+| Digest | a library file that is a hit for the first time (new file, or clean before) writes `burnin-events/*.json` (state dir, `BC_EVENTS`; kind `burnin_hit`, title `Film A subtitles` / `Series S01E02 logo`) → [Queue watchdog](#queue-watchdog) → fastpi 19:00 digest line `Burnt-in: N new (…)` + `scripts/burnin-check.py library status`; a hit already known is not told again, zero new = no line. Download-path hits are not in the digest |
 | Decide only | `BC_ACTION=log` (`sudo systemctl edit burnin-check.service` → `Environment=BC_ACTION=log`): records, changes nothing |
 
 Measured 2026-11-30 (40 frames each): hits Annie Hall 2160p .m2ts (subtitles in 31/40 frames), Westworld S01E01/E02/E05 CSWEB (logo 393-396 px, subtitles 18-20 frames), Rick and Morty S08E07 FWB (German TV capture: `[adult swim]` and Comedy Central logos, 183 px); clean: Nosferatu (intertitles: 0 subtitle frames), Buddy, Black Clover S02E08, Annie Hall 1080p and 75 random library files (clean max: 0 logo px, 2 subtitle frames). Known limits: subtitles drawn dark on light, or only in a few scenes (forced foreign-language parts) are not seen; a logo that fades in and out is seen only when it is there in 60 % of the frames.
