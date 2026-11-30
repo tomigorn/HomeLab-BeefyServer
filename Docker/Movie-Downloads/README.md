@@ -741,7 +741,7 @@ HDR10 releases show `[HDR10]`, DV ones `[DV HDR10]`.
 formats, scores, quality profiles, quality sizes and naming into Radarr every
 night at `RECYCLARR_CRON` (04:15, inside the nightly window beefy is woken for).
 **Edit `recyclarr/recyclarr.yml`, not the Radarr UI** — Recyclarr overwrites what
-it manages. API keys: `secrets/recyclarr.yml` (`!secret radarr_api_key` / `sonarr_api_key`, "Secrets"). Own custom formats (Swiss German, resolution, `Bad Group: BlackBit`, `Bad Group: Vyndros`, `Bad Group: CSWEB`): `recyclarr/custom-formats/radarr/*.json` and `…/sonarr/*.json` (same patterns, own ids; Sonarr has no `Resolution: DVD`, its DVD quality is 480p and counts as SD), loaded through `recyclarr/settings.yml` (local resource provider); both are mounted into the container.
+it manages. API keys: `secrets/recyclarr.yml` (`!secret radarr_api_key` / `sonarr_api_key`, "Secrets"). Own custom formats (Swiss German, resolution, `Bad Group: BlackBit`, `Bad Group: Vyndros`, `Bad Group: CSWEB`, `Hardcoded subs`): `recyclarr/custom-formats/radarr/*.json` and `…/sonarr/*.json` (same patterns, own ids; Sonarr has no `Resolution: DVD`, its DVD quality is 480p and counts as SD), loaded through `recyclarr/settings.yml` (local resource provider); both are mounted into the container.
 
 Quality sizes: TRaSH's tables (Radarr `movie`, Sonarr `series`), except **Bluray-720p and Bluray-1080p minimum 15 MB/min** in both apps (TRaSH Radarr 25.7 / 50.8, Sonarr 17.1 / 50.4; the codec minimum on top is checked at grab time: [Codec minimum size](#codec-minimum-size), 2026-11-16) and, before that, Sonarr Bluray-1080p 15: Sonarr 4 has one size table for all profiles, and the series minimum rejected normal anime Blu-ray encodes (x265 10-bit, ~18 MB/min), so only bloated packs passed (2026-11-15: a 48 GB Eminence S2 torrent instead of a 5.4 GB pack). 15 = the WEB 1080p floor; Bluray-1080p is only allowed in the anime and older-versions profiles. Test `QualitySizes` in `tests/test_scoring_order.py`.
 
@@ -896,7 +896,7 @@ Owner's order 2026-10-26, inside one quality (quality always ranks first: any al
 | 3 | Radarr: a longer cut | 1000000 | own `Edition: longer cut` ([Editions](#editions)) |
 | 4 | audio format, group tier, streaming service, repack | 25 to < 7000 | audio ladder ([Which version gets downloaded](#which-version-gets-downloaded)); repacks 25/50/75; TRaSH defaults otherwise (Bluray tier 1800, WEB Tier 01 1700, streaming 75, …); the HD and anime templates score no audio formats |
 | 5 | bonuses | 1 to 5 | Radarr `Extras: included` 5, Sonarr `Season Pack` 5, each `Extra audio: <language>` 1 (Radarr 55, Sonarr 44 formats); none in Swiss German |
-| – | reject | −50000000 | dub only, no original audio, x265 without HDR below 2160p, DV without fallback, unwanted formats (upscaled, BR-DISK, LQ, …), VOSTFR (anime), own `Bad Group: BlackBit` / `Bad Group: Vyndros` (4K SDR x265 re-encodes of HDR sources) / `Bad Group: CSWEB` (Chinese web releases: one untagged AAC 2.0 track, no subtitles, likely burnt-in Chinese subs) |
+| – | reject | −50000000 | dub only, no original audio, x265 without HDR below 2160p, DV without fallback, unwanted formats (upscaled, BR-DISK, LQ, …), VOSTFR (anime), own `Bad Group: BlackBit` / `Bad Group: Vyndros` (4K SDR x265 re-encodes of HDR sources) / `Bad Group: CSWEB` (Chinese web releases: one untagged AAC 2.0 track, no subtitles, likely burnt-in Chinese subs), own `Hardcoded subs` (`HC`, `KORSUB`, `hardsub`, `hardcoded` in the name) |
 
 | Guarantee | Why it holds |
 |---|---|
@@ -937,7 +937,7 @@ Change it:
 
 Recyclarr's nightly sync keeps the native scores (`except` / `except_patterns: ^Extra audio: `). After a rebuild: sync, then `scripts/language-policy.sh`.
 
-Own rejects `Bad Group: BlackBit` and `Bad Group: Vyndros` (`recyclarr/custom-formats/*/bad-group-{blackbit,vyndros}.json`): TRaSH `Bad Dual Groups` matches only a parsed group (`-BlackBit`), so 1337x names like `… H.265 BlackBit.mkv` escaped it (2026-10-26); Vyndros (4K SDR x265 re-encodes of HDR sources, ~2 GB/episode) added 2026-10-27. CSWEB added 2026-11-03 (`Xi.Bu.Shi.Jie.Westworld…-CSWEB`: one untagged AAC 2.0 track, no subtitles; the wrong-film guard had already refused the import). −50000000 everywhere, Swiss German −2000000. Release-title regex `(?<![A-Za-z0-9])<Group>(?![A-Za-z0-9])`, case-insensitive: matches with dash, space, dot, underscore, brackets/parentheses, at the end or before `.mkv`; no match inside longer words (`BlackBitter`, `XVyndros`, `Blackbitumen`) or on separated spellings (`Black Bit`). Checked by `tests/test_scoring_order.py` (`OwnRejects`) and `scripts/scoring-check.py` (l, live `/parse`); verified 2026-10-27: all checks passed.
+Own rejects `Bad Group: BlackBit` and `Bad Group: Vyndros` (`recyclarr/custom-formats/*/bad-group-{blackbit,vyndros}.json`): TRaSH `Bad Dual Groups` matches only a parsed group (`-BlackBit`), so 1337x names like `… H.265 BlackBit.mkv` escaped it (2026-10-26); Vyndros (4K SDR x265 re-encodes of HDR sources, ~2 GB/episode) added 2026-10-27. CSWEB added 2026-11-03 (`Xi.Bu.Shi.Jie.Westworld…-CSWEB`: one untagged AAC 2.0 track, no subtitles; the wrong-film guard had already refused the import). −50000000 everywhere, Swiss German −2000000. Release-title regex `(?<![A-Za-z0-9])<Group>(?![A-Za-z0-9])`, case-insensitive: matches with dash, space, dot, underscore, brackets/parentheses, at the end or before `.mkv`; no match inside longer words (`BlackBitter`, `XVyndros`, `Blackbitumen`) or on separated spellings (`Black Bit`). Checked by `tests/test_scoring_order.py` (`OwnRejects`) and `scripts/scoring-check.py` (l, live `/parse`); verified 2026-10-27: all checks passed. `Hardcoded subs` (`recyclarr/custom-formats/*/hardcoded-subs.json`, 2026-11-30): the phone picker's name rule for every grab, rejected the same way (test `HardcodedSubs`, live (l) checks, verified 2026-11-30: all checks passed); `BILI` and other Chinese web tags get no name rule (Black Clover S02E08 BILI had soft subtitles). A new own reject also replaces the library files it matches the next night ([Burnt-in check](#burnt-in-check), `reject-replace.py`).
 
 Verified 2026-10-26 after extras 10 and `Season Pack` (scores before 2026-10-31: TRaSH audio, extras +10, pack 2000; current order: [Which version gets downloaded](#which-version-gets-downloaded)) (`scripts/scoring-check.py`, all 95 checks passed; Radarr *Io Capitano*, Italian, 4K profile, cutoff 25000000). Quality ranks first: every 2160p row beats every 1080p row whatever the score.
 
@@ -1259,6 +1259,38 @@ sudo systemctl disable --now playback-check.timer   # off
 
 - Tests: `python3 tests/test_playback_check.py` (detector, pairing, the whole run against fakes: healthy, broken, upgrade put-back, lock busy, night window).
 
+#### Burnt-in check
+
+Owner 2026-11-30 (`docs/specs/burnin-check.md`): Westworld S01 (CSWEB: Bilibili logo + burnt-in Chinese subtitles) stayed in the library after the CSWEB reject, because no check saw burnt-in content and a new reject never searched existing files again. Names rarely say it (name + mediainfo pass 2026-11-29, 1286 files: no name hit; Annie Hall had burnt-in Dutch subtitles): the frames are the detector.
+
+| Part | What |
+|---|---|
+| Frames | `scripts/burnin-check.py`: 40 keyframes from 4 % to 96 % of the duration, grey 480×270, from the Jellyfin image's ffmpeg in a throw-away container (Jellyfin's uid, no network, no capabilities, `/srv/dlpool` and `/srv/video` read-only, `nice 19`, idle I/O); ~10-15 s per file |
+| Logo | a corner (30 % × 25 %) with ≥ 60 edge pixels that stay in place in ≥ 60 % of the non-black frames; straight lines (letterbox, pillarbox, frame edges) are dropped first |
+| Subtitles | a bright outlined text line (≥ 60 short strokes in 6 rows), centred (± 10 %), in the lower 40 %, at one height (± 16 rows) in ≥ 6 of 40 frames; a frame with as much text higher up (intertitle card, credits) does not count |
+| New downloads | `systemd/burnin-check.path` on the clamav-queue result file (like the quality block) + `burnin-check.timer` every 15 min → `burnin-check.py run` (root for docker). The first run only marks earlier results as seen |
+| Hit, still queued | removed with blocklist, searched again (never imported) |
+| Hit, imported | **file kept**; its quality set to `Unknown` in Radarr/Sonarr, the grab marked failed (blocklist), searched again. Why Unknown: the apps rank quality before score, so a burnt-in 2160p is never upgraded by a clean 1080p on its own; at Unknown any allowed release is an upgrade and the normal import replaces the file (old one → recycle bin). No other release: it stays, cutoff-unmet, RSS and the night search keep looking |
+| Limits | at most 3 burnt-in releases per title in 30 days, then kept; the test film, hand imports and phone downloads are never acted on; the 2160p upscale versions are skipped |
+| Told | no new grab within 24 h → one short Telegram "no clean release found, file kept" (`oob-alert.sh`, held 22:00-07:00); the rest only in the log and `status` |
+| New reject | `scripts/reject-replace.py` (`systemd/reject-replace.timer` 04:23, after the 04:15 Recyclarr sync, buntu): a new own reject format (`Bad Group: …`, `Hardcoded subs`) sets every library file it matches to `Unknown` and searches it (≤ 20 titles a night); nothing blocklisted or deleted; state `~/.local/state/movie-downloads/reject-replace.json` |
+| Library | `burnin-check.py library run` (`systemd/burnin-library.service`, not enabled): **report only**, SSDs first, the HDD last in one go, pauses during playback and 03:50-04:50, resumable; `~/.local/state/movie-downloads/burnin-library.json` |
+| Decide only | `BC_ACTION=log` (`sudo systemctl edit burnin-check.service` → `Environment=BC_ACTION=log`): records, changes nothing |
+
+Measured 2026-11-30 (40 frames each): hits Annie Hall 2160p .m2ts (subtitles in 31/40 frames), Westworld S01E01/E02/E05 CSWEB (logo 393-396 px, subtitles 18-20 frames), Rick and Morty S08E07 FWB (German TV capture: `[adult swim]` and Comedy Central logos, 183 px); clean: Nosferatu (intertitles: 0 subtitle frames), Buddy, Black Clover S02E08, Annie Hall 1080p and 75 random library files (clean max: 0 logo px, 2 subtitle frames). Known limits: subtitles drawn dark on light, or only in a few scenes (forced foreign-language parts) are not seen; a logo that fades in and out is seen only when it is there in 60 % of the frames.
+
+```bash
+sudo scripts/burnin-check.py check "<file>"       # one file, report only (exit 1 = hit)
+scripts/burnin-check.py status                    # download hits and their state
+sudo scripts/burnin-check.py run --dry-run        # what the unread results would get, nothing changed
+scripts/burnin-check.py library status            # library run: progress, every hit
+sudo systemctl start burnin-library               # start or resume the library run; stop: sudo systemctl stop burnin-library
+scripts/reject-replace.py --list                  # library files matching an own reject now
+sudo install -m 0644 systemd/burnin-check.{service,path,timer} systemd/burnin-library.service /etc/systemd/system/ && sudo install -m 0644 systemd/reject-replace.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now burnin-check.path burnin-check.timer reject-replace.timer
+```
+
+- Tests: `python3 tests/test_burnin_check.py` (detector on synthetic frames, download path and follow-up against a fake app, library run), `python3 tests/test_reject_replace.py`; real files: `sudo BC_REAL=1 BC_REAL_HITS=<a:b> BC_REAL_CLEAN=<c:d> python3 tests/test_burnin_check.py Real`.
+
 #### Phone versions
 
 Owner 2026-11-19 (fastpi `reports/specs/2026-11-19-phone-versions-design.md`): a phone download of a 4K title in a smaller quality (since 2026-11-22; Original = the full file) gets a smaller second download, kept on the HDD as a second Jellyfin version of the same item. Owner 2026-11-20/21: when no release fits or 3 fitting ones failed, beefy converts the server copy itself (fallback only).
@@ -1299,7 +1331,7 @@ journalctl -u phone-convert -n 20                   # conversions
 | 3 | none fits: own conversion of the server copy (Phone versions, Convert) |
 | 4 | the server copy, when it is not 4K |
 | Never | 1080p without HDR, any 4K release (dropped 2026-11-20) |
-| Every option | 1080p with HDR, not tried before for this title, smaller than the server copy (a 1080p WEB-DL can be bigger than a 4K encode: Rings of Power S01E01 12.3 GB vs 9.6 GB, 2026-11-20), no remux, no audio-description release, no hardcoded subtitles (`HC`, `KORSUB`, `hardsub` in the name; no custom format for it here), none of the title profile's negative formats (LQ, Upscaled, AV1, bad groups, …; the ones the order decides itself excluded), German, English or the original language present, not another title (the arr's "Unknown Movie" rejection). Inside an option: highest custom-format score, then the smaller file |
+| Every option | 1080p with HDR, not tried before for this title, smaller than the server copy (a 1080p WEB-DL can be bigger than a 4K encode: Rings of Power S01E01 12.3 GB vs 9.6 GB, 2026-11-20), no remux, no audio-description release, no hardcoded subtitles (`HC`, `KORSUB`, `hardsub` in the name; normal grabs: own format `Hardcoded subs`, [Burnt-in check](#burnt-in-check)), none of the title profile's negative formats (LQ, Upscaled, AV1, bad groups, …; the ones the order decides itself excluded), German, English or the original language present, not another title (the arr's "Unknown Movie" rejection). Inside an option: highest custom-format score, then the smaller file |
 
 ```bash
 scripts/phone-version.py --movie <radarr id>       # one release search (indexer bar counts it), prints the pick and why the others failed; grabs nothing
