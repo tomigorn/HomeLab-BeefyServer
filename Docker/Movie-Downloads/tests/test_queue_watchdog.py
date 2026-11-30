@@ -189,7 +189,7 @@ class Decide(unittest.TestCase):
         head, body = a.text.split("\n\n", 1)
         self.assertEqual(head, "🟠 <b>Radarr queue: blocked</b>")
         self.assertTrue(body.startswith("• "))
-        self.assertTrue(a.text.endswith("Radarr → Activity → Queue</blockquote>"))
+        self.assertTrue(a.text.endswith("Radarr → Activity → Queue</blockquote>\n🔗 https://radarr.holy-grail.ch/activity/queue"))
         self.assertIn("<blockquote expandable>💡 Message: ", a.text)
 
 
@@ -336,8 +336,8 @@ class Routing(unittest.TestCase):
         self.sent.append(text)
         return True
 
-    def go(self, apps, now):
-        return qw.run(apps, self.dir / "queue-watchdog.json", [self.events], self.send, qw.Config(), now)
+    def go(self, apps, now, **cfg):
+        return qw.run(apps, self.dir / "queue-watchdog.json", [self.events], self.send, qw.Config(**cfg), now)
 
     def event(self, name="1.json", **kw):
         ev = {"app": "radarr", "action": "removed", "title": "A Separation", "year": 2011, "release": "A.Separation.2026.2160p-X", "releaseYear": 2026}
@@ -429,10 +429,10 @@ class Routing(unittest.TestCase):
 
     def test_indexers_disabled_is_held_overnight(self):
         bad = {"radarr": fake(health=[hc([NZB])])}
-        self.go(bad, WINTER["23:00"])
-        self.go(bad, WINTER["06:59"])
+        self.go(bad, WINTER["23:00"], indexer_page_hours=0)
+        self.go(bad, WINTER["06:59"], indexer_page_hours=0)
         self.assertEqual(self.sent, [])
-        self.go(bad, WINTER["07:00"])
+        self.go(bad, WINTER["07:00"], indexer_page_hours=0)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("indexers disabled", self.sent[0])
 
@@ -507,7 +507,7 @@ class SendsLog(unittest.TestCase):
         self.assertTrue(lines[0].startswith("2027-01-15T09:00:00+01:00 "))
 
     def test_failed_send_is_not_logged(self):
-        qw.run({"radarr": fake(health=[hc([NZB])])}, self.dir / "queue-watchdog.json", [], lambda t: False, qw.Config(), T0)
+        qw.run({"radarr": fake(health=[hc([NZB])])}, self.dir / "queue-watchdog.json", [], lambda t: False, qw.Config(indexer_page_hours=0), T0)
         self.assertEqual(sends(self.dir), [])
 
     def test_log_keeps_the_last_1000_lines(self):
@@ -587,7 +587,7 @@ class IndexerRun(unittest.TestCase):
         return True
 
     def go(self, apps, now):
-        return qw.run(apps, self.state, [], self.send, qw.Config(), now)
+        return qw.run(apps, self.state, [], self.send, qw.Config(indexer_page_hours=0), now)
 
     def test_one_alert_then_silence_then_recovered(self):
         bad = {"sonarr": fake(health=[hc([NZB, NZBP])])}
@@ -699,6 +699,97 @@ def pack_proposals(eps=range(1, 9), series_id=16, rejections=(), folder=OUT):
 def parsed(title_wo_year="The Boys", year=2024, season=4, full=True, eps=()):
     return {"parsedEpisodeInfo": {"seriesTitle": f"{title_wo_year} {year}" if year else title_wo_year, "seasonNumber": season, "fullSeason": full, "episodeNumbers": list(eps),
                                   "seriesTitleInfo": {"title": f"{title_wo_year} {year}" if year else title_wo_year, "titleWithoutYear": title_wo_year, "year": year}}}
+
+
+class IndexerPaging(unittest.TestCase):
+    """Indexers disabled after failures: digest at once, Telegram only when still disabled after a day (owner 2026-11-30: 1337x flapped twice a day)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.state = self.dir / "state.json"
+        self.sent = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def go(self, apps, now):
+        return qw.run(apps, self.state, [], lambda t: self.sent.append(t) or True, qw.Config(), now)
+
+    def test_digest_first_telegram_once_after_a_day(self):
+        bad = {"radarr": fake(health=[hc([NZB])])}
+        self.go(bad, T0)
+        self.assertEqual(self.sent, [])
+        self.assertEqual([(e["kind"], e["app"], e["title"]) for e in digest(self.dir)], [("indexers_disabled", "radarr", NZB)])
+        self.go(bad, T0 + 23 * HOUR)
+        self.assertEqual(self.sent, [])
+        self.go(bad, T0 + 24 * HOUR + MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("for 24 h", self.sent[0])
+        self.assertTrue(self.sent[0].endswith("🔗 https://radarr.holy-grail.ch/system/status"))
+        self.go(bad, T0 + 30 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_recovery_within_a_day_sends_nothing(self):
+        self.go({"radarr": fake(health=[hc([NZB])])}, T0)
+        self.go({"radarr": fake()}, T0 + 2 * HOUR)
+        self.go({"radarr": fake(health=[hc([NZB])])}, T0 + 3 * HOUR)
+        self.go({"radarr": fake(health=[hc([NZB])])}, T0 + 20 * HOUR)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(sorted(e["kind"] for e in digest(self.dir)), ["indexer_recovered", "indexers_disabled"])
+
+    def test_state_from_the_old_version_counts_as_sent(self):
+        self.state.write_text(json.dumps({"indexers/radarr": {"names": [NZB], "since": T0}}))
+        self.go({"radarr": fake(health=[hc([NZB])])}, T0 + 25 * HOUR)
+        self.assertEqual(self.sent, [])
+
+
+class BlockedGrouping(unittest.TestCase):
+    """Several downloads blocked in one run: one message per app, not one per episode."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.sent = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def go(self, apps, now):
+        return qw.run(apps, self.dir / "queue-watchdog.json", [], lambda t: self.sent.append(t) or True, qw.Config(), now)
+
+    def eps(self, n):
+        return [dict(EP, id=100 + i, downloadId=f"b{i}", status="completed", trackedDownloadState="importBlocked", trackedDownloadStatus="warning",
+                     episode={"seasonNumber": 1, "episodeNumber": i + 1}) for i in range(n)]
+
+    def test_five_blocked_episodes_are_one_short_message(self):
+        recs = self.eps(5)
+        self.go({"sonarr": fake(recs)}, T0)
+        self.go({"sonarr": fake(recs)}, T0 + 31 * MIN)
+        self.assertEqual(len(self.sent), 1)
+        lines = self.sent[0].splitlines()
+        self.assertEqual(lines[0], "🟠 <b>Sonarr: 5 downloads blocked in the queue</b>")
+        self.assertEqual([l for l in lines if l.startswith("• ")], ["• Show (2019) S01E01", "• Show (2019) S01E02", "• Show (2019) S01E03", "• … 5 in total"])
+        self.assertEqual(lines[-1], "🔗 https://sonarr.holy-grail.ch/activity/queue")
+        self.assertEqual([l.split(" ", 3)[1:3] for l in sends(self.dir)].count(["blocked", "sent"]), 5)
+        self.go({"sonarr": fake(recs)}, T0 + 46 * MIN)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_held_overnight_then_one_message(self):
+        recs = self.eps(3)
+        self.go({"sonarr": fake(recs)}, WINTER["21:59"] - HOUR)
+        self.go({"sonarr": fake(recs)}, WINTER["23:00"])
+        self.assertEqual(self.sent, [])
+        self.go({"sonarr": fake(recs)}, WINTER["07:00"])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("3 downloads blocked", self.sent[0])
+
+    def test_one_blocked_keeps_the_detailed_message(self):
+        recs = self.eps(1)
+        self.go({"sonarr": fake(recs)}, T0)
+        self.go({"sonarr": fake(recs)}, T0 + 31 * MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Sonarr queue: blocked", self.sent[0])
 
 
 class FakeSonarr:
@@ -915,7 +1006,7 @@ class RateLimit(unittest.TestCase):
         return True
 
     def go(self, api, now):
-        return qw.run({"radarr": api}, self.state, [], self.send, qw.Config(), now)
+        return qw.run({"radarr": api}, self.state, [], self.send, qw.Config(indexer_page_hours=0), now)
 
     def test_request_limit_from_the_log_goes_to_the_digest(self):
         self.assertEqual(self.go(fake(health=[hc([X1])], logs=[warn(LIMIT.format(X1))]), T0), 0)

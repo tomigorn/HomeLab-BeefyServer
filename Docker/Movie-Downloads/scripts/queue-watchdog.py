@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Queue watchdog (README "Queue watchdog"): Telegram for what needs a hand, the rest into a morning-digest metrics file.
-Per (app, downloadId, condition), once until the condition clears and returns: blocked (importBlocked/importPending/failedPending state or warning/error status) for QW_BLOCKED_MIN minutes = Telegram; stalled (downloading/queued, sizeleft not falling) for QW_STALL_HOURS hours and failed (status failed) = digest.
+Per (app, downloadId, condition), once until the condition clears and returns: blocked (importBlocked/importPending/failedPending state or warning/error status) for QW_BLOCKED_MIN minutes = Telegram (several in one run: one message per app); stalled (downloading/queued, sizeleft not falling) for QW_STALL_HOURS hours and failed (status failed) = digest.
 Guard events: scripts/grab-guard.sh writes <config dir>/guard-events/*.json inside the containers (no bot token there); removed / marked-failed = digest, "check by hand" = Telegram; the file is deleted once handled. scripts/subtitle-check.py writes subtitle_repaired / subtitle_suspect events and scripts/forced-sync.py subtitle_forced_synced / subtitle_forced_unverified to /srv/appdata/bazarr/subtitle-check/events = digest. Sent with _global/scripts/oob-alert.sh. Run by systemd/queue-watchdog.timer.
-Indexers: /health of each app; one Telegram while indexers are disabled after failures (IndexerStatusCheck / IndexerLongTermStatusCheck), recovery = digest. Expected backoffs are left out: Treasure Maps grab limit, The Pirate Bay "no results"; any indexer disabled for a request limit (429, "Request Limit", too many requests: lastError or its newest warning in /log) = digest.
+Indexers: /health of each app; indexers disabled after failures (IndexerStatusCheck / IndexerLongTermStatusCheck) = digest, one Telegram only when still disabled after QW_INDEXER_PAGE_HOURS (24), recovery = digest. Expected backoffs are left out: Treasure Maps grab limit, The Pirate Bay "no results"; any indexer disabled for a request limit (429, "Request Limit", too many requests: lastError or its newest warning in /log) = digest.
 Quiet hours 22:00-07:00 Europe/Zurich: Telegrams are held and sent on the first run from 07:00 if still due.
 Removals (remove from the client, blocklist, search again; digest, Telegram only when the DELETE fails): a download blocked "matched to movie/series by ID" whose release year fails the guard's year rule (scripts/guard-year.jq) = guard_removed; a fake (executable / dangerous / encrypted file message, an output path with such an extension, or a completed folder with such files and no video) = malware_removed.
 ID-matched imports: a completed download blocked only with "matched to movie/series by ID" is imported (ManualImport, once per download) when the grab history, title, year, season (Sonarr) and the app's own proposals all agree; otherwise the normal blocked alert names the reason. QW_AUTO_IMPORT=0 switches it off.
@@ -74,6 +74,7 @@ class Config:
     quiet_until: int = 7
     auto_import: bool = True
     data_root: str = "/srv/video"
+    indexer_page_hours: int = 24
 
 
 def in_quiet_hours(now, cfg):
@@ -140,6 +141,20 @@ class Out:
         log_send(self.log, self.now, kind, "sent", title)
         return "sent"
 
+    def immediate_many(self, items, text):
+        """One message for several (hold_id, kind, title); 'sent', 'held' or 'failed' for all of them."""
+        if self.quiet:
+            for hold_id, kind, title in items:
+                self.held[hold_id] = self.held_before.get(hold_id, self.now)
+                if hold_id not in self.held_before:
+                    log_send(self.log, self.now, kind, "held", title)
+            return "held"
+        if not self.send(text):
+            return "failed"
+        for _, kind, title in items:
+            log_send(self.log, self.now, kind, "sent", title)
+        return "sent"
+
     def digest(self, kind, app, title):
         self.events.append({"kind": kind, "app": app, "title": title, "ts": int(self.now)})
         log_send(self.log, self.now, kind, "digest", title)
@@ -173,6 +188,22 @@ def message(app, rec, condition, since, now):
     if rec.get("autoImport"):
         note.append(f"🤖 Auto-import: not done ({html.escape(rec['autoImport'])})")
     lines.append("<blockquote expandable>" + "\n".join(note + [f"{app_name} → Activity → Queue"]) + "</blockquote>")
+    lines.append(f"🔗 {link(app, 'activity/queue')}")
+    return "\n".join(lines)
+
+
+def link(app, page):
+    return f"https://{app}.holy-grail.ch/{page}"
+
+
+def blocked_group_message(app, alerts):
+    app_name = app.capitalize()
+    lines = [f"🟠 <b>{app_name}: {len(alerts)} downloads blocked in the queue</b>"]
+    lines += [f"• {html.escape(a.title)}" for a in alerts[:3]]
+    if len(alerts) > 3:
+        lines.append(f"• … {len(alerts)} in total")
+    lines.append(f"<blockquote expandable>👉 {app_name} → Activity → Queue: import by hand or remove</blockquote>")
+    lines.append(f"🔗 {link(app, 'activity/queue')}")
     return "\n".join(lines)
 
 
@@ -307,9 +338,10 @@ def unexpected(failed):
     return out
 
 
-def indexer_message(app, failed, now):
+def indexer_message(app, failed, now, since=None):
     app_name = app.capitalize()
-    lines = [f"🟠 <b>{app_name}: indexers disabled after failures</b>", "", f"📅 {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}"]
+    lasting = f" for {duration(now - since)}" if since is not None else " after failures"
+    lines = [f"🟠 <b>{app_name}: indexers disabled{lasting}</b>", "", f"📅 {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))}"]
     lines += [f"• 🔍 {html.escape(name)}" for name in failed]
     details = []
     for name, info in failed.items():
@@ -320,6 +352,7 @@ def indexer_message(app, failed, now):
             details.append(f"{html.escape(name)}: {html.escape('; '.join(extra))}")
     details.append(f"💡 Fix: {app_name} → System → Status → test all indexers, or <code>POST /api/v3/indexer/testall</code>")
     lines.append("<blockquote expandable>" + "\n".join(details) + "</blockquote>")
+    lines.append(f"🔗 {link(app, 'system/status')}")
     return "\n".join(lines)
 
 
@@ -337,7 +370,7 @@ def rate_limited(app, api, bad):
     return {n for n, e in errors.items() if e and RATE_LIMIT.search(e)}
 
 
-def indexer_check(app, api, state, out, now):
+def indexer_check(app, api, state, out, now, page_hours=24):
     key, lkey = f"indexers/{app}", f"ratelimited/{app}"
     try:
         health = api("GET", "/health") or []
@@ -357,10 +390,19 @@ def indexer_check(app, api, state, out, now):
         state[lkey] = sorted(limited)
     else:
         state.pop(lkey, None)
-    if bad and key not in state:
-        r = out.immediate(key, "indexers_disabled", ", ".join(sorted(bad)), indexer_message(app, bad, now))
+    if bad:
+        st = state.get(key)
+        if st is None:
+            st = {"names": sorted(bad), "since": now, "sent": False}
+            if page_hours > 0:
+                out.digest("indexers_disabled", app, ", ".join(sorted(bad)))
+                state[key] = st
+                return 0
+        if st.get("sent", True) or now - st["since"] < page_hours * 3600:
+            return 0
+        r = out.immediate(key, "indexers_disabled", ", ".join(sorted(bad)), indexer_message(app, bad, now, st["since"] if page_hours > 0 else None))
         if r == "sent":
-            state[key] = {"names": sorted(bad), "since": now}
+            state[key] = dict(st, sent=True)
         return int(r == "failed")
     if not bad and key in state:
         out.digest("indexer_recovered", app, ", ".join(state[key].get("names") or []))
@@ -873,7 +915,7 @@ def run(apps, state_path, event_dirs, send, cfg, now=None, finished=None, film=N
     state_path.parent.mkdir(parents=True, exist_ok=True)
     rc = 0
     for app, api in apps.items():
-        rc |= indexer_check(app, api, state, out, now)
+        rc |= indexer_check(app, api, state, out, now, cfg.indexer_page_hours)
         try:
             records = fetch(app, api)
         except ApiError as e:
@@ -892,11 +934,15 @@ def run(apps, state_path, event_dirs, send, cfg, now=None, finished=None, film=N
         for a in alerts:
             if a.condition != "blocked":
                 out.digest(a.condition, app, a.title)
-                continue
-            r = out.immediate(f"{a.key}:blocked", "blocked", a.title, a.text)
+        blocked = [a for a in alerts if a.condition == "blocked"]
+        if len(blocked) == 1:
+            r = out.immediate(f"{blocked[0].key}:blocked", "blocked", blocked[0].title, blocked[0].text)
+        elif blocked:
+            r = out.immediate_many([(f"{a.key}:blocked", "blocked", a.title) for a in blocked], blocked_group_message(app, blocked))
+        for a in blocked:
             if r != "sent":
                 state[a.key]["alerted"].remove(a.condition)
-            rc |= r == "failed"
+        rc |= bool(blocked) and r == "failed"
         if film and app == "radarr":
             try:
                 film(api, records, out)
@@ -964,7 +1010,7 @@ def main():
     apps = {app: client(app, os.environ.get(f"QW_{app.upper()}_CONFIG", f"/srv/appdata/{app}/config.xml")) for app in APPS}
     dirs = os.environ.get("QW_EVENTS", DEFAULT_EVENTS).split(":")
     cfg = Config(int(os.environ.get("QW_BLOCKED_MIN", 30)), int(os.environ.get("QW_STALL_HOURS", 6)), auto_import=os.environ.get("QW_AUTO_IMPORT", "1") != "0",
-                 data_root=os.environ.get("QW_DATA_ROOT", "/srv/video"))
+                 data_root=os.environ.get("QW_DATA_ROOT", "/srv/video"), indexer_page_hours=int(os.environ.get("QW_INDEXER_PAGE_HOURS", 24)))
     if sys.argv[1:] == ["--dry-run"]:
         try:
             print("\n".join(dry_run(apps, cfg, clients_finished())))
