@@ -1,10 +1,10 @@
 # Roadmap
 
 ## Media
-None open.
+- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30; screenshots and owner answers open)
 
 ## Open questions
-None.
+- Suggestion lists: genre match, row place, rank numbers, release check of a whole-series request → [spec](specs/suggestion-lists.md) "Open questions"
 
 ## By hand
 None.
