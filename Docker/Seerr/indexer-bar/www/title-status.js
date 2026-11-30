@@ -270,18 +270,21 @@
     var cur = actions.querySelector(":scope > [data-hg-ts-detail]");
     for (var i = 0; i < olds.length; i++) if (olds[i] !== cur) olds[i].parentNode.removeChild(olds[i]);
     if (cur && (!text || cur.textContent !== text || cur.getAttribute("data-hg-ts-detail") !== s.kind)) { cur.parentNode.removeChild(cur); cur = null; }
-    var play = rec && rec.mediaUrl ? actions.querySelector('a[href="' + rec.mediaUrl.replace(/"/g, '\\"') + '"]') : null;
+    // Seerr's Jellyfin links (status pill, Play button, logo in the facts panel); on phones and tablets they open the Moonfin app instead, the web URL kept in data-hg-ts-web
+    var links = [], all = rec && rec.mediaUrl ? doc.querySelectorAll(".media-header a[href], .media-page a[href]") : [];
+    for (var k = 0; k < all.length; k++) if (all[k].getAttribute("href") === rec.mediaUrl || all[k].getAttribute("data-hg-ts-web") === rec.mediaUrl) links.push(all[k]);
+    var app = links.length ? playUrl(rec, nav()) : null;
+    if (app && /^moonfin:/.test(app)) links.forEach(function (a) {
+      if (a.getAttribute("href") === app) return;
+      a.setAttribute("data-hg-ts-web", rec.mediaUrl);
+      a.setAttribute("href", app);
+      a.removeAttribute("target");
+    });
+    var play = links.filter(function (a) { return actions.contains(a); })[0];
     var group = play && play.parentElement && play.parentElement.closest(".inline-flex");
     var groups = actions.querySelectorAll("[data-hg-ts-play-group]");
     for (var g = 0; g < groups.length; g++) if (!lib || groups[g] !== group) groups[g].removeAttribute("data-hg-ts-play-group");
     if (lib && group && !group.hasAttribute("data-hg-ts-play-group")) group.setAttribute("data-hg-ts-play-group", "");
-    if (lib && play && !play.__hgTs) {
-      play.__hgTs = true;
-      play.addEventListener("click", function (e) {
-        var u = playUrl(state.media[key], nav());
-        if (u && /^moonfin:/.test(u)) { e.preventDefault(); api.go(u); }
-      });
-    }
     if (!text || cur) return;
     var b = el(doc, "span", { "data-hg-ts-detail": s.kind, "class": "hg-ts-detail " + (lib ? "hg-ts-detail-lib" : "hg-ts-detail-req"), role: "status", tabindex: "0" }, text);
     tip(b, hintFor(s, rec, l));
@@ -332,7 +335,7 @@
     return node.nodeType !== 1 || node.hasAttribute("data-hg-ts-strip") || node.hasAttribute("data-hg-ts-hover") || node.hasAttribute("data-hg-ts-detail") || node.id === "hg-ts-style" || node.id === "hg-tip";
   }
 
-  var api = { statusOf: statusOf, playUrl: playUrl, remember: remember, run: run, day: day, state: state, go: function (u) { window.location.href = u; } };
+  var api = { statusOf: statusOf, playUrl: playUrl, remember: remember, run: run, day: day, state: state };
   if (typeof window === "undefined") return;
   window.hgTitleStatus = api;
   try {
