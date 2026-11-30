@@ -1,15 +1,18 @@
 (function () {
-  // Pages "Popular movies" / "Popular shows", their nav entries and the home rows Top 10 Shows / Movies in Switzerland (Jellyfin README "Popular movies and shows").
-  // Data: window.HssPopular from scripts/popular.py; the user's own library and requests through their own session.
+  // Pages "Popular movies" / "Popular shows" with the tabs Popular, Classics & gems, Intriguing, their nav entries and the 6 home rows (the Top row of every tab; Jellyfin README "Popular movies and shows").
+  // Data: window.HssPopular from scripts/popular.py (the 6 Top rows), a tab's rows from GET hss-popular/tabs; the user's own library and requests through their own session.
   var API = "hss-popular/";
   var TMDB_IMG = "https://image.tmdb.org/t/p/";
-  // key: a Netflix Top 10 (data.home); row: a suggestion list (data.rows), each person can hide it (Settings → Home).
+  // row: a Top row of data.rows; hide: each person can hide it (Settings → Home).
   var HOME = [
-    { id: "Top10Shows", key: "shows", kind: "tv", after: "RecentlyAddedShows" },
-    { id: "SuggestIntriguing", row: "suggest-intriguing-tv", kind: "tv", after: "Top10Shows" },
-    { id: "SuggestHorror", row: "suggest-horror-tv", kind: "tv", after: "SuggestIntriguing" },
-    { id: "Top10Movies", key: "movies", kind: "movie", after: "RecentlyWatchedSeries" }
+    { id: "TopShows", row: "tab-popular-tv-top", kind: "tv", after: "RecentlyAddedShows" },
+    { id: "ClassicsShows", row: "tab-classics-tv-top", kind: "tv", after: "TopShows", hide: true },
+    { id: "IntriguingShows", row: "tab-intriguing-tv-top", kind: "tv", after: "ClassicsShows", hide: true },
+    { id: "TopMovies", row: "tab-popular-movie-top", kind: "movie", after: "RecentlyWatchedSeries" },
+    { id: "ClassicsMovies", row: "tab-classics-movie-top", kind: "movie", after: "TopMovies", hide: true },
+    { id: "IntriguingMovies", row: "tab-intriguing-movie-top", kind: "movie", after: "ClassicsMovies", hide: true }
   ];
+  var TABS = ["popular", "classics", "intriguing"];
   var PREFS_ID = "hss-home";
   var PREFS_CLIENT = "hss";
   // Nav order follows the library order (Movies, Shows).
@@ -19,7 +22,9 @@
   ];
   var TEXT = {
     en: {
-      Top10Shows: "Top 10 Shows in Switzerland", Top10Movies: "Top 10 Movies in Switzerland", pageMovies: "Popular movies", pageShows: "Popular shows", close: "Close",
+      TopShows: "Top Switzerland: Series", TopMovies: "Top Switzerland: Movies", ClassicsShows: "Top Classics & gems: Series", ClassicsMovies: "Top Classics & gems: Movies",
+      IntriguingShows: "Top Intriguing: Series", IntriguingMovies: "Top Intriguing: Movies", pageMovies: "Popular movies", pageShows: "Popular shows", close: "Close",
+      tabPopular: "Popular", tabClassics: "Classics & gems", tabIntriguing: "Intriguing", loading: "Loading…", loadFailed: "The list could not be loaded. Close the page and open it again.",
       tonight: "\uD83C\uDF19 Download tonight", now: "⚡ Download now", tonightSub: "lower electricity cost", nowSub: "daytime electricity price", tonightHint: "Download tonight (lower electricity cost)", nowHint: "Download now (daytime electricity price)",
       limit: "Limit reached: {n} requests per {d} days", left: "{n} requests left this week", failed: "Request failed", season: "S",
       dailyFull: "Today's requests for everyone are used up, again tomorrow",
@@ -27,15 +32,18 @@
       empty: "Nothing on the list right now.", found: "available",
       details: "details", seasonLong: "Season {n}",
       tvCode: "Code for TV", tvHint: "On the TV in Moonfin, Settings, Requests sign-in (Jellyfin account): username {u}, password = this code. Valid {m} min (until {t}), once.", tvLimit: "Limit reached: 5 codes per hour", tvExpired: "Code expired: get a new one", tvFailed: "Code request failed",
-      none: "Not able to download", notYet: "Not downloaded yet", checked: "checked {d} · rechecked daily", unchecked: "not checked yet · checked tonight", unknown: "Title not identified",
-      source: "Sources: Netflix Top 10 Switzerland (weekly), TMDB popularity, where to stream in Switzerland by JustWatch (via TMDB). Only titles in the library or with a release found are shown.",
+      none: "Not able to download", notYet: "Not downloaded yet", checked: "checked {d} · rechecked daily", unchecked: "not checked yet", unknown: "Title not identified",
+      source: "Sources: Netflix Top 10 Switzerland (weekly), TMDB popularity, where to stream in Switzerland by JustWatch (via TMDB).",
+      sourceRated: "Sources: IMDb ratings and votes (via MDBList), TMDB, where to stream in Switzerland by JustWatch (via TMDB). Ordered by weighted IMDb rating; genre and region rows shuffled weekly.",
       settingsTitle: "Suggestion rows on the home", settingsHint: "Untick a row to hide it from your home, on the website and in the Jellyfin apps. Moonfin has its own home row settings.",
       pickTitle: "{t}: which seasons?", seasonRow: "Season {n} · {e} episodes", seasonParts: "Season {n} · {e} episodes, in parts of 25", part: "Episodes {a}–{b}",
       owned: "✓ In the library", queued: "⏳ Queued", partFailed: "⚠️ Failed, ask again", onWay: "✓ {n} requested", cancel: "Cancel",
       pickHint: "Each season or part counts as 1 of your requests ({n} left).", pickHintFree: "Each season or part counts as 1 request."
     },
     de: {
-      Top10Shows: "Top 10 Serien in der Schweiz", Top10Movies: "Top 10 Filme in der Schweiz", pageMovies: "Beliebte Filme", pageShows: "Beliebte Serien", close: "Schliessen",
+      TopShows: "Top Schweiz: Serien", TopMovies: "Top Schweiz: Filme", ClassicsShows: "Top Klassiker & Geheimtipps: Serien", ClassicsMovies: "Top Klassiker & Geheimtipps: Filme",
+      IntriguingShows: "Top Spannend: Serien", IntriguingMovies: "Top Spannend: Filme", pageMovies: "Beliebte Filme", pageShows: "Beliebte Serien", close: "Schliessen",
+      tabPopular: "Beliebt", tabClassics: "Klassiker & Geheimtipps", tabIntriguing: "Spannend", loading: "Lädt…", loadFailed: "Die Liste konnte nicht geladen werden. Seite schliessen und wieder öffnen.",
       tonight: "\uD83C\uDF19 Heute Nacht herunterladen", now: "⚡ Jetzt herunterladen", tonightCard: "\uD83C\uDF19 Heute Nacht laden", nowCard: "⚡ Jetzt laden", tonightSub: "günstigerer Strom", nowSub: "Tagesstrompreis", tonightHint: "Heute Nacht herunterladen (günstigerer Strom)", nowHint: "Jetzt herunterladen (Tagesstrompreis)",
       limit: "Limite erreicht: {n} Anfragen pro {d} Tage", left: "Noch {n} Anfragen diese Woche", failed: "Anfrage fehlgeschlagen", season: "S",
       dailyFull: "Die Anfragen für heute sind für alle aufgebraucht, morgen wieder",
@@ -43,8 +51,9 @@
       empty: "Gerade nichts auf der Liste.", found: "verfügbar",
       details: "Details", seasonLong: "Staffel {n}",
       tvCode: "Code für TV", tvHint: "Auf dem TV in Moonfin, Einstellungen, Requests-Anmeldung (Jellyfin-Konto): Benutzername {u}, Passwort = dieser Code. Gültig {m} Min. (bis {t}), einmal.", tvLimit: "Limite erreicht: 5 Codes pro Stunde", tvExpired: "Code abgelaufen: neuen anfordern", tvFailed: "Code-Anfrage fehlgeschlagen",
-      none: "Nicht herunterladbar", notYet: "Noch nicht heruntergeladen", checked: "geprüft {d} · täglich neu geprüft", unchecked: "noch nicht geprüft · wird heute Nacht geprüft", unknown: "Titel nicht erkannt",
-      source: "Quellen: Netflix Top 10 Schweiz (wöchentlich), TMDB-Beliebtheit, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Nur Titel aus der Bibliothek oder mit gefundenem Release.",
+      none: "Nicht herunterladbar", notYet: "Noch nicht heruntergeladen", checked: "geprüft {d} · täglich neu geprüft", unchecked: "noch nicht geprüft", unknown: "Titel nicht erkannt",
+      source: "Quellen: Netflix Top 10 Schweiz (wöchentlich), TMDB-Beliebtheit, Streaming-Angebot in der Schweiz von JustWatch (über TMDB).",
+      sourceRated: "Quellen: IMDb-Bewertungen und -Stimmen (über MDBList), TMDB, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Sortiert nach gewichteter IMDb-Bewertung; Genre- und Regionen-Reihen wöchentlich gemischt.",
       settingsTitle: "Vorschlagsreihen auf der Startseite", settingsHint: "Reihe abwählen, um sie auf deiner Startseite auszublenden, auf der Website und in den Jellyfin-Apps. Moonfin hat eigene Einstellungen für die Startseiten-Reihen.",
       pickTitle: "{t}: welche Staffeln?", seasonRow: "Staffel {n} · {e} Folgen", seasonParts: "Staffel {n} · {e} Folgen, in Teilen zu 25", part: "Folgen {a}–{b}",
       owned: "✓ In der Bibliothek", queued: "⏳ In der Warteschlange", partFailed: "⚠️ Fehlgeschlagen, erneut anfragen", onWay: "✓ {n} angefragt", cancel: "Abbrechen",
@@ -250,13 +259,18 @@
       c = el(doc, "a", "hssTopCard");
       c.setAttribute("href", "#/details?id=" + encodeURIComponent(entry.jf.id) + "&serverId=" + encodeURIComponent(entry.jf.server));
     } else {
-      c = el(doc, "div", "hssTopCard hssTopDim" + (it.x ? "" : " hssTopNone"));
+      c = el(doc, "div", "hssTopCard hssTopDim" + (it.x || !checkedNone(it) ? "" : " hssTopNone"));
     }
-    c.setAttribute("aria-label", it.r + ". " + name);
+    var ranked = it.r != null;
+    c.setAttribute("aria-label", ranked ? it.r + ". " + name : name);
     c.setAttribute("title", name + (it.y ? " (" + it.y + ")" : ""));
-    var rank = el(doc, "div", String(it.r).length > 1 ? "hssTopRank hssTopRank-2" : "hssTopRank", String(it.r));
-    rank.setAttribute("aria-hidden", "true");
-    c.appendChild(rank);
+    if (ranked) {
+      var rank = el(doc, "div", String(it.r).length > 1 ? "hssTopRank hssTopRank-2" : "hssTopRank", String(it.r));
+      rank.setAttribute("aria-hidden", "true");
+      c.appendChild(rank);
+    } else {
+      c.classList.add("hssTopNoRank");
+    }
     var poster;
     if (entry.jf) {
       poster = el(doc, "div", "hssTopPoster");
@@ -280,7 +294,7 @@
       return c;
     }
     if (!it.x) {
-      poster.appendChild(el(doc, "div", "hssTopBanner", tr(lang, "none")));
+      if (checkedNone(it)) poster.appendChild(el(doc, "div", "hssTopBanner", tr(lang, "none")));
     } else {
       var res = el(doc, "div", "hssTopBadge", it.f);
       res.setAttribute("title", it.f + " " + tr(lang, "found"));
@@ -289,6 +303,11 @@
     poster.appendChild(band(doc, lang));
     c.appendChild(actionsFor(doc, it, lang, tv, states));
     return c;
+  }
+
+  // Checked without a suitable release (or not identified); a title not checked yet is only dimmed.
+  function checkedNone(it) {
+    return !it.x && (!!it.c || !!it.u);
   }
 
   // The bottom band of the TV placeholder poster (trending_art.py band), drawn over the TMDB poster.
@@ -367,26 +386,22 @@
     '<div class="hssTopScroll focuscontainer-x"></div>';
 
   function homeRow(data, h) {
-    if (!h.row) return null;
     var rows = (data && data.rows) || [];
     for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].id === h.row) return rows[i];
     return null;
   }
 
   function homeItems(data, h) {
-    if (h.key) return ((data && data.home) || {})[h.key] || [];
     var r = homeRow(data, h);
     return (r && r.items) || [];
   }
 
   function homeName(data, h, lang) {
-    if (h.key) return tr(lang, h.id);
-    var n = (homeRow(data, h) || {}).name || {};
-    return n[langOf(lang)] || n.en || "";
+    return tr(lang, h.id);
   }
 
   function hideable(h) {
-    return !!h.row;
+    return !!h.hide;
   }
 
   function isHidden(h, hidden) {
@@ -476,10 +491,10 @@
       });
   }
 
-  // Settings → Home: a box per suggestion row, first in the page; Jellyfin's own section pickers are hidden there (empty-sections.js).
+  // Settings → Home: a box per hideable row with titles (Top Classics & gems / Intriguing), first in the page; Jellyfin's own section pickers are hidden there (empty-sections.js).
   function homeSettings(doc, data, lang, hidden, onChange) {
     var host = doc.querySelector(".homeScreenSettingsContainer");
-    var rows = HOME.filter(function (h) { return hideable(h) && homeRow(data, h); });
+    var rows = HOME.filter(function (h) { return hideable(h) && homeItems(data, h).length; });
     if (!host || !rows.length) return null;
     var box = host.querySelector(".hssHomeRowsSettings");
     var key = (hidden || []).join(",");
@@ -628,11 +643,34 @@
     markNav(doc, open || null);
   }
 
-  // kind "movie" or "tv": the matching Netflix Top 10, then the rows of that kind (rows without a kind, published before the split, on both pages).
-  function buildPage(doc, data, lib, lang, tv, states, kind) {
+  // A tab as the backend serves it ({rows: [{id, name, logo, ranked, keys}], items: {key: item}}) → rows with their items; rank only on ranked rows.
+  function expandTab(payload) {
+    if (!payload || !Array.isArray(payload.rows)) return null;
+    var items = payload.items || {};
+    return payload.rows.map(function (r) {
+      var list = [];
+      (r.keys || []).forEach(function (k) {
+        if (!items[k]) return;
+        var it = {};
+        for (var f in items[k]) it[f] = items[k][f];
+        it.r = r.ranked ? list.length + 1 : null;
+        list.push(it);
+      });
+      return { id: r.id, name: r.name, logo: r.logo, ranked: !!r.ranked, items: list };
+    });
+  }
+
+  function tabLabel(tab) {
+    return "tab" + tab.charAt(0).toUpperCase() + tab.slice(1);
+  }
+
+  // kind "movie" or "tv", tab one of TABS; rows: the tab's rows (expandTab), null while it loads, false when it failed (then only its Top row from data.rows).
+  function buildPage(doc, data, lib, lang, tv, states, kind, tab, rows) {
     var nav = navKind(kind);
+    tab = TABS.indexOf(tab) === -1 ? TABS[0] : tab;
     var page = el(doc, "div", "hssPopularPage focuscontainer");
     page.setAttribute("data-hss-kind", nav.kind);
+    page.setAttribute("data-hss-tab", tab);
     var head = el(doc, "div", "hssPopularHead padded-left padded-right");
     head.appendChild(el(doc, "h1", "sectionTitle", tr(lang, nav.label)));
     var tvb = el(doc, "button", "hssTvCodeBtn", tr(lang, "tvCode"));
@@ -644,28 +682,42 @@
     close.innerHTML = '<span class="material-icons close" aria-hidden="true"></span>';
     head.appendChild(close);
     page.appendChild(head);
-    var rows = HOME.filter(function (h) { return h.key && h.kind === nav.kind; })
-      .map(function (h) { return { id: h.id, name: { en: TEXT.en[h.id], de: TEXT.de[h.id] }, items: ((data && data.home) || {})[h.key] }; })
-      .concat(((data && data.rows) || []).filter(function (r) { return !r.kind || r.kind === nav.kind; }));
-    for (var i = 0; i < rows.length; i++) {
-      var entries = visible(rows[i].items, lib);
+    var bar = el(doc, "div", "hssPopularTabs padded-left padded-right focuscontainer-x");
+    bar.setAttribute("role", "tablist");
+    TABS.forEach(function (t) {
+      var b = el(doc, "button", "hssPopularTab", tr(lang, tabLabel(t)));
+      b.setAttribute("type", "button");
+      b.setAttribute("role", "tab");
+      b.setAttribute("data-hss-tab", t);
+      b.setAttribute("aria-selected", String(t === tab));
+      bar.appendChild(b);
+    });
+    page.appendChild(bar);
+    var list = rows;
+    if (!Array.isArray(list)) {
+      var top = ((data && data.rows) || []).filter(function (r) { return r && r.id === "tab-" + tab + "-" + nav.kind + "-top"; });
+      list = top.map(function (r) { return { id: r.id, name: r.name, logo: null, items: r.items }; });
+    }
+    for (var i = 0; i < list.length; i++) {
+      var entries = visible(list[i].items, lib);
       if (!entries.length) continue;
       var sec = el(doc, "div", "verticalSection hssTopRow");
       sec.innerHTML = ROW;
-      sec.setAttribute("data-hss-row", rows[i].id);
+      sec.setAttribute("data-hss-row", list[i].id);
       var h2 = sec.querySelector("h2");
-      if (rows[i].logo && /^\/[A-Za-z0-9_.-]+$/.test(rows[i].logo)) {
+      if (list[i].logo && /^\/[A-Za-z0-9_.-]+$/.test(list[i].logo)) {
         var img = el(doc, "img", "hssTopLogo");
-        img.setAttribute("src", TMDB_IMG + "w92" + rows[i].logo);
+        img.setAttribute("src", TMDB_IMG + "w92" + list[i].logo);
         img.setAttribute("alt", "");
         h2.parentNode.insertBefore(img, h2);
       }
-      h2.textContent = (rows[i].name && (rows[i].name[langOf(lang)] || rows[i].name.en)) || "";
+      h2.textContent = (list[i].name && (list[i].name[langOf(lang)] || list[i].name.en)) || "";
       fillRow(sec, entries, lang, tv, states);
       page.appendChild(sec);
     }
-    if (page.querySelectorAll(".hssTopRow").length === 0) page.appendChild(el(doc, "div", "padded-left", tr(lang, "empty")));
-    page.appendChild(el(doc, "div", "hssPopularSource padded-left padded-right", tr(lang, "source")));
+    if (!Array.isArray(rows)) page.appendChild(el(doc, "div", "hssPopularLoading padded-left", tr(lang, rows === false ? "loadFailed" : "loading")));
+    else if (page.querySelectorAll(".hssTopRow").length === 0) page.appendChild(el(doc, "div", "padded-left", tr(lang, "empty")));
+    page.appendChild(el(doc, "div", "hssPopularSource padded-left padded-right", tr(lang, tab === "popular" ? "source" : "sourceRated")));
     return page;
   }
 
@@ -767,6 +819,12 @@
     ".hssTopState, .hssTopHint { font-size: 0.78em; opacity: 0.85; }",
     ".hssTopLogo { height: 1.6em; width: auto; margin-right: 0.5em; vertical-align: middle; border-radius: 0.25em; }",
     ".hssTopRow .sectionTitleContainer { display: flex; align-items: center; }",
+    ".hssTopNoRank { grid-template-columns: 0 var(--hss-p); }",
+    ".hssPopularTabs { display: flex; flex-wrap: wrap; gap: 0.5em; margin: 0.2em 0 0.8em; }",
+    ".hssPopularTab { font: inherit; padding: 0.45em 1em; border-radius: 1.2em; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.06); color: #fff; cursor: pointer; }",
+    ".hssPopularTab[aria-selected=true] { background: #fff; color: #101010; border-color: #fff; font-weight: 700; }",
+    ".hssPopularTab:hover, .hssPopularTab:focus { border-color: #00a4dc; outline: none; }",
+    ".hssPopularLoading { margin: 1em 0; opacity: 0.75; }",
     // Below the header (its nav stays usable; a nav click changes the route and closes the page).
     ".hssPopularPage { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 999; overflow-y: auto; background: #101010; padding: 4.6em 0 3em; }",
     ".layout-tv .hssPopularPage { padding-top: 6.5em; }",
@@ -820,6 +878,7 @@
   var BACK_CODES = { 27: 1, 8: 1, 461: 1, 10009: 1 };
   var LIB_TTL_MS = 300000;
   var STATE_TTL_MS = 60000;
+  var TAB_TTL_MS = 600000;
 
   function start(win) {
     var doc = win.document;
@@ -830,6 +889,8 @@
     var timer = null;
     var fitMemo = null;
     var hidden = null, hiddenUser = null, hiddenAt = 0, hiddenLoading = false;
+    // "kind/tab" → {at, rows (expandTab) or false, loading}
+    var tabs = {};
 
     function lang() { return doc.documentElement.lang || win.navigator.language || "en"; }
     function tv() { return doc.documentElement.classList.contains("layout-tv"); }
@@ -851,6 +912,37 @@
         .then(function (r) { return r.status === 200 ? r.json() : null; })
         .then(function (s) { states = s; statesAt = Date.now(); statesLoading = null; return s; }, function () { statesLoading = null; return states; });
       return statesLoading;
+    }
+
+    function tabRows(kind, tab) {
+      var t = tabs[kind + "/" + tab];
+      return t && t.rows !== undefined && Date.now() - t.at < TAB_TTL_MS ? t.rows : (t && t.rows === false ? false : null);
+    }
+
+    // A tab's rows from the backend (the user's token), once per TAB_TTL_MS; a failed load is false until the page is opened again.
+    function loadTab(a, kind, tab) {
+      var key = kind + "/" + tab;
+      var t = tabs[key];
+      if (t && (t.loading || (t.rows && Date.now() - t.at < TAB_TTL_MS))) return t.loading || Promise.resolve(t.rows);
+      t = tabs[key] = { at: 0, rows: undefined };
+      t.loading = win.fetch(a.getUrl(API + "tabs?kind=" + kind + "&tab=" + tab), { headers: { "X-Emby-Token": a.accessToken() } })
+        .then(function (r) { return r.status === 200 ? r.json() : null; })
+        .then(function (p) { return expandTab(p) || false; }, function () { return false; })
+        .then(function (rows) { t.rows = rows; t.at = Date.now(); t.loading = null; return rows; });
+      return t.loading;
+    }
+
+    // Another tab: repainted at once (its Top row while it loads), then with its rows; repaintPage leaves an unchanged page alone.
+    function showTab(kind, tab) {
+      var a = api();
+      if (!a) return;
+      var page = doc.querySelector(".hssPopularPage");
+      if (page && page.getAttribute("data-hss-tab") !== tab) {
+        page.setAttribute("data-hss-tab", tab);
+        page.hssRows = undefined;
+        repaintPage();
+      }
+      loadTab(a, kind, tab).then(repaintPage);
     }
 
     function api() {
@@ -918,12 +1010,15 @@
 
     function repaintPage() {
       var page = doc.querySelector(".hssPopularPage");
-      if (!page || !lib || page.hssStates === states) return;
+      if (!page || !lib || (page.hssStates === states && page.hssRows === tabRows(page.getAttribute("data-hss-kind"), page.getAttribute("data-hss-tab")))) return;
       var y = page.scrollTop;
       var sel = "a.hssTopCard, button";
       var at = Array.prototype.indexOf.call(page.querySelectorAll(sel), doc.activeElement);
-      var next = buildPage(doc, data, lib, lang(), tv(), states, page.getAttribute("data-hss-kind"));
+      var onTab = doc.activeElement && doc.activeElement.closest && doc.activeElement.closest(".hssPopularTab");
+      var kind = page.getAttribute("data-hss-kind"), tab = page.getAttribute("data-hss-tab");
+      var next = buildPage(doc, data, lib, lang(), tv(), states, kind, tab, tabRows(kind, tab));
       next.hssStates = states;
+      next.hssRows = tabRows(kind, tab);
       var box = page.querySelector(".hssTvCode");
       if (box) next.querySelector(".hssPopularHead").after(box);
       var known = prefit(next, fitMemo, win.innerWidth);
@@ -932,7 +1027,8 @@
       next.scrollTop = y;
       next.hssFrom = page.hssFrom;
       var again = next.querySelectorAll(sel);
-      if (at >= 0 && again[at]) again[at].focus();
+      if (onTab) next.querySelector('.hssPopularTab[data-hss-tab="' + onTab.getAttribute("data-hss-tab") + '"]').focus();
+      else if (at >= 0 && again[at]) again[at].focus();
       else if (tv() && next.querySelector("a.hssTopCard, .hssTopOpen, .hssTopBtn")) next.querySelector("a.hssTopCard, .hssTopOpen, .hssTopBtn").focus();
     }
 
@@ -947,8 +1043,9 @@
       var mine = ++opening;
       loadLib(a).then(function (l) {
         if (mine !== opening) return;
-        var page = buildPage(doc, data, l, lang(), tv(), states, kind);
+        var page = buildPage(doc, data, l, lang(), tv(), states, kind, TABS[0], tabRows(kind, TABS[0]));
         page.hssStates = states;
+        page.hssRows = tabRows(kind, TABS[0]);
         page.hssFrom = from;
         openedAt = win.location.href;
         var known = prefit(page, fitMemo, win.innerWidth);
@@ -957,6 +1054,7 @@
         markNav(doc, kind);
         if (tv()) { var f = page.querySelector("a.hssTopCard, .hssTopOpen, .hssTopBtn"); if (f) f.focus(); }
         loadStates(a, false).then(repaintPage);
+        showTab(kind, TABS[0]);
       });
     }
 
@@ -1094,6 +1192,14 @@
         openPage(nav);
         return;
       }
+      var tabBtn = t.closest(".hssPopularTab");
+      if (tabBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var pg = tabBtn.closest(".hssPopularPage");
+        if (pg && pg.getAttribute("data-hss-tab") !== tabBtn.getAttribute("data-hss-tab")) showTab(pg.getAttribute("data-hss-kind"), tabBtn.getAttribute("data-hss-tab"));
+        return;
+      }
       var tvb = t.closest(".hssTvCodeBtn");
       if (tvb) {
         e.preventDefault();
@@ -1186,7 +1292,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { CSS: CSS, hideTrending: hideTrending, actionsFor: actionsFor, seasonPicker: seasonPicker, pickedSeasons: pickedSeasons, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, homeSettings: homeSettings, loadHidden: loadHidden, saveHidden: saveHidden, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
+    module.exports = { CSS: CSS, expandTab: expandTab, hideTrending: hideTrending, actionsFor: actionsFor, seasonPicker: seasonPicker, pickedSeasons: pickedSeasons, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, homeSettings: homeSettings, loadHidden: loadHidden, saveHidden: saveHidden, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
   } else if (window.MutationObserver && document.body) {
     start(window);
   } else if (window.MutationObserver) {

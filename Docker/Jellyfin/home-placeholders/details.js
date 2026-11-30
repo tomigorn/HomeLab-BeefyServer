@@ -1,5 +1,5 @@
 (function () {
-  // Details overlay for titles not in the library (Popular pages, Top 10 rows, Coming soon), Jellyfin README "Details overlay".
+  // Details overlay for titles not in the library (Popular pages, Top rows, Coming soon), Jellyfin README "Details overlay".
   // Also "Play on TV" for owned titles (window.HssPlayTv, README "Play on TV"): the user's own remote-controllable sessions, PlayNow with the user's token.
   // Data: GET hss-popular/details?id=<opaque id> (precomputed nightly, see scripts/tmdb_details.py); without it a minimal overlay from the caller's data.
   var API = "hss-popular/details";
@@ -484,7 +484,7 @@
     box.insertBefore(iconButton(doc, "listItemButton paper-icon-button-light hssListTv", "material-icons", target, lang, textOf(row, ".listItemBodyText")), box.firstChild);
   }
 
-  // Injected cards (Top 10, Popular): the native card icon inside the poster; target: {id, type, name}.
+  // Injected cards (Top rows, Popular): the native card icon inside the poster; target: {id, type, name}.
   function cardIcon(doc, target, lang) {
     if (!target || !target.id) return null;
     styles(doc);
