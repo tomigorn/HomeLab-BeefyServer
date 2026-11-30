@@ -60,8 +60,16 @@ A title may appear in several tabs.
 - [x] Live 2026-11-30 as canary-test: season request (Number One on the Call Sheet S1) and part request (Peppa Pig S1 E1-25), both night; everything created removed again (Seerr request + media, 2 Sonarr series + 21 queued grabs (all paused for the night), 1 SABnzbd item, the part's chunks.json line, the 2 counter rows; canary disabled again).
 - [ ] Verifier screenshots (web desktop + phone: series picker, part choice, film card unchanged).
 
+### More seasons (owner 2026-11-30, D4 ⭐ b; built 2026-11-30, Jellyfin README "Seasons and parts")
+- A series in the library keeps its normal card and gets **＋ More seasons** (DE **＋ Weitere Staffeln**, TV ＋) while a season or part is left to ask; same choice, but only seasons and parts not in the library and not asked yet (a failed part again); 🌙 and ⚡ in the dialog. Fully owned or the rest on its way: no button.
+- [x] Owned series with a missing season shows the button; fully owned none (tests + live: Star Wars: The Clone Wars, seasons 3-7).
+- [x] Choice lists only missing, not-yet-requested seasons / parts (tests + live: Black Clover S1 in 7 parts, S2 requested left out).
+- [x] A request sends exactly the ticked seasons (tests; live with the request answered by a mock in the browser, and the real backend with `check: true`: S3 requestable, S1 owned 409, no season 403).
+- [ ] Verifier screenshots (web desktop + phone).
+- Builder's choices (best practice): allow-list entry `owned: true`, `res: null`, card key `m` instead of `x`, so the TV clip and Moonfin paths (`allow()`, `allow_index()`) never see it and Moonfin's "not listed" answer stays; the backend takes it only with a season. No release check for these seasons (the choice never checked the other seasons either).
+- Note: One Piece is not in the library today (tv/37854 listed in Intriguing, no release for S21), so it shows the normal card; the button appears once any of it is in the library.
+
 Open questions (owner):
-- Series already in the library (any season) are normal cards without the choice, so a second part of One Piece cannot be asked once the first part landed. Options: a) keep; b) ⭐ an owned series card gets a "More seasons" button with the choice (needs allow-list entries for owned series).
 - Sonarr numbers episodes by TVDB, the parts by TMDB: a part beyond Sonarr's season fails with the reason (shown on the card).
 
 ## Done-list

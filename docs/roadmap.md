@@ -1,13 +1,12 @@
 # Roadmap
 
 ## Media
-- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; next: owner hand test, verifier screenshots, open questions)
+- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; More seasons on owned series live; next: owner hand test, verifier screenshots, open questions)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
 
 ## Open questions
-- Owned series have no season choice (normal card), so a second part of One Piece can't be asked once the first part landed: ⭐ a "More seasons" button on owned series cards with the same choice · keep → [spec](specs/popular-tabs.md) "Series requests per season"
 - Title status in Seerr: keep ⭐ A (band) or switch to B (pill) / C (solid band + banner)? Pick at https://claude-mockups.holy-grail.ch/seerr-title-status/ → [spec](specs/archive/title-status.md)
 - Popular tabs, release checks: 300 searches per run against about 2,900 titles not in the library, so a first check of every title takes about 2 weeks (the 6 Top rows and the first 5 of every row are checked first; the rest shows "not checked yet"): ⭐ keep 300 (indexer API limits, what is on screen first is checked first) · raise `POP_SEARCH_MAX` (e.g. 600) for two weeks, if the indexers allow it → [spec](specs/popular-tabs.md) "Decisions"
 - Burnt-in check, library hits (report only so far, first: Rick and Morty S08E07): ⭐ quality Unknown + search per title the owner confirms, file kept until a replacement · leave them → [spec](specs/burnin-check.md)
@@ -16,6 +15,7 @@
 
 ## By hand
 - ✋ Popular tabs: on the website open Popular movies, switch Popular → Classics & gems → Intriguing; on the home the rows Top Switzerland / Top Classics & gems / Top Intriguing (series after Recently added, movies after Recently watched series); on the TV / in Moonfin the new lists under Collections & Trending → [spec](specs/popular-tabs.md)
+- ✋ More seasons: on the website open Popular shows, on Star Wars: The Clone Wars (in the library, seasons 3-7 missing) tap ＋ More seasons: only seasons 3-7 listed, tonight / now; Cancel (a real tick + button requests and downloads) → [spec](specs/popular-tabs.md) "More seasons"
 - ✋ Title status: on a phone with Moonfin, tap ▶ Play on Jellyfin on an In-library title page: Moonfin should open that title → [spec](specs/archive/title-status.md)
 - ✋ Docker engine 29.10.1 waits on beefy (blacklisted from unattended-upgrades): apply by hand when nobody streams, then check the stacks are up
 - ✋ Old scratch from November in `/home/buntu/.cache/claude-work` (1.8 GB of disk space, seerr-build etc.): delete when you like
