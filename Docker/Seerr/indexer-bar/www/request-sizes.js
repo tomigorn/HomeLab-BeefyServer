@@ -498,7 +498,7 @@
     XHR.prototype.__hgSizes = true;
     XHR.prototype.open = function (method, url) {
       var args = Array.prototype.slice.call(arguments), get = String(method).toUpperCase() === "GET";
-      if (get && state.mode && !this.__hgSkip && LIST.test(String(url)) && !/[?&]hg_size=/.test(String(url))) args[1] = String(url) + "&hg_size=" + encodeURIComponent(state.mode);
+      if (get && state.mode && REQUEST_PAGE.test(window.location.pathname) && !this.__hgSkip && LIST.test(String(url)) && !/[?&]hg_size=/.test(String(url))) args[1] = String(url) + "&hg_size=" + encodeURIComponent(state.mode);
       this.__hgSizesUrl = get && (LIST.test(String(args[1])) || TITLE_API.test(String(args[1]))) ? String(args[1]) : null;
       return open.apply(this, args);
     };
