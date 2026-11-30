@@ -1186,6 +1186,80 @@ test("season choice: title and button row stay put, only the season list scrolls
   assert.ok(!go.hasAttribute("tabindex") && go.tagName === "BUTTON", "the button stays in the focus order (keyboard, TV)");
 });
 
+// D4 (owner 2026-11-30): a series already in the library offers the seasons it lacks; m = its "More seasons" entry (no x: not requestable as a whole)
+const OWNSERIES = { k: "tv", id: 999, s: 21, r: 1, y: 1999, t: { en: "One Piece", de: "One Piece" }, p: { en: "/op.jpg" }, o: true, f: null, m: "tokOWN", ss: [[1, 61], [2, 16], [3, 14], [21, 197]] };
+const MORE_STATES = { entries: { tokOWN: { state: "requestable", badge: null, requested: 2, seasons: { "2": { state: "requested", badge: "night" } },
+  chunks: { "1:0": { state: "owned" }, "1:1": { state: "owned" }, "1:2": { state: "owned" }, "21:0": { state: "queued" }, "21:1": { state: "failed" } } } }, left: 5, limit: 10, days: 7 };
+
+test("owned series with seasons to ask: the card keeps its link and gets a More seasons button; fully owned, nothing left or states unknown: none", () => {
+  const d = doc();
+  const c = pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "en", false, MORE_STATES);
+  assert.equal(c.tagName, "A");
+  assert.equal(c.getAttribute("href"), "#/details?id=jf999&serverId=srv");
+  const b = c.querySelector(".hssTopBtn");
+  assert.equal(b.textContent, "＋ More seasons");
+  assert.deepEqual([b.getAttribute("data-hss-x"), b.getAttribute("data-hss-mode"), b.hasAttribute("data-hss-pick")], ["tokOWN", "more", true]);
+  assert.equal(pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "de", false, MORE_STATES).querySelector(".hssTopBtn").textContent, "＋ Weitere Staffeln");
+  const st = (state) => ({ ...MORE_STATES, entries: { tokOWN: { ...MORE_STATES.entries.tokOWN, state } } });
+  assert.equal(pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "en", false, st("owned")).querySelector(".hssTopBtn"), null, "fully owned");
+  assert.equal(pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "en", false, st("requested")).querySelector(".hssTopBtn"), null, "the rest is on its way");
+  assert.equal(pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "en", false, null).querySelector(".hssTopBtn"), null, "states not loaded yet");
+  assert.equal(pp.card(d, { item: OWNED, jf: LIB["movie/121"] }, "en", false, MORE_STATES).querySelector(".hssTopBtn"), null, "films never");
+  const full = pp.card(d, { item: OWNSERIES, jf: LIB["tv/999"] }, "en", false, { ...MORE_STATES, left: 0 }).querySelector(".hssTopBtn");
+  assert.ok(full.disabled, "limit reached");
+  assert.match(pp.CSS, /\.hssTopBtn-more \{[^}]*white-space: normal;/, "phone: the label wraps instead of being cut off");
+  assert.notEqual(pp.rowKey([{ item: OWNSERIES, jf: LIB["tv/999"] }], "en", MORE_STATES), pp.rowKey([{ item: OWNSERIES, jf: LIB["tv/999"] }], "en", st("owned")), "a new state repaints the row");
+});
+
+test("More seasons choice: only seasons and parts not in the library and not asked yet (a failed part again), tonight and now", () => {
+  const d = doc();
+  const p = pp.seasonPicker(d, OWNSERIES, "more", "en", MORE_STATES);
+  assert.equal(p.querySelector("h2").textContent, "One Piece: which seasons?");
+  assert.equal(p.getAttribute("data-hss-x"), "tokOWN");
+  assert.deepEqual(rows(p), [
+    ["Season 3 · 14 episodes", null, false],
+    ["Episodes 26–50", "⚠️ Failed, ask again", false],
+    ["Episodes 51–75", null, false], ["Episodes 76–100", null, false], ["Episodes 101–125", null, false],
+    ["Episodes 126–150", null, false], ["Episodes 151–175", null, false], ["Episodes 176–197", null, false]
+  ]);
+  assert.deepEqual([...p.querySelectorAll(".hssSeasonGroup")].map((g) => g.textContent), ["Season 21 · 197 episodes, in parts of 25"]);
+  const go = [...p.querySelectorAll(".hssSeasonsGo")];
+  assert.deepEqual(go.map((b) => [b.getAttribute("data-hss-mode"), b.textContent, b.disabled]), [["night", "🌙 Download tonight", true], ["now", "⚡ Download now", true]]);
+  const boxes = [...p.querySelectorAll("input[type=checkbox]")];
+  boxes[0].checked = true;
+  boxes[2].checked = true;
+  boxes[0].dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+  assert.deepEqual(go.map((b) => [b.textContent, b.disabled]), [["🌙 Download tonight: 2", false], ["⚡ Download now: 2", false]]);
+  assert.deepEqual(pp.pickedSeasons(p), [{ season: 3 }, { season: 21, chunk: 2 }]);
+});
+
+test("popular page: More seasons on an owned series sends exactly the ticked seasons in the chosen mode, the card link stays closed", async () => {
+  const data = JSON.parse(JSON.stringify(DATA));
+  data.rows[3].items = [OWNSERIES];
+  const s = startedSeasons(MORE_STATES, data);
+  const { win, d, tick, click, posts } = s;
+  win.ApiClient.getJSON = () => Promise.resolve({ Items: [{ Type: "Series", Id: "jf999", ServerId: "srv", ProviderIds: { Tmdb: "999" } }] });
+  click(d.querySelector('.hssPopularNav[data-hss-kind="tv"]'));
+  await tick();
+  await tick();
+  const more = d.querySelector('.hssPopularPage [data-hss-row="tab-popular-tv-top"] a.hssTopCard .hssTopBtn[data-hss-mode="more"]');
+  assert.ok(more, "the owned card has the button");
+  const at = win.location.href;
+  click(more);
+  await tick();
+  assert.equal(win.location.href, at, "the card link did not open");
+  assert.ok(d.querySelector(".hssSeasons"));
+  const boxes = [...d.querySelectorAll(".hssSeasons input[type=checkbox]")];
+  for (const i of [0, 7]) { boxes[i].checked = true; boxes[i].dispatchEvent(new win.Event("change", { bubbles: true })); }
+  click(d.querySelector('.hssSeasonsGo[data-hss-mode="now"]'));
+  await tick();
+  await tick();
+  assert.deepEqual(posts, [{ id: "tokOWN", mode: "now", season: 3 }, { id: "tokOWN", mode: "now", season: 21, chunk: 7 }]);
+  assert.equal(d.querySelector(".hssSeasons"), null);
+  assert.ok(d.querySelector(".hssPopularPage"));
+  win.close();
+});
+
 test("a tab is loaded from the backend when opened, once; switching tabs keeps the page and its kind; a failed load says so", async () => {
   const s = started();
   s.click(s.d.querySelector('.hssPopularNav[data-hss-kind="tv"]'));

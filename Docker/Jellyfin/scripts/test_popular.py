@@ -977,6 +977,24 @@ class Seasons(unittest.TestCase):
         film = next(v for v in allow.values() if v["kind"] == "movie")
         self.assertNotIn("seasons", film)
 
+    def test_an_owned_series_gets_a_more_seasons_entry_not_a_request_entry(self):
+        fake = FakeIo()
+        fake.owned = lambda: {"movie/104": "jf104", "tv/202": "jf202"}
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.assertEqual(self.run_main(fake, sf)[0], 0)
+            show = home(self.data(fake), "shows")[0]
+            allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
+        self.assertTrue(show["o"])
+        self.assertNotIn("x", show)
+        self.assertEqual(show["ss"], [[1, 10], [2, 61], [3, 10], [4, 10]])
+        e = allow[show["m"]]
+        self.assertEqual((e["owned"], e["res"], e["season"], e["seasons"], e["ref"]), (True, None, 4, [[1, 10], [2, 61], [3, 10], [4, 10]], "tv/202/s4"))
+        self.assertFalse(any("TvdbId:2020" in s["query"] for s in fake.searches), "an owned series is never searched")
+        owned_film = next(i for i in home(self.data(fake), "movies") if i["id"] == 104)
+        self.assertNotIn("m", owned_film)
+        self.assertNotIn("ss", owned_film)
+
     def test_anime_by_tmdb_keyword_like_seerr(self):
         fake = FakeIo()
         fake.keywords = [{"id": 210024, "name": "anime"}]

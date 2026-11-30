@@ -784,6 +784,15 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, allow_file, stat
             if c["kind"] == "tv":
                 it["ss"] = offered_seasons(d["seasons"], today, c["season"])
                 allow[tok].update(seasons=it["ss"], tvdb=d.get("tvdb"), anime=bool(d.get("anime")))
+        elif it["o"] and c["kind"] == "tv":
+            # "More seasons" of a series in the library: web season choice only (no x, so never the TV / Moonfin request paths)
+            ss = offered_seasons(d["seasons"], today, c["season"])
+            if ss:
+                tok = tokens.get(c["ref"]) or secrets.token_urlsafe(18)
+                tokens[c["ref"]] = it["m"] = tok
+                it["ss"] = ss
+                allow[tok] = {"kind": "tv", "tmdb": c["tmdb"], "season": c["season"], "title": d["title"], "res": None, "ref": c["ref"], "owned": True,
+                              "seasons": ss, "tvdb": d.get("tvdb"), "anime": bool(d.get("anime"))}
         return it
 
     def name(kind, tab):

@@ -2437,3 +2437,60 @@ class SeasonPicker(Base):
         self.assertEqual(self.state()["entries"]["tok-tv-xxxxxxxxxxxxxxx"]["state"], "requested")
         self.seerr.media["tv/202"]["seasons"] = [{"seasonNumber": n, "status": 5} for n in (1, 2, 3, 4)]
         self.assertEqual(self.state()["entries"]["tok-tv-xxxxxxxxxxxxxxx"]["state"], "owned")
+
+
+OWNED_SERIES = {"kind": "tv", "tmdb": 37854, "season": 21, "title": "One Piece", "res": None, "ref": "tv/37854/s21", "owned": True,
+                "seasons": [[1, 61], [2, 16], [3, 14], [21, 197]], "tvdb": 81797, "anime": True}
+
+
+class MoreSeasons(Base):
+    """Owner 2026-11-30 (D4): a series already in the library offers the seasons it lacks ("More seasons"), web picker only."""
+    queued, state = SeasonPicker.queued, SeasonPicker.state
+
+    def setUp(self):
+        super().setUp()
+        data = json.loads(self.allow.read_text())
+        data["entries"]["tok-own-xxxxxxxxxxxxxx"] = OWNED_SERIES
+        self.allow.write_text(json.dumps(data))
+        self.queue = pathlib.Path(self.tmp.name, "chunks")
+        self.queue.mkdir()
+        self.core.cfg.chunk_dir = self.queue
+        self.seerr.media["tv/37854"] = {"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}, {"seasonNumber": 2, "status": 3}], "requests": []}
+        self.core.media_list = lambda: self.seerr.media
+
+    def test_state_of_an_owned_series_lists_its_seasons(self):
+        e = self.state()["entries"]["tok-own-xxxxxxxxxxxxxx"]
+        self.assertEqual(e["state"], "requestable")
+        self.assertEqual(e["seasons"], {"2": {"state": "requested", "badge": None}})
+        self.assertEqual(e["chunks"], {"1:0": {"state": "owned"}, "1:1": {"state": "owned"}, "1:2": {"state": "owned"}})
+
+    def test_a_fully_owned_series_has_nothing_to_ask(self):
+        self.seerr.media["tv/37854"] = {"status": 5, "seasons": [{"seasonNumber": n, "status": 5} for n in (1, 2, 3, 21)], "requests": []}
+        self.assertEqual(self.state()["entries"]["tok-own-xxxxxxxxxxxxxx"]["state"], "owned")
+
+    def test_the_ticked_season_goes_to_seerr_exactly(self):
+        code, body = self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 3, "mode": "night"})
+        self.assertEqual((code, body["state"]), (200, "requested"))
+        self.assertEqual([p[1] for p in self.seerr.posts], [{"mediaType": "tv", "mediaId": 37854, "seasons": [3]}])
+        self.assertEqual((self.audit()[-1]["ref"], self.audit()[-1]["decision"]), ("tv/37854/s3", "requested"))
+
+    def test_a_part_of_a_big_missing_season_is_queued(self):
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 21, "chunk": 1})[1]["state"], "queued")
+        self.assertEqual([(q["ref"], q["season"], q["chunk"]) for q in self.queued()], [("tv/37854/s21/c1", 21, 1)])
+        self.assertEqual(self.seerr.posts, [])
+
+    def test_owned_and_requested_seasons_are_refused_and_check_sends_nothing(self):
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 2})[1]["state"], "requested")
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})[1]["state"], "owned")
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 3, "check": True})[:2], (200, {"ok": True, "state": "requestable", "left": 10}))
+        self.assertEqual(self.seerr.posts, [])
+
+    def test_an_owned_series_needs_a_season_and_an_offered_one(self):
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx"})[0], 403)
+        self.assertEqual(self.post({"id": "tok-own-xxxxxxxxxxxxxx", "season": 4})[0], 403)
+        self.assertEqual(self.seerr.posts, [])
+
+    def test_never_a_request_entry_for_the_tv_or_moonfin_paths(self):
+        self.assertNotIn(("tv", 37854), self.core.allow_index())
+        self.assertNotIn("tok-own-xxxxxxxxxxxxxx", self.core.allow())
+        self.assertFalse(self.core.no_release("tv", 37854), "an owned series is not 'no release yet'")
