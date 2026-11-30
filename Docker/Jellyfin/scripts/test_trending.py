@@ -475,7 +475,7 @@ class SyncTest(Base):
         creates = [c[1] for c in self.io.calls if c[0] == "POST" and c[1].startswith("/Collections?")]
         self.assertEqual(len(creates), 4)
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(creates[0]).query))
-        self.assertEqual(q["name"], "Top 10 Switzerland · Movies")
+        self.assertEqual(q["name"], "Top Switzerland · Movies")
         self.assertEqual(q["isLocked"], "true")
         self.assertEqual(q["ids"].split(","), [self.item("Alpha")["Id"], self.item("Beta")["Id"], "real9"])
         specs = tm.collection_specs(json.loads((self.paths.feeds / "lists.json").read_text()))
@@ -483,7 +483,7 @@ class SyncTest(Base):
         self.assertEqual(sorted(tagged), sorted(s["name"] for s in specs))
         for spec in specs:
             s = tagged[spec["name"]]
-            ranked = spec["key"] in ("home-movies", "home-shows", "coming")
+            ranked = bool(spec.get("ordered"))
             self.assertEqual((s["ForcedSortName"], s["DisplayOrder"], s["LockData"]), (spec["sort"], "Default" if ranked else "SortName", True))
             self.assertIn(f"/Items/{s['Id']}/Images/Primary", self.io.images)
             self.assertIn(f"/Items/{s['Id']}/Images/Backdrop/0", self.io.images)
@@ -495,7 +495,7 @@ class SyncTest(Base):
         lists["home"]["movies"] = [entry(1, 1, "Alpha"), entry(9, 2, "Owned"), entry(5, 3, "Gamma")]
         self.write_feeds(lists, coming, details, comingd)
         self.assertEqual(self.run_sync(), 0, self.out)
-        home = tagged["Top 10 Switzerland · Movies"]["Id"]
+        home = tagged["Top Switzerland · Movies"]["Id"]
         self.assertFalse(any(c[1].startswith("/Collections?") for c in self.io.calls))
         changes = [c for c in self.io.calls if c[1].startswith(f"/Collections/{home}/Items")]
         self.assertEqual({c[0] for c in changes}, {"POST", "DELETE"})
@@ -688,7 +688,7 @@ class SyncTest(Base):
 
     def test_series_collections_hide_and_owned(self):
         self.assertEqual(self.run_sync(), 0, self.out)
-        home = next(s for s in self.io.sets.values() if s["Name"] == "Top 10 Switzerland · Shows")
+        home = next(s for s in self.io.sets.values() if s["Name"] == "Top Switzerland · Shows")
         self.assertEqual(home["children"], [self.series("Delta")["Id"], self.series("Epsilon")["Id"]])
         hide = next(s for s in self.io.injector["CustomJavaScripts"] if s["Name"] == "Trending hidden")["Script"]
         for i in [self.series("Delta")["Id"], *self.episodes("Delta").values()]:
@@ -724,7 +724,7 @@ class SyncTest(Base):
         (old / "Delta (2026) - ⬇ Download series now.mp4").hardlink_to(self.paths.clips / "now.mp4")
         self.io.scan()
         old_id = self.item("Delta")["Id"]
-        self.io.sets["oldset"] = {"Id": "oldset", "Name": "Top 10 Switzerland · Shows", "Tags": [tm.TAG], "ForcedSortName": "02 Top 10 Switzerland · Shows",
+        self.io.sets["oldset"] = {"Id": "oldset", "Name": "Top Switzerland · Shows", "Tags": [tm.TAG], "ForcedSortName": "02 Top Switzerland · Shows",
                                   "DisplayOrder": "SortName", "LockData": True, "children": [old_id]}
         self.assertEqual(self.run_sync(), 0, self.out)
         self.assertFalse(old.exists())
@@ -749,7 +749,7 @@ class SyncTest(Base):
         return next(i for i in self.io.tv if i["Type"] == "Series" and i["Name"] == "Instadocs AI Gone Wild")
 
     def home_shows(self):
-        return next(s for s in self.io.sets.values() if s["Name"] == "Top 10 Switzerland · Shows")["children"]
+        return next(s for s in self.io.sets.values() if s["Name"] == "Top Switzerland · Shows")["children"]
 
     def test_unmatched_show_is_a_title_only_series_placeholder_at_its_rank(self):
         self.with_unmatched()
@@ -833,7 +833,7 @@ class SyncTest(Base):
 
 class RankedCollections(Base):
     def home(self):
-        return next(s for s in self.io.sets.values() if s["Name"] == "Top 10 Switzerland · Movies")
+        return next(s for s in self.io.sets.values() if s["Name"] == "Top Switzerland · Movies")
 
     def test_owned_title_moves_to_its_rank(self):
         self.assertEqual(self.run_sync(), 0, self.out)
@@ -1111,6 +1111,19 @@ class UserCollections(Base):
         self.assertFalse(any(c[0] == "DELETE" and c[1].startswith("/Items/") and "/Images" not in c[1] for c in self.io.calls))
 
 
+    def test_a_gone_automatic_list_takes_its_collection(self):
+        lists, coming, details, comingd = feeds()
+        lists["rows"].append({"id": "genre-horror-movie", "kind": "movie", "type": "genre", "ranked": False, "name": {"en": "Horror"}, "logo": None, "items": [entry(1, 1, "Alpha")]})
+        self.write_feeds(lists, coming, details, comingd)
+        self.assertEqual(self.run_sync(), 0, self.out)
+        sid = next(s for s in self.io.sets.values() if s["Name"] == "Horror · Movies")["Id"]
+        self.write_feeds(*feeds())
+        self.assertEqual(self.run_sync(), 0, self.out)
+        self.assertNotIn(sid, self.io.sets)
+        self.assertIn(("DELETE", f"/Items/{sid}"), self.io.calls)
+        self.assertIn("hp", self.io.sets)
+        self.assertNotIn("genre-horror-movie", json.loads(self.paths.state.read_text())["sets"])
+
 class MoonfinOrder(Base):
     def order(self, uid, name):
         sid = next(s["Id"] for s in self.io.sets.values() if s["Name"] == name)
@@ -1119,7 +1132,7 @@ class MoonfinOrder(Base):
     def test_every_user_gets_every_list_in_rank_order_owned_titles_included(self):
         self.assertEqual(self.run_sync(), 0, self.out)
         for uid in (USER, ADMIN):
-            self.assertEqual(self.order(uid, "Top 10 Switzerland · Movies"), [self.item("Alpha")["Id"], self.item("Beta")["Id"], "real9"])
+            self.assertEqual(self.order(uid, "Top Switzerland · Movies"), [self.item("Alpha")["Id"], self.item("Beta")["Id"], "real9"])
             self.assertEqual(self.order(uid, "Netflix · Movies"), [self.item("Beta")["Id"], self.item("Alpha")["Id"]])
             self.assertEqual(self.order(uid, "Coming soon"), [self.item("Gamma")["Id"]])
         series = {i["Id"] for i in self.io.tv if i["Type"] == "Series"}
@@ -1129,10 +1142,10 @@ class MoonfinOrder(Base):
 
     def test_lists_with_a_series_get_no_order(self):
         self.assertEqual(self.run_sync(), 0, self.out)
-        shows = next(s for s in self.io.sets.values() if s["Name"] == "Top 10 Switzerland · Shows")
+        shows = next(s for s in self.io.sets.values() if s["Name"] == "Top Switzerland · Shows")
         self.assertTrue(any(i["Id"] in shows["children"] for i in self.io.tv if i["Type"] == "Series"))
         self.assertFalse((self.paths.moonfin / USER / f"{shows['Id']}.json").exists())
-        self.assertTrue(self.order(USER, "Top 10 Switzerland · Movies"))
+        self.assertTrue(self.order(USER, "Top Switzerland · Movies"))
 
     def test_order_failure_is_logged_and_the_sync_succeeds(self):
         class Broken(PlainFs):

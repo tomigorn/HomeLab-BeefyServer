@@ -13,8 +13,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 COLLECTIONS_VIEW = "Collections & Trending"
-TOP_MOVIES = "Top 10 Switzerland · Movies"
-TOP_SHOWS = "Top 10 Switzerland · Shows"
+TOP_MOVIES = "Top Switzerland · Movies"
+TOP_SHOWS = "Top Switzerland · Shows"
 SCREENS = ("media", "collections", "list", "details", "movies", "search", "shows", "series", "recent")
 ATV_NO_LATEST = ("boxsets", "playlists", "livetv")
 DROP_KEYS = {"UserId", "AccessToken", "Token", "User", "ApiKey", "api_key", "Path"}

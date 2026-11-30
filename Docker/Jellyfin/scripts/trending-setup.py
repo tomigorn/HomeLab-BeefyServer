@@ -68,7 +68,7 @@ def tile_needed(item, force):
 
 
 def tile_posters(lists_file, cache):
-    """Cached posters (w780) of the Top 10 movies, in rank order, for the library tile."""
+    """Cached posters (w780) of the Top Switzerland movies, in rank order, for the library tile."""
     try:
         movies = json.loads(lists_file.read_text()).get("home", {}).get("movies") or []
     except (OSError, ValueError):

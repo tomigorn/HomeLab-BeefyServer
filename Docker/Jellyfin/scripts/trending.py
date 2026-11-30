@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trending sync: fills the hidden libraries "Trending items" (films: movie.nfo, poster.jpg and landscape.jpg with the "Not downloaded yet" band, fanart.jpg, clips as hard links) and "Trending shows" (series: tvshow.nfo, art, clips as Season 00 episodes) with one placeholder folder per listed title not in the library, keeps the 39 collections (BoxSets tagged hss-trending) in step,
+"""Trending sync: fills the hidden libraries "Trending items" (films: movie.nfo, poster.jpg and landscape.jpg with the "Not downloaded yet" band, fanart.jpg, clips as hard links) and "Trending shows" (series: tvshow.nfo, art, clips as Season 00 episodes) with one placeholder folder per listed title not in the library, keeps the list collections (BoxSets tagged hss-trending) in step,
 writes the request index for the TV hook (/srv/appdata/jellyfin-popular/trending-index.json) and the JavaScript Injector entry "Trending hidden" (window.HssTrendingHide).
 Inputs: lists.json, coming-list.json, details.json, coming.json, Seerr media (read only), request-state.json. Never prints API keys.
 --check-band (read only): a sample of placeholders must serve a Primary and a Thumb with the "Not downloaded yet" band and no top-left "Download" pill, owned titles a Primary without the band.
@@ -487,16 +487,15 @@ def q(value):
     return urllib.parse.quote(value, safe="")
 
 
-RANKED = {key for key, _, _ in tm.HOME} | {tm.COMING[0]}
 gems = _load("hidden_gems", HERE / "hidden-gems.py")
 
 
 def ranked(spec):
-    return spec["key"] in RANKED or bool(spec.get("user"))
+    return bool(spec.get("ordered"))
 
 
 def display_order(spec):
-    """Top 10, Coming soon and the own lists keep their members in list order (owned titles at their rank), every other list sorts by sort title."""
+    """The Top lists, Coming soon and the own lists keep their members in list order (owned titles at their rank), every other list sorts by sort title."""
     return "Default" if ranked(spec) else "SortName"
 
 
@@ -555,15 +554,14 @@ class Collections:
         return sorted((set(tagged) | used) - self.drop_gone(collections, tagged, sets, arts))
 
     def drop_gone(self, collections, tagged, sets, arts):
-        """BoxSets of own lists that are gone: deleted when they still carry both tags (never another collection); their state entry dropped either way."""
+        """BoxSets of lists that are gone: an own list's when it still carries both tags, an automatic list's (e.g. a genre row below its minimum this week) when it carries the trending tag; never another collection. Their state entry dropped either way."""
         wanted, gone = {spec["key"] for spec, _ in collections}, set()
-        if not self.user_known:
-            return gone
         for key, sid in list(sets.items()):
-            if not key.startswith("user-") or key in wanted:
+            user = key.startswith("user-")
+            if key in wanted or (user and not self.user_known):
                 continue
             item = tagged.get(sid)
-            if item and USER_TAG in (item.get("Tags") or []):
+            if item and (USER_TAG if user else tm.TAG) in (item.get("Tags") or []) and (user or USER_TAG not in (item.get("Tags") or [])):
                 self.changed += 1
                 if self.dry_run:
                     self.log(f"would delete collection {item.get('Name')}")

@@ -1,5 +1,5 @@
-"""Pure model of the trending libraries: the published lists (lists.json, coming-list.json) and their details become placeholder folders and 39 collections.
-plan() decides each title's placeholder (folder, state, clips, badge, Top 10 rank, list marks, sort title) or its real library item and its list marks; nfo() writes its movie.nfo or tvshow.nfo, episode_nfos() a series' Season 00 episodes. No I/O: trending.py applies the plan."""
+"""Pure model of the trending libraries: the published lists (lists.json, coming-list.json) and their details become placeholder folders and the list collections.
+plan() decides each title's placeholder (folder, state, clips, badge, Top rank, list marks, sort title) or its real library item and its list marks; nfo() writes its movie.nfo or tvshow.nfo, episode_nfos() a series' Season 00 episodes. No I/O: trending.py applies the plan."""
 import dataclasses
 import datetime
 import copy
@@ -27,7 +27,7 @@ EPISODES = {
               "Plays 10 s: at the end the series is requested and downloads tonight, when power costs less. Back cancels."),
 }
 CLIPS = ("now", "night", "unavailable", "requested", "coming")
-HOME = (("home-movies", "movies", "Top 10 Switzerland · Movies"), ("home-shows", "shows", "Top 10 Switzerland · Shows"))
+HOME = (("home-movies", "movies", "Top Switzerland · Movies"), ("home-shows", "shows", "Top Switzerland · Shows"))
 HOME_KIND = {"home-movies": "movie", "home-shows": "tv"}
 COMING = ("coming", "Coming soon")
 # Grid position after every list; Hidden Gems (hidden-gems.py) follows with 91, the own lists (Seerr Collections page) with 92, the real collections after.
@@ -78,23 +78,20 @@ class Plan:
 
 
 def collection_specs(lists):
-    """[{key, name, sort "NN <name>", logo}]: the two Top 10 home lists, Coming soon, then every row of lists.json in its order; Coming soon sorts last in the grid.
+    """[{key, name, sort "NN <name>", logo, ordered, plain}]: the two Top Switzerland home lists, Coming soon, then every row of lists.json in its order; Coming soon sorts last in the grid.
+    ordered: members in list order (Top lists, Coming soon, own lists), else by sort title; plain: a row without rank numbers (lists.json "ranked": false) gives no list marks.
     The own lists (lists.json "user") follow with "92 <name>", "user": True, the creator in the art line and the overview."""
-    out = [{"key": key, "name": name, "logo": None} for key, _, name in HOME]
-    out.append({"key": COMING[0], "name": COMING[1], "logo": None})
+    out = [{"key": key, "name": name, "logo": None, "ordered": True} for key, _, name in HOME]
+    out.append({"key": COMING[0], "name": COMING[1], "logo": None, "ordered": True})
     for r in lists.get("rows") or []:
-        # suggestion lists (suggest_lists.py) are named as on the page and give no list marks: newest first, so their rank says nothing
-        if r.get("type") == "suggest":
-            out.append({"key": r["id"], "name": r["name"]["en"], "logo": None, "suggest": True})
-            continue
-        out.append({"key": r["id"], "name": f"{r['name']['en']} · {KIND_NAME[r['kind']]}", "logo": r.get("logo")})
+        out.append({"key": r["id"], "name": f"{r['name']['en']} · {KIND_NAME[r['kind']]}", "logo": r.get("logo"), "ordered": r.get("type") == "top", "plain": r.get("ranked") is False})
     listed = [s for s in out if s["key"] != COMING[0]]
     for i, s in enumerate(listed, 1):
         s["sort"] = f"{i:02d} {s['name']}"
     out[len(HOME)]["sort"] = f"{COMING_SORT} {COMING[1]}"
     for r in lists.get("user") or []:
         name, owner = r["name"]["en"], r.get("owner") or "someone"
-        out.append({"key": r["id"], "name": name, "logo": None, "sort": f"{USER_SORT} {name}", "user": True, "art": f"{name} · by {owner}",
+        out.append({"key": r["id"], "name": name, "logo": None, "sort": f"{USER_SORT} {name}", "user": True, "ordered": True, "art": f"{name} · by {owner}",
                     "overview": f"List by {owner}: {r.get('query') or ''}".strip()})
     return out
 
@@ -183,7 +180,7 @@ def _state(entry, request):
 
 
 def ordered_marks(found, order):
-    """[(list key, rank)]: the Top 10 first, then by best rank, ties in list order."""
+    """[(list key, rank)]: Top Switzerland first, then by best rank, ties in list order."""
     return sorted(found, key=lambda m: (not m[0].startswith("home-"), m[1], order[m[0]]))
 
 
@@ -222,7 +219,7 @@ def plan(lists, coming, details, owned, states):
             if t["entry"] is None or (e.get("x") and not t["entry"].get("x")):
                 t["entry"] = e
             t["info"] = t["info"] or details.get(e.get("d")) or by_ref.get(key)
-            if e.get("r") and not spec.get("user") and not spec.get("suggest") and not any(k == spec["key"] for k, _ in found.get(key, ())):
+            if e.get("r") and not spec.get("user") and not spec.get("plain") and not any(k == spec["key"] for k, _ in found.get(key, ())):
                 found.setdefault(key, []).append((spec["key"], int(e["r"])))
 
     real = {key: owned[key] for key, t in titles.items() if key in owned}
