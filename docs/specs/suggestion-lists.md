@@ -14,8 +14,8 @@ Two more lists in the Popular system (`Docker/Jellyfin/README.md` "Popular movie
 | Length | 50 | 50 |
 
 - A title may be in both lists. Owned titles = the real item.
-- Where: web Popular shows page (a row each), Collections & Trending on TV / Moonfin (a collection each), and the home on the web and in Moonfin (a row each, right after Top 10 Shows; 2026-11-30, to build).
-- Home rows: same cards as Top 10 on the home (missing titles dimmed with 🌙 / ⚡, owned titles the real item); on for everyone by default, each person can hide them like other home sections (Home Screen Sections).
+- Where: web Popular shows page (a row each), Collections & Trending on TV / Moonfin (a collection each), and the home on the web and in Moonfin (a row each, right after Top 10 Shows; built 2026-11-30).
+- Home rows: same cards as Top 10 on the home (missing titles dimmed with 🌙 / ⚡, owned titles the real item); on for everyone by default, each person can hide them. Web: the other home sections are locked for everyone, so these two get their own boxes in Settings → Home (stored per Jellyfin user); Moonfin: the app's own home row settings.
 - Requests: everyone, existing Popular limits (10 per user per 7 days, 30 per day), whole series, existing language profiles.
 - MDBList key: `Docker/Jellyfin/secrets/mdblist.apikey` (buntu, 600, gitignored). Free plan: 1,000 requests/day, reset 01:00 CET (00:00 UTC).
 
@@ -28,6 +28,7 @@ Two more lists in the Popular system (`Docker/Jellyfin/README.md` "Popular movie
 
 ## Built (2026-11-30)
 - `Docker/Jellyfin/scripts/suggest_lists.py` (discover, MDBList, filters), `popular.py` (rows, cap, metrics), `trending_model.py` / `trending_art.py` (collections), `popular/app.py` + `facade.py` (`"all": true` = Seerr `seasons: "all"`), `home-placeholders/popular.js` (no season badge); Seerr bar `apis[]` chip; fastpi `JellyfinPopularMdblistNearLimit` (digest). Details: Jellyfin README "Suggestion lists".
+- Home rows: `home-placeholders/popular.js` (`HOME`, `homeSettings`, `loadHidden` / `saveHidden`), `moonbase.py` (`SUGGEST` after Top 10 Shows). Details: Jellyfin README "Suggestion lists".
 - MDBList has a batch lookup (`POST /tmdb/show`, 200 ids = 1 request); `GET /user` does not count. A full build from a cold cache: 10 requests.
 
 ## Done-list

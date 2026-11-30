@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Media
-- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30; next: rows on the web and Moonfin home, done-list 8–9; Moonfin and 4 owner answers open)
+- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30, home rows on the web and in Moonfin too; Moonfin hand check and 4 owner answers open)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
@@ -19,7 +19,7 @@
 - Docker engine on beefy (29.10.1 waits): update automatically in the night window with check + rollback ⭐ (fastpi stays by hand, an engine restart there restarts the edge) · keep by hand. Spec: [fastpi](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md).
 
 ## By hand
-- ✋ Suggestion lists: check both collections in Moonfin (Collections & Trending) → [spec](specs/suggestion-lists.md)
+- ✋ Suggestion lists: check both collections in Moonfin (Collections & Trending) and the two home rows after Top 10 Shows → [spec](specs/suggestion-lists.md)
 - ✋ Title status: on a phone with Moonfin, tap ▶ Play on Jellyfin on an In-library title page: Moonfin should open that title → [spec](specs/archive/title-status.md)
 - ✋ Docker engine 29.10.1 waits on beefy (blacklisted from unattended-upgrades): apply by hand when nobody streams, then check the stacks are up
 - ✋ Old scratch from November in `/home/buntu/.cache/claude-work` (1.8 GB of disk space, seerr-build etc.): delete when you like
