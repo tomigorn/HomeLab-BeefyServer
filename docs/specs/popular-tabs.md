@@ -1,0 +1,90 @@
+# Popular pages with 3 tabs, new home rows
+
+Popular movies / Popular shows each get 3 tabs, the home gets 6 rows of 20 (2 replace the Top 10 rows), 2 suggestion rows go. Agreed and pre-approved by the owner 2026-11-30 (daytime batch). Replaces the home part of [suggestion-lists](suggestion-lists.md).
+
+## Home (only changes; all other rows stay)
+| Row (EN) | DE | Replaces | Source |
+|---|---|---|---|
+| Top Switzerland: Movies (20) | Top Schweiz: Filme | Top 10 Movies in Switzerland, same slot | Popular tab, Top row (movies) |
+| Top Switzerland: Series (20) | Top Schweiz: Serien | Top 10 Shows in Switzerland, same slot | Popular tab, Top row (series) |
+| Top Classics & gems: Movies (20) | Top Klassiker & Geheimtipps: Filme | – | Classics & gems tab, Top row |
+| Top Classics & gems: Series (20) | Top Klassiker & Geheimtipps: Serien | Intriguing shows (slot) | same |
+| Top Intriguing: Movies (20) | Top Spannend: Filme | – | Intriguing tab, Top row |
+| Top Intriguing: Series (20) | Top Spannend: Serien | Horror & thriller series (slot) | same |
+- Removed: Intriguing shows (50), Horror & thriller series (50).
+- The 4 Classics & gems / Intriguing rows are covered by the existing "Suggestion rows on the home" hide setting (web Settings → Home; Moonfin own row settings). No emoji in row names.
+
+## Pages
+Popular movies / Popular shows (TV: 🎬 / 📺): 3 tabs each, **Popular** · **Classics & gems** (DE Klassiker & Geheimtipps) · **Intriguing** (DE Spannend). No new menu entries.
+
+| Tab | Pool | Must stream in CH |
+|---|---|---|
+| Popular | popular now (TMDB popularity, watch region CH) | yes (as today) |
+| Classics & gems | IMDb ≥ 7.5, ≥ 10,000 votes, released ≥ 3 years ago | no |
+| Intriguing | series IMDb ≥ 6.4 with ≥ 5,000 votes; movies IMDb ≥ 6.4 with ≥ 10,000 votes | no |
+A title may appear in several tabs.
+
+## Rows of every tab (same on all 6 pages)
+| Row | Size | Order | Rank numbers | Uniqueness |
+|---|---|---|---|---|
+| Top | 20 | Popular: Netflix CH Top 10, then the next 10 by TMDB CH popularity across all services (data by JustWatch); other tabs: weighted rating | yes | – |
+| Netflix, Prime Video, Disney+, Apple TV+, Sky, Play Suisse, Paramount+, blue TV | 20 each | Popular: popularity; other tabs: weighted rating | yes | may repeat other rows |
+| Genres: Horror, Documentary, Animation, Kids & Family, Thriller, Crime, Mystery, Sci-Fi & Fantasy, Action, Romance, Comedy, Drama | 40 each | shuffled once per refresh (stable for the week) | no | unique among genre rows: a title goes to the first match in this order (Drama last = catch-all) |
+| Regions: Nordic, French, Spanish-language, Swiss & German, Anime, Japanese (at most 6) | 40 each | shuffled once per refresh | no | unique among region rows; may repeat genre rows |
+- A genre or region row with fewer than 8 titles is hidden.
+- Per tab up to 27 rows / 900 items; all 6 tabs up to 162 rows / 5,400 items.
+- Weighted rating (IMDb formula): WR = v/(v+m)·R + m/(v+m)·C; m = the tab's vote minimum, C = the mean rating of the tab's pool.
+- Series genres from MDBList/IMDb (TMDB has no horror/thriller for series); horror series is a must. Movie genres: TMDB genre ids or MDBList genres.
+- Services in Classics & gems / Intriguing: titles of that tab streaming on the service in CH (flatrate), by weighted rating.
+
+## Refresh
+- Weekly, results cached; spread over several nights in rotation (MDBList daily cap, batch lookups of 200 titles), e.g. night 1 Top + services, night 2 genres, night 3 regions.
+- Nightly jobs only in beefy's night window (`Server/9-Night-Schedule.md`).
+
+## Keep as is
+- Request buttons and limits (10 per person per 7 days), card states, release check (never grabs).
+- Moonfin / TV lists follow the same data.
+
+## Series requests per season (owner 2026-11-30)
+- Series 🌙 / ⚡ opens a season choice; each season = 1 of the 10 per 7 days (films: 1 request as before). Daily cap 30 for everyone stays.
+- Season over 30 episodes (One Piece): offered in chunks of 25 episodes (1-25, 26-50, …), one chunk = 1 of the 10. Seerr can only request whole seasons, so a chunk goes to Sonarr directly: series monitored with every season unmonitored and no new items, only the chunk's episodes monitored and searched (decision below). The internet-facing popular sidecar gets no Sonarr key: it queues the chunk, a beefy-side job (not reachable from outside) does the Sonarr calls.
+- TV / Moonfin clip (no picker): the latest aired season, as today.
+
+### Season choice: done-list (built 2026-11-30, Jellyfin README "Seasons and parts")
+- [x] Series 🌙 / ⚡ on the web (card + details overlay) open the season choice; each season = 1 of the 10 and of the 30/day; films unchanged; Seerr `seasons: [n]`.
+- [x] Season over 30 episodes in parts of 25 (last shorter), 1 part = 1 of the 10; sidecar queues (no Sonarr key), user path unit `jellyfin-chunks.path` → `scripts/sonarr-chunks.py` adds the series like Seerr (profiles, folder, tags, anime by TMDB keyword), series monitored with every season unmonitored and no new items, monitors + searches the part (a series already in Sonarr only gets the part's episodes monitored); idempotent, logged; failed part shown on the card and not charged twice.
+- [x] TV / Moonfin: the listed (latest aired) season; the whole-series (`all`) entries are gone, suggestion rows included.
+- [x] Seasons from popular.py's cached details (+ TMDB `episodeCount`), aired regular seasons only; owned / requested / queued shown, not requestable.
+- [x] Backend accepts only entry id + offered season + part index (bounds checked), same auth, limits, audit; release check stays the listed season's (README notes it).
+- [x] Card states per season and part (`GET state`: `seasons`, `chunks`, `requested`).
+- [x] Live 2026-11-30 as canary-test: season request (Number One on the Call Sheet S1) and part request (Peppa Pig S1 E1-25), both night; everything created removed again (Seerr request + media, 2 Sonarr series + 21 queued grabs (all paused for the night), 1 SABnzbd item, the part's chunks.json line, the 2 counter rows; canary disabled again).
+- [ ] Verifier screenshots (web desktop + phone: series picker, part choice, film card unchanged).
+
+Open questions (owner):
+- Series already in the library (any season) are normal cards without the choice, so a second part of One Piece cannot be asked once the first part landed. Options: a) keep; b) ⭐ an owned series card gets a "More seasons" button with the choice (needs allow-list entries for owned series).
+- Sonarr numbers episodes by TVDB, the parts by TMDB: a part beyond Sonarr's season fails with the reason (shown on the card).
+
+## Done-list
+1. Dry run builds all lists without changing anything and writes the full overlap table (every pair of rows per tab: shared total and in top 5).
+2. All 6 pages show 3 tabs with the rows above; rank numbers only on Top and service rows; genre/region rows < 8 titles hidden.
+3. Home: the 6 rows in place of the old Top 10 rows and suggestion rows; 4 hideable; no emoji.
+4. Requests, limits, card states unchanged (a button press makes a normal Seerr request).
+5. Weekly refresh in rotation inside the night window, MDBList cap respected.
+6. Moonfin / TV lists follow the new data.
+7. Tests, README, CUSTOMIZATIONS, wiki (jellyfin-home.md + What's new), spec, roadmap updated.
+8. `verifier` screenshots: one Popular page per tab (desktop), phone, home rows.
+
+## Open questions
+1. **Classics & gems vs Intriguing overlap** (dry run 2026-11-30): ~90 % the same (Top 18 of 20, services 17-20 of 20), both ordered by weighted rating. ⭐ Intriguing newest first · Intriguing leaves out Classics titles · Intriguing only the last 3 years.
+
+## Dry run (2026-11-30)
+- All 6 tabs build; every Top 20 full, genre/region rows 40 (hidden < 8: Popular movies Documentary 6, Classics series Japanese 1). Horror series 40 in every tab.
+- Cold build 639 s, 3,087 discover pages, 213 MDBList requests; warm 105 s, 2 requests.
+- 2,518 unique titles over the 6 tabs, 86 owned: far over the release-check budget (300 searches per run), so checks need a priority order.
+- Builder's choices: strict first-match genres (a title whose genre row is full drops out), Drama only drama-tagged, Swiss-made before its language row, TMDB prefilter 100 votes films / 20 series (drops ~2-6 %, mostly Hindi/Tamil/Turkish/Persian), Play Suisse trusted from discover (TMDB lists it as free), service rows checked against CH flatrate (rentals out).
+- Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run.md`.
+
+## Decisions (2026-11-30)
+- Everything above: owner's agreed spec (daytime batch start).
+- Season picker in this batch; TV / Moonfin latest aired season; giant seasons in chunks of 25 (owner OK 2026-11-30: chunks of 25 above 30 episodes, Sonarr through a beefy-side job).
+- 2026-11-30 orchestrator: series monitored, only the part's episodes monitored, new items none; reason: episodes without a release at the first search get picked up by RSS later.
