@@ -118,7 +118,7 @@ class Refusals(Base):
         self.assertEqual(self.post(b"x" * 5000)[0], 413)
 
     def test_free_form_fields_are_refused(self):
-        for extra in ({"tmdb": 999}, {"season": 3}, {"title": "Anything"}, {"kind": "tv"}):
+        for extra in ({"tmdb": 999}, {"title": "Anything"}, {"kind": "tv"}, {"season": "3"}, {"season": True}, {"season": 2, "chunk": "0"}, {"chunk": 0}):
             self.assertEqual(self.post(dict({"id": "tok-tv-xxxxxxxxxxxxxxx"}, **extra))[0], 400, extra)
         self.assertEqual(self.post({"id": "tok-movie-xxxxxxxxxxxx", "mode": "later"})[0], 400)
         self.assertEqual(self.post({"id": 5})[0], 400)
@@ -207,22 +207,12 @@ class Requests(Base):
         a = self.audit()[-1]
         self.assertEqual((a["user"], a["title"], a["mode"], a["decision"], a["seerrUser"]), ("jane", "The Diplomat", "night", "requested", 7))
 
-    def test_suggestion_entry_requests_the_whole_series(self):
+    def test_an_old_whole_series_entry_requests_only_its_season(self):
         data = json.loads(self.allow.read_text())
         data["entries"]["tok-all-xxxxxxxxxxxxxx"] = {"kind": "tv", "tmdb": 202, "season": 4, "title": "The Diplomat", "res": "2160p", "ref": "tv/202/s4/all", "all": True}
         self.allow.write_text(json.dumps(data))
-        # season 4 owned, the series not: a whole-series entry is still requestable, a season entry is not
-        self.seerr.media["tv/202"] = {"status": 4, "seasons": [{"seasonNumber": 4, "status": 5}], "requests": []}
-        media = self.seerr.media["tv/202"]
-        self.assertEqual((app.seerr_status("tv", 4, media), app.seerr_status("tv", None, media)), ("available", "requested"))
-        self.seerr.media["tv/202"] = {"status": 1, "seasons": [], "requests": []}
-        code, body = self.post({"id": "tok-all-xxxxxxxxxxxxxx", "mode": "now"})
-        self.assertEqual(code, 200, body)
-        self.assertEqual(self.seerr.posts[-1][1], {"mediaType": "tv", "mediaId": 202, "seasons": "all", "tags": [5]})
-        a = self.audit()[-1]
-        self.assertEqual((a["ref"], a["decision"]), ("tv/202/s4/all", "requested"))
-        self.seerr.media["tv/202"] = {"status": 5, "seasons": [], "requests": []}
-        self.assertEqual(self.post({"id": "tok-all-xxxxxxxxxxxxxx"})[1]["state"], "owned")
+        self.assertEqual(self.post({"id": "tok-all-xxxxxxxxxxxxxx", "mode": "now"})[0], 200)
+        self.assertEqual(self.seerr.posts[-1][1], {"mediaType": "tv", "mediaId": 202, "seasons": [4], "tags": [5]})
 
     def test_now_adds_the_download_now_tag(self):
         self.post({"id": "tok-movie-xxxxxxxxxxxx", "mode": "now"})
@@ -2261,3 +2251,146 @@ class WatchedServer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SEASONS = {"kind": "tv", "tmdb": 202, "season": 4, "title": "The Diplomat", "res": "2160p", "ref": "tv/202/s4", "seasons": [[1, 10], [2, 10], [3, 10], [4, 10]], "tvdb": 2020, "anime": False}
+BIG = {"kind": "tv", "tmdb": 37854, "season": 21, "title": "One Piece", "res": "1080p", "ref": "tv/37854/s21", "seasons": [[1, 61], [2, 16], [21, 197]], "tvdb": 81797, "anime": True}
+
+
+class SeasonPicker(Base):
+    """Owner 2026-11-30: each season = 1 of the 10; a season over 30 episodes only in chunks of 25 (a beefy-side job does the Sonarr part)."""
+
+    def setUp(self):
+        super().setUp()
+        data = json.loads(self.allow.read_text())
+        data["entries"]["tok-tv-xxxxxxxxxxxxxxx"] = SEASONS
+        data["entries"]["tok-big-xxxxxxxxxxxxxx"] = BIG
+        self.allow.write_text(json.dumps(data))
+        self.queue = pathlib.Path(self.tmp.name, "chunks")
+        self.queue.mkdir()
+        self.core.cfg.chunk_dir = self.queue
+        self.chunks = self.allow.with_name("chunks.json")
+
+    def queued(self):
+        return [json.loads(f.read_text()) for f in sorted(self.queue.glob("*.json"))]
+
+    def state(self, token=TOKEN):
+        return self.core.handle("GET", "/hss-popular/state", {"X-Emby-Token": token}, b"")[1]
+
+    def test_each_season_is_its_own_seerr_request_and_counts_once(self):
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 2})[1]["left"], 9)
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 3, "mode": "now"})[1]["left"], 8)
+        self.assertEqual([p[1] for p in self.seerr.posts], [{"mediaType": "tv", "mediaId": 202, "seasons": [2]}, {"mediaType": "tv", "mediaId": 202, "seasons": [3], "tags": [5]}])
+        self.assertEqual([(a["ref"], a["decision"]) for a in self.audit()], [("tv/202/s2", "requested"), ("tv/202/s3", "requested")])
+
+    def test_without_season_the_listed_one_as_today(self):
+        self.post({"id": "tok-tv-xxxxxxxxxxxxxxx"})
+        self.assertEqual(self.seerr.posts[-1][1]["seasons"], [4])
+
+    def test_the_daily_cap_counts_seasons(self):
+        self.core.cfg.daily_max = 2
+        self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 1})
+        self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 2})
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 3})[:2], (429, {"error": "daily cap", "left": 8}))
+
+    def test_only_offered_seasons_and_chunks(self):
+        for body in ({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 5}, {"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 0}, {"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 2, "chunk": 0},
+                     {"id": "tok-movie-xxxxxxxxxxxx", "season": 1}, {"id": "tok-big-xxxxxxxxxxxxxx", "season": 1}, {"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 3},
+                     {"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": -1}, {"id": "tok-big-xxxxxxxxxxxxxx", "season": 2, "chunk": 0}):
+            self.assertEqual(self.post(body)[0], 403, body)
+        self.assertEqual(self.seerr.posts, [])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.audit()[-1]["decision"], "refused: not offered")
+
+    def test_a_season_entry_without_a_season_list_offers_only_its_season(self):
+        data = json.loads(self.allow.read_text())
+        data["entries"]["tok-tv-xxxxxxxxxxxxxxx"] = {k: v for k, v in SEASONS.items() if k not in ("seasons", "tvdb", "anime")}
+        self.allow.write_text(json.dumps(data))
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 3})[0], 403)
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 4})[0], 200)
+
+    def test_an_owned_or_requested_season_is_refused_others_not(self):
+        self.seerr.media["tv/202"] = {"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}, {"seasonNumber": 2, "status": 3}], "requests": []}
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 1})[1]["state"], "owned")
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 2})[1]["state"], "requested")
+        self.assertEqual(self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 3})[0], 200)
+
+    def test_a_chunk_is_queued_for_the_beefy_job_never_sent_to_seerr(self):
+        code, body = self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 2, "mode": "now"})
+        self.assertEqual((code, body), (200, {"ok": True, "state": "queued", "left": 9}))
+        self.assertEqual(self.seerr.posts, [])
+        q = self.queued()
+        self.assertEqual(len(q), 1)
+        self.assertEqual({k: q[0][k] for k in ("entry", "season", "chunk", "mode", "ref", "user", "userId")},
+                         {"entry": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 2, "mode": "now", "ref": "tv/37854/s1/c2", "user": "jane", "userId": "40e05f0a9e964fd9b225eb1379dfcfa4"})
+        self.assertEqual(list(self.queue.iterdir()), [self.queue / next(f.name for f in self.queue.glob("*.json"))])
+        a = self.audit()[-1]
+        self.assertEqual((a["ref"], a["decision"], a["mode"]), ("tv/37854/s1/c2", "queued", "now"))
+        self.assertEqual(self.core.used("40e05f0a9e964fd9b225eb1379dfcfa4"), (1, 1))
+
+    def test_a_queued_requested_or_owned_chunk_is_refused(self):
+        self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0}, token="b" * 32)[:2], (409, {"error": "queued", "state": "queued", "left": 10}))
+        self.chunks.write_text(json.dumps({"chunks": {"tv/37854/s1/c1": {"state": "requested"}, "tv/37854/s1/c2": {"state": "owned"}}}))
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 1})[1]["state"], "requested")
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 2})[1]["state"], "owned")
+        self.seerr.media["tv/37854"] = {"status": 4, "seasons": [{"seasonNumber": 21, "status": 5}], "requests": []}
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 21, "chunk": 7})[1]["state"], "owned")
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_a_partly_downloaded_big_season_still_offers_its_other_chunks(self):
+        self.seerr.media["tv/37854"] = {"status": 4, "seasons": [{"seasonNumber": 1, "status": 4}], "requests": []}
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 1})[0], 200)
+
+    def test_a_failed_chunk_can_be_asked_again_without_being_charged_twice(self):
+        self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})
+        for f in self.queue.glob("*.json"):
+            f.unlink()
+        self.chunks.write_text(json.dumps({"chunks": {"tv/37854/s1/c0": {"state": "failed", "error": "no episodes"}}}))
+        code, body = self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})
+        self.assertEqual((code, body["left"]), (200, 9))
+        self.assertEqual(self.core.used("40e05f0a9e964fd9b225eb1379dfcfa4"), (1, 1))
+        self.assertEqual(self.audit()[-1]["decision"], "queued: retry, not charged")
+        # someone else asking for the failed chunk pays their own
+        for f in self.queue.glob("*.json"):
+            f.unlink()
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0}, token="b" * 32)[1]["left"], 9)
+
+    def test_check_queues_nothing(self):
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0, "check": True})[1]["state"], "requestable")
+        self.assertEqual(self.queued(), [])
+
+    def test_without_a_queue_chunks_are_off(self):
+        self.core.cfg.chunk_dir = None
+        self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})[:2], (503, {"error": "chunks off"}))
+        self.assertEqual(self.core.used("40e05f0a9e964fd9b225eb1379dfcfa4"), (0, 0))
+
+    def test_an_unwritable_queue_gives_the_slot_back(self):
+        self.queue.chmod(0o500)
+        try:
+            self.assertEqual(self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})[0], 503)
+        finally:
+            self.queue.chmod(0o700)
+        self.assertEqual(self.core.used("40e05f0a9e964fd9b225eb1379dfcfa4"), (0, 0))
+
+    def test_state_per_season_and_chunk(self):
+        self.seerr.media["tv/202"] = {"status": 4, "seasons": [{"seasonNumber": 1, "status": 5}], "requests": []}
+        self.core.media_list = lambda: self.seerr.media
+        self.post({"id": "tok-tv-xxxxxxxxxxxxxxx", "season": 2})
+        self.post({"id": "tok-big-xxxxxxxxxxxxxx", "season": 1, "chunk": 0})
+        self.chunks.write_text(json.dumps({"chunks": {"tv/37854/s1/c1": {"state": "failed"}, "tv/37854/s1/c2": {"state": "owned"}}}))
+        e = self.state()["entries"]
+        tv = e["tok-tv-xxxxxxxxxxxxxxx"]
+        self.assertEqual((tv["state"], tv["requested"]), ("requestable", 1))
+        self.assertEqual(tv["seasons"], {"1": {"state": "owned", "badge": None}, "2": {"state": "requested", "badge": None}})
+        big = e["tok-big-xxxxxxxxxxxxxx"]
+        self.assertEqual(big["chunks"], {"1:0": {"state": "queued"}, "1:1": {"state": "failed"}, "1:2": {"state": "owned"}})
+        self.assertEqual((big["state"], big["seasons"]), ("requestable", {}))
+        self.assertEqual(e["tok-movie-xxxxxxxxxxxx"], {"state": "requestable", "badge": None})
+
+    def test_state_of_a_series_with_nothing_left_to_ask(self):
+        self.seerr.media["tv/202"] = {"status": 4, "seasons": [{"seasonNumber": n, "status": 5 if n < 3 else 3} for n in (1, 2, 3, 4)], "requests": []}
+        self.core.media_list = lambda: self.seerr.media
+        self.assertEqual(self.state()["entries"]["tok-tv-xxxxxxxxxxxxxxx"]["state"], "requested")
+        self.seerr.media["tv/202"]["seasons"] = [{"seasonNumber": n, "status": 5} for n in (1, 2, 3, 4)]
+        self.assertEqual(self.state()["entries"]["tok-tv-xxxxxxxxxxxxxxx"]["state"], "owned")

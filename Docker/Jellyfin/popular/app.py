@@ -36,7 +36,10 @@ SOURCES = {"moonfin": "moonfin", "tv": "tv"}
 TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,128}$")
 DETAILS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 AUTH_RE = re.compile(r'Token="([^"]*)"')
-ALLOWED_KEYS = {"id", "mode", "check"}
+ALLOWED_KEYS = {"id", "mode", "check", "season", "chunk"}
+CHUNK_OVER = 30  # a season with more episodes is offered only in chunks (owner 2026-11-30)
+CHUNK_SIZE = 25
+CHUNK_NAME_RE = re.compile(r"^[0-9]{10,}-[0-9a-f]{12}\.json$")
 MAX_BODY = 2048
 MAX_HOOK_BODY = 1 << 20
 WATCHED_NAME_MAX = 64
@@ -162,7 +165,7 @@ class Unauthorized(Exception):
 class Config:
     def __init__(self, allow_file, audit_file, request_state, origins, limit=10, days=7, daily_max=30, rate_per_min=10, list_max_age_days=9, tz="Europe/Zurich", state_db=None, audit_max_bytes=AUDIT_MAX_BYTES,
                  details_files=None, details_per_min=60, index_file=None, hook_secret=None, signal_file=None, dry_flag=None, export_file=None, identity_file=None,
-                 phone_box=None, watched_secret=None):
+                 phone_box=None, watched_secret=None, chunk_dir=None, chunk_state=None):
         self.allow_file, self.audit_file, self.request_state = pathlib.Path(allow_file), pathlib.Path(audit_file), pathlib.Path(request_state)
         self.details_files = [pathlib.Path(f) for f in details_files] if details_files else [self.allow_file.with_name("details.json"), self.allow_file.with_name("coming.json")]
         self.details_per_min = details_per_min
@@ -177,10 +180,27 @@ class Config:
         self.identity_file = pathlib.Path(identity_file) if identity_file else None
         self.phone_box = phone_box or None
         self.watched_secret = watched_secret or None
+        self.chunk_dir = pathlib.Path(chunk_dir) if chunk_dir else None
+        self.chunk_state = pathlib.Path(chunk_state) if chunk_state else self.allow_file.with_name("chunks.json")
+
+
+def chunk_count(episodes):
+    """Chunks of a season (0 = requested whole): over CHUNK_OVER episodes, CHUNK_SIZE each, the last one shorter."""
+    return -(-episodes // CHUNK_SIZE) if episodes > CHUNK_OVER else 0
+
+
+def big_season_status(season, media):
+    """A chunked season: available only when Seerr has all of it, requested only by an open Seerr request; partly there (chunks) leaves the other chunks open."""
+    if not media:
+        return None
+    if {s.get("seasonNumber"): s.get("status") for s in media.get("seasons") or []}.get(season) == 5 or media.get("status") == 5:
+        return "available"
+    reqs = [r for r in media.get("requests") or [] if any(s.get("seasonNumber") == season for s in r.get("seasons") or [])]
+    return "requested" if any(r.get("status") in (1, 2) for r in reqs) else None
 
 
 def seerr_status(kind, season, media):
-    """None, available, requested, declined, removed (requested once, gone again); a series without season = the whole series (suggestion lists)."""
+    """None, available, requested, declined, removed (requested once, gone again); a series without season = the whole series."""
     if not media:
         return None
     status = media.get("status")
@@ -1121,11 +1141,41 @@ class Core:
         rs = self.request_state()
         now = self.clock()
         entries = {}
+        chunks = None
         for x, e in self.allow().items():
-            st = seerr_status(e["kind"], None if e.get("all") else e["season"], media.get(f"{e['kind']}/{e['tmdb']}"))
+            m = media.get(f"{e['kind']}/{e['tmdb']}")
+            if e["kind"] == "tv" and isinstance(e.get("seasons"), list):
+                if chunks is None:
+                    chunks = self.chunk_states()
+                entries[x] = self.series_state(e, m, recent, chunks, badge(e["kind"], e["tmdb"], rs, now))
+                continue
+            st = seerr_status(e["kind"], e["season"], m)
             st = "owned" if st == "available" else "requested" if st == "requested" or e["ref"] in recent else "declined" if st == "declined" else "requestable"
             entries[x] = {"state": st, "badge": badge(e["kind"], e["tmdb"], rs, now) if st == "requested" else None}
         return 200, {"limit": self.cfg.limit, "days": self.cfg.days, "left": left, "dailyFull": today >= self.cfg.daily_max, "entries": entries}
+
+    def series_state(self, e, media, recent, chunks, series_badge):
+        """A series card: requestable while any offered season or chunk is; seasons / chunks list only what is not requestable ("n" / "n:i"); requested = how many are on their way."""
+        seasons, parts, states = {}, {}, []
+        for n, eps in self.seasons_of(e).items():
+            k = chunk_count(eps)
+            if not k:
+                st = seerr_status("tv", n, media)
+                st = "owned" if st == "available" else "requested" if st == "requested" or self.ref_of(e, n) in recent else "declined" if st == "declined" else "requestable"
+                states.append(st)
+                if st != "requestable":
+                    seasons[str(n)] = {"state": st, "badge": series_badge if st == "requested" else None}
+                continue
+            whole = big_season_status(n, media)
+            for i in range(k):
+                ref = self.ref_of(e, n, i)
+                st = "owned" if whole == "available" else whole or chunks.get(ref) or ("queued" if ref in recent else "requestable")
+                states.append("requestable" if st == "failed" else st)
+                if st != "requestable":
+                    parts[f"{n}:{i}"] = {"state": st}
+        busy = sum(1 for s in states if s in ("requested", "queued"))
+        st = "requestable" if "requestable" in states else "owned" if states and all(s == "owned" for s in states) else "declined" if states and all(s == "declined" for s in states) else "requested"
+        return {"state": st, "badge": series_badge if st == "requested" else None, "requested": busy, "seasons": seasons, "chunks": parts}
 
     def rate_ok(self, user_id, bucket="request", per_min=None):
         now = self.clock()
@@ -1187,9 +1237,11 @@ class Core:
             req = json.loads(body)
         except ValueError:
             return 400, {"error": "bad JSON"}
-        if not isinstance(req, dict) or set(req) - ALLOWED_KEYS or not isinstance(req.get("id"), str) or req.get("mode", "night") not in ("night", "now") or not isinstance(req.get("check", False), bool):
+        whole = lambda v: v is None or (isinstance(v, int) and not isinstance(v, bool))
+        if (not isinstance(req, dict) or set(req) - ALLOWED_KEYS or not isinstance(req.get("id"), str) or req.get("mode", "night") not in ("night", "now") or not isinstance(req.get("check", False), bool)
+                or not whole(req.get("season")) or not whole(req.get("chunk")) or (req.get("chunk") is not None and req.get("season") is None)):
             self.audit(user=user["name"], userId=user["id"], entry=str(req.get("id"))[:64] if isinstance(req, dict) else None, decision="bad request")
-            return 400, {"error": "only {id, mode, check}"}
+            return 400, {"error": "only {id, mode, check, season, chunk}"}
         x, mode = req["id"], req.get("mode", "night")
         log = {"user": user["name"], "userId": user["id"], "entry": x[:64], "mode": mode}
         entry = self.allow().get(x)
@@ -1197,8 +1249,14 @@ class Core:
             self.audit(**log, decision="unknown entry")
             return 403, {"error": "not in the current list"}
         log.update(title=entry["title"], ref=entry["ref"])
+        season, chunk = req.get("season"), req.get("chunk")
+        if season is not None:
+            if not self.offered(entry, season, chunk):
+                self.audit(**log, decision="refused: not offered", season=season, chunk=chunk)
+                return 403, {"error": "not offered"}
+            log["ref"] = self.ref_of(entry, season, chunk)
         with self.user_lock(user["id"]):
-            code, out = self.send(user, entry, mode, req.get("check"), log)
+            code, out = self.send(user, entry, mode, req.get("check"), log, season=season, chunk=chunk)
         out.pop("request", None)
         return code, out
 
@@ -1238,16 +1296,114 @@ class Core:
         self.audit(user=user["name"], userId=user["id"], via="moonfin-tv", decision="tv code: issued")
         return 200, {"code": code, "expires": expires.isoformat(timespec="seconds"), "minutes": round((expires - self.clock()).total_seconds() / 60), "user": user["name"]}
 
-    def send(self, user, entry, mode, check, log, create_service=True):
+    @staticmethod
+    def seasons_of(entry):
+        """{season: episodes} a series entry offers (an entry without the list: only its listed season)."""
+        if entry.get("kind") != "tv":
+            return {}
+        listed = entry.get("seasons")
+        if not isinstance(listed, list):
+            return {entry["season"]: 0}
+        return {n: e for n, e in listed if isinstance(n, int) and isinstance(e, int)}
+
+    def offered(self, entry, season, chunk):
+        eps = self.seasons_of(entry).get(season)
+        if eps is None or season < 1:
+            return False
+        n = chunk_count(eps)
+        return chunk is None if not n else chunk is not None and 0 <= chunk < n
+
+    @staticmethod
+    def ref_of(entry, season=None, chunk=None):
+        if entry["kind"] != "tv" or season is None:
+            return entry["ref"]
+        return f"tv/{entry['tmdb']}/s{season}" + ("" if chunk is None else f"/c{chunk}")
+
+    def chunk_states(self):
+        """{ref: state} of the chunks: the beefy job's chunks.json (requested, owned, failed), then what still waits in the queue (queued)."""
+        try:
+            data = json.loads(self.cfg.chunk_state.read_text())
+            out = {k: v["state"] for k, v in (data.get("chunks") or {}).items() if isinstance(v, dict) and v.get("state") in ("requested", "owned", "failed")}
+        except (OSError, ValueError, AttributeError, TypeError):
+            out = {}
+        if self.cfg.chunk_dir:
+            try:
+                names = [f for f in self.cfg.chunk_dir.iterdir() if CHUNK_NAME_RE.match(f.name)]
+            except OSError:
+                names = []
+            for f in names:
+                try:
+                    ref = json.loads(f.read_text()).get("ref")
+                except (OSError, ValueError, AttributeError):
+                    continue
+                if isinstance(ref, str) and out.get(ref) in (None, "failed"):
+                    out[ref] = "queued"
+        return out
+
+    def charged(self, user_id, ref):
+        """The user paid for this ref within the limit period (a failed chunk asked again is not charged twice)."""
+        since = self.iso(self.clock() - datetime.timedelta(days=self.cfg.days))
+        with self.db() as con:
+            return con.execute("SELECT 1 FROM requests WHERE user_id = ? AND ref = ? AND at > ?", (user_id, ref, since)).fetchone() is not None
+
+    def send_chunk(self, user, entry, mode, check, log, season, chunk):
+        """A chunk of a big season: written to the queue of the beefy-side Sonarr job (this container holds no Sonarr key)."""
+        if not self.cfg.chunk_dir:
+            self.audit(**log, decision="refused: chunks off")
+            return 503, {"error": "chunks off"}
+        ref = self.ref_of(entry, season, chunk)
+        details = self.seerr("GET", f"/api/v1/tv/{entry['tmdb']}?language=en")
+        st = big_season_status(season, details.get("mediaInfo"))
+        cs = self.chunk_states().get(ref)
+        state = "owned" if st == "available" else st or (cs if cs in ("queued", "requested", "owned") else None)
+        if state:
+            self.audit(**log, decision=f"refused: {state}")
+            return 409, {"error": state, "state": state, "left": self.overview(user["id"], user.get("admin"))[0]}
+        if check:
+            return 200, {"ok": True, "state": "requestable", "left": self.overview(user["id"], user.get("admin"))[0]}
+        retry = cs == "failed" and self.charged(user["id"], ref)
+        rid = None
+        if retry:
+            left = self.overview(user["id"], user.get("admin"))[0]
+        else:
+            left, refused, rid = self.reserve(user["id"], ref, user.get("admin"))
+            if refused == "user limit":
+                self.audit(**log, decision="refused: user limit")
+                return 429, {"error": "limit", "left": 0, "limit": self.cfg.limit, "days": self.cfg.days}
+            if refused:
+                self.audit(**log, decision="refused: daily cap")
+                return 429, {"error": "daily cap", "left": left}
+        rec = {"entry": log["entry"], "season": season, "chunk": chunk, "mode": mode, "ref": ref, "user": user["name"], "userId": user["id"], "at": self.iso(self.clock())}
+        name = f"{int(self.clock().timestamp() * 1000)}-{secrets.token_hex(6)}.json"
+        tmp = self.cfg.chunk_dir / f".{name}.tmp"
+        try:
+            tmp.write_text(json.dumps(rec))
+            os.replace(tmp, self.cfg.chunk_dir / name)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            if rid is not None:
+                self.settle(rid, False)
+            self.audit(**log, decision=f"queue error: {type(e).__name__}")
+            return 503, {"error": "queue unavailable"}
+        if rid is not None:
+            self.settle(rid, True)
+        self.audit(**log, decision="queued: retry, not charged" if retry else "queued")
+        return 200, {"ok": True, "state": "queued", "left": None if left is None else left - (0 if retry else 1)}
+
+    def send(self, user, entry, mode, check, log, create_service=True, season=None, chunk=None):
+        if chunk is not None:
+            return self.send_chunk(user, entry, mode, check, log, season, chunk)
+        season = entry["season"] if season is None else season
         details = self.seerr("GET", f"/api/v1/{entry['kind']}/{entry['tmdb']}?language=en")
-        st = seerr_status(entry["kind"], None if entry.get("all") else entry["season"], details.get("mediaInfo"))
+        st = seerr_status(entry["kind"], season, details.get("mediaInfo"))
         if st in ("available", "requested", "declined"):
             state = "owned" if st == "available" else st
             self.audit(**log, decision=f"refused: {state}")
             return 409, {"error": state, "state": state, "left": self.overview(user["id"], user.get("admin"))[0]}
         if check:
             return 200, {"ok": True, "state": "requestable", "left": self.overview(user["id"], user.get("admin"))[0]}
-        left, refused, rid = self.reserve(user["id"], entry["ref"], user.get("admin"))
+        left, refused, rid = self.reserve(user["id"], self.ref_of(entry, season), user.get("admin"))
         if refused == "user limit":
             self.audit(**log, decision="refused: user limit")
             return 429, {"error": "limit", "left": 0, "limit": self.cfg.limit, "days": self.cfg.days}
@@ -1258,7 +1414,7 @@ class Core:
         try:
             payload = {"mediaType": entry["kind"], "mediaId": entry["tmdb"]}
             if entry["kind"] == "tv":
-                payload["seasons"] = "all" if entry.get("all") else [entry["season"]]
+                payload["seasons"] = [season]
             if mode == "now":
                 tag = self.now_tag(entry["kind"])
                 if tag is None:
@@ -1568,7 +1724,7 @@ def make_core():
                  limit=int(env.get("POP_LIMIT", "10")), days=int(env.get("POP_DAYS", "7")), daily_max=int(env.get("POP_DAILY_MAX", "30")), tz=env.get("TZ") or "Europe/Zurich",
                  hook_secret=secret_file(env.get("POP_HOOK_SECRET_FILE", "/run/secrets/popular/hook.secret")), signal_file=env.get("POP_SIGNAL", "/signal/requested"),
                  export_file=env.get("POP_EXPORT_FILE") or None, identity_file=env.get("POP_IDENTITY_FILE", "/data/identity.json"),
-                 phone_box=env.get("POP_PHONE_BOX") or None, watched_secret=secret_file(env.get("POP_WATCHED_SECRET_FILE", "/run/secrets/popular/watched.secret")))
+                 phone_box=env.get("POP_PHONE_BOX") or None, chunk_dir=env.get("POP_CHUNK_DIR") or None, watched_secret=secret_file(env.get("POP_WATCHED_SECRET_FILE", "/run/secrets/popular/watched.secret")))
     return Core(cfg, seerr, jellyfin, jellyfin_admin=jellyfin_admin if jf_key else None)
 
 
