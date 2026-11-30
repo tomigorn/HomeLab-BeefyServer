@@ -1,0 +1,9 @@
+[Unit]
+Description=Reboot into a pending kernel when beefy did not power off since it was installed and nobody streams
+Documentation=file:///home/buntu/Projects/Server/11-OS-Updates.md
+After=apt-daily-upgrade.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kernel-reboot
+TimeoutStartSec=20min

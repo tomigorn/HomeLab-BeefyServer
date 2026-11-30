@@ -2,11 +2,21 @@
 
 | What | Setting | Why |
 |---|---|---|
-| unattended-upgrades | `-security` + `-updates` (drop-in `11-OS-Updates/52unattended-upgrades-local` → `/etc/apt/apt.conf.d/`), `Automatic-Reboot "false"` | `-updates` are Ubuntu SRUs (staged, tested); security-only left kernel and fixes pending for weeks. Runs with `apt-daily-upgrade.timer` (04:34, maintenance window) |
-| Reboot | never by a script | beefy powers off every night (idle-watcher) and fastpi wakes it: a new kernel is active after the next power-on. `/var/run/reboot-required` and Lynis `KRNL-5830` show a pending one |
-| Docker CE | not in the allowed origins | an engine restart stops every container; update by hand |
+| unattended-upgrades | Ubuntu, `-security`, `-updates`, ESM, Docker (client tools), CISOfy (Lynis): drop-in `11-OS-Updates/52unattended-upgrades-local`. Runs with `apt-daily-upgrade.timer` (04:34, maintenance window) | `-updates` are Ubuntu SRUs (staged, tested); security-only left kernel and fixes pending for weeks |
+| Docker engine | `docker-ce`, `docker-ce-rootless-extras`, `containerd.io` blacklisted: update by hand | an engine restart stops every container |
+| Majors | `homelab-hold-majors.pref` → `/etc/apt/preferences.d/`: Docker, compose, buildx, containerd, Lynis stay in their major; a newer one is reported | majors are applied attended |
+| Services | `needrestart` with `needrestart-homelab.conf`: restarts only stateless host daemons (ssh, cron, journald, udevd, resolved, rsyslog, chrony, thermald, …); Docker, containerd, network, own units and running jobs are reported | a restart of a running window job would cut it off |
+| Report | `os-update-report` (ExecStopPost of `apt-daily-upgrade.service`, also on failure): `dpkg --audit`, Docker client check → on failure downgrade + `apt-mark hold`; writes `/var/lib/os-updates/os_updates.prom`, fastpi's `beefy-idle-pull` copies it. Alerts: fastpi `grafana/prometheus/rules/os-updates.yml` (digest; `OsUpdateFailed` Telegram) | the script is a verbatim copy of fastpi's `Server/4-Security-Monitoring/apt/os-update-report.sh` (change there, test, copy) |
+| Reboot | `kernel-reboot.timer` 04:40: reboots only when `/var/run/reboot-required` is older than 12 h (beefy did not power off since the install), nobody plays in Jellyfin (`Docker/Jellyfin/scripts/no-playback.py`), no `/run/beefy-keep-awake` marker or hold other than the window, and no window job runs (waits up to 10 min); else deferred, it logs why | beefy powers off every night (idle-watcher), so a new kernel is normally active after the next power-on; the timer covers nights beefy stays up |
 | Desktop | `ubuntu-desktop-minimal` installed, but default target `multi-user.target`, `gdm` disabled | no graphical login; nothing listens for one |
 | cloud-init | `/etc/cloud/cloud-init.disabled` (since 2026-06) | installer leftover; no unit runs at boot |
 
-Install: `sudo install -m 0644 Server/11-OS-Updates/52unattended-upgrades-local /etc/apt/apt.conf.d/`
+| Action | Command |
+|---|---|
+| Install / update | `Server/11-OS-Updates/install.sh` (as buntu; replaced files → `/var/backups/os-updates/<date>/`) |
+| Dry run | `Server/11-OS-Updates/install.sh --check` (u-u dry run + `KR_DRY_RUN=1 kernel-reboot`) |
+| Tests | `bash Server/11-OS-Updates/test_os_update_report.sh`, `bash Server/11-OS-Updates/test-kernel-reboot` |
+| Pause the reboot | `sudo systemctl disable --now kernel-reboot.timer` |
+| Log | `journalctl -u apt-daily-upgrade -u kernel-reboot` |
+
 Verify: `apt-config dump | grep -- -updates`, `sudo unattended-upgrade --dry-run -d`; post-update checks `host.os-updates`, `host.headless`.

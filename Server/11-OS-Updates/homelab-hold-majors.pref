@@ -1,0 +1,24 @@
+Explanation: /etc/apt/preferences.d/homelab-hold-majors.pref (fastpi and beefy): unattended-upgrades stays within these majors; a newer major is reported (os_updates_held reason=major) and applied attended, then the pattern here is raised. Server/4-Security-Monitoring/auto-updates.md "OS packages".
+Package: docker-ce docker-ce-cli docker-ce-rootless-extras
+Pin: version 5:29.*
+Pin-Priority: 990
+
+Package: docker-compose-plugin
+Pin: version 5.*
+Pin-Priority: 990
+
+Package: docker-buildx-plugin
+Pin: version 0.*
+Pin-Priority: 990
+
+Package: containerd.io
+Pin: version 2.*
+Pin-Priority: 990
+
+Package: tofu
+Pin: version 1.*
+Pin-Priority: 990
+
+Package: lynis
+Pin: version 3.*
+Pin-Priority: 990
