@@ -36,6 +36,8 @@ TOP_SIZE = 20
 SERVICE_SIZE = 20
 GROUP_SIZE = 40
 MIN_SHOWN = 8
+# Service rows left out (kind, TMDB provider): Sky films share most of their titles with blue TV films.
+NO_ROW = {("movie", 210)}
 NETFLIX_TOP = 10
 # TMDB discover reads at most this many pages of one query; larger queries are split by date.
 PAGE_LIMIT = 500
@@ -323,6 +325,8 @@ def popular_rows(ctx, kind, stages, st):
                 break
         rows.append(row("popular", kind, "top", None, *TOP_NAMES["popular"], top))
         for p, name in ctx.services:
+            if (kind, p) in NO_ROW:
+                continue
             got, _ = read(dict(union, watchProviders=str(p)), 1, SERVICE_PAGES)
             ids = []
             for i in dict.fromkeys(got):
@@ -394,6 +398,8 @@ def rated_rows(ctx, kind, tabs, stages, st):
         if "services" in stages:
             rows.append(row(tab, kind, "top", None, *TOP_NAMES[tab], order[:TOP_SIZE]))
             for p, name in ctx.services:
+                if (kind, p) in NO_ROW:
+                    continue
                 if p not in on:
                     on[p] = set(discover_all(seerr, kind, {"watchRegion": popular.COUNTRY, "watchProviders": str(p), "voteCountGte": vote_min}, ctx.pages, end=ctx.today))
                 ids = []
@@ -436,7 +442,11 @@ def build(seerr, ratings, providers, tops, now, kinds=KINDS, tabs=TABS, stages=S
 
 
 def shown(r):
-    return r["type"] in ("top", "service") or len(r["ids"]) >= MIN_SHOWN
+    return r["type"] == "top" or len(r["ids"]) >= MIN_SHOWN
+
+
+def dropped(kind, r):
+    return r["type"] == "service" and any(r["id"].endswith(f"-{kind}-service-{p}") for k, p in NO_ROW if k == kind)
 
 
 def due_stage(tabs, now):
@@ -467,12 +477,12 @@ def stage_builder(seerr, ratings, providers, tops, now, **kw):
 
 
 def lists(state, hide=True):
-    """{kind: {tab: [row]}} from the cached stages in page order (Top, services, genres, regions); hide: genre and region rows below MIN_SHOWN left out."""
+    """{kind: {tab: [row]}} from the cached stages in page order (Top, services, genres, regions); hide: rows below MIN_SHOWN left out (Top excepted); NO_ROW rows always left out."""
     out = {k: {t: [] for t in TABS} for k in KINDS}
     for stage in STAGES:
         for kind, tabs in ((state.get("tabs") or {}).get(stage) or {}).get("rows", {}).items():
             for tab, rows in tabs.items():
-                out.setdefault(kind, {}).setdefault(tab, []).extend(r for r in rows if not hide or shown(r))
+                out.setdefault(kind, {}).setdefault(tab, []).extend(r for r in rows if not dropped(kind, r) and (not hide or shown(r)))
     return out
 
 

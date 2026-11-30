@@ -28,10 +28,10 @@ A title may appear in several tabs.
 | Row | Size | Order | Rank numbers | Uniqueness |
 |---|---|---|---|---|
 | Top | 20 | Popular: Netflix CH Top 10, then the next 10 by TMDB CH popularity across all services (data by JustWatch); other tabs: weighted rating | yes | – |
-| Netflix, Prime Video, Disney+, Apple TV+, Sky, Play Suisse, Paramount+, blue TV | 20 each | Popular: popularity; other tabs: weighted rating | yes | may repeat other rows |
+| Netflix, Prime Video, Disney+, Apple TV+, Sky (series only), Play Suisse, Paramount+, blue TV | 20 each | Popular: popularity; other tabs: weighted rating | yes | may repeat other rows |
 | Genres: Horror, Documentary, Animation, Kids & Family, Thriller, Crime, Mystery, Sci-Fi & Fantasy, Action, Romance, Comedy, Drama | 40 each | shuffled once per refresh (stable for the week) | no | unique among genre rows: a title goes to the first match in this order (Drama last = catch-all) |
 | Regions: Nordic, French, Spanish-language, Swiss & German, Anime, Japanese (at most 6) | 40 each | shuffled once per refresh | no | unique among region rows; may repeat genre rows |
-- A genre or region row with fewer than 8 titles is hidden.
+- Any row but the Top with fewer than 8 titles is hidden (genre, region and service rows; changed 2026-11-30).
 - Per tab up to 27 rows / 900 items; all 6 tabs up to 162 rows / 5,400 items.
 - Weighted rating (IMDb formula): WR = v/(v+m)·R + m/(v+m)·C; m = the tab's vote minimum, C = the mean rating of the tab's pool.
 - Series genres from MDBList/IMDb (TMDB has no horror/thriller for series); horror series is a must. Movie genres: TMDB genre ids or MDBList genres.
@@ -103,6 +103,7 @@ Open questions (owner):
 - Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run-2.md` (section 2: every pair of rows per tab, shared total and in top 5).
 
 ## Decisions (2026-11-30)
+- Owner 2026-11-30 (evening, after dry run 2): service rows under 8 titles are hidden like genre and region rows (Play Suisse had 0-3 in the rated tabs); the Sky films row is dropped on every tab (it shared 11-16 of 20 titles with blue TV films; blue TV films stay, Sky series rows stay). `NO_ROW` in `popular_tabs.py`; `lists()` also drops a cached Sky films row, so no rebuild is needed; a TV / Moonfin collection of the dropped list is removed by the trending sync (list gone from lists.json).
 - Build (builder, best practice, 2026-11-30; owner OK on dry run 2 and the Intriguing film vote minimum unchanged, 17:20):
   - Release checks (300 searches per run, about 2,900 titles not owned): the 6 Top rows first (position by position), then the first 5 of every other row, then the rest; TMDB details (3 Seerr calls a title) in the same order, at most 1,500 new per run (`POP_DETAILS_MAX`); a title without details yet waits off its row.
   - A title not checked yet: dimmed, no red "Not able to download" banner, hint "not checked yet" (most of the 2,900 wait for later runs).

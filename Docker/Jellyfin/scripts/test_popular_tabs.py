@@ -241,6 +241,34 @@ class PopularTab(unittest.TestCase):
         rows, _ = self.build()
         self.assertEqual(rows["tab-popular-movie-service-691"]["ids"], [3, 4])
 
+    def test_no_sky_film_row_but_series_row(self):
+        s = popular_world()
+        services = [(8, "Netflix"), (210, "Sky"), (150, "blue TV")]
+        rows, _ = pt.build(s, ratings({}), pt.Providers(s, {}, NOW), TOPS, NOW, kinds=("movie",), tabs=("popular",), stages=("services",), services=services)
+        ids = [r["id"] for r in rows["movie"]["popular"]]
+        self.assertNotIn("tab-popular-movie-service-210", ids)
+        self.assertIn("tab-popular-movie-service-150", ids)
+        s, data = series_world()
+        rows, _ = pt.build(s, ratings(data), pt.Providers(s, {}, NOW), TOPS, NOW, kinds=("tv",), tabs=("intriguing",), services=[(210, "Sky")], prefilter={"movie": 100, "tv": 10})
+        self.assertIn("tab-intriguing-tv-service-210", [r["id"] for r in rows["tv"]["intriguing"]])
+
+    def test_lists_drop_a_cached_sky_film_row_and_keep_the_series_row(self):
+        def svc(kind, p, n):
+            return {"id": f"tab-popular-{kind}-service-{p}", "type": "service", "en": "", "de": "", "ranked": True, "ids": list(range(n))}
+        state = {"tabs": {"services": {"at": NOW.isoformat(), "rows": {"movie": {"popular": [svc("movie", 210, 20), svc("movie", 8, 20)]}, "tv": {"popular": [svc("tv", 210, 20)]}}}}}
+        got = pt.lists(state)
+        self.assertEqual([r["id"] for r in got["movie"]["popular"]], ["tab-popular-movie-service-8"])
+        self.assertEqual([r["id"] for r in got["tv"]["popular"]], ["tab-popular-tv-service-210"])
+
+    def test_service_row_hidden_below_8_titles(self):
+        def svc(n):
+            return {"id": "x", "type": "service", "ids": list(range(n))}
+        self.assertFalse(pt.shown(svc(7)))
+        self.assertTrue(pt.shown(svc(8)))
+        self.assertTrue(pt.shown({"id": "x", "type": "top", "ids": []}))
+        state = {"tabs": {"services": {"at": NOW.isoformat(), "rows": {"movie": {"popular": [dict(svc(7), id="tab-popular-movie-service-691"), dict(svc(8), id="tab-popular-movie-service-8")]}}}}}
+        self.assertEqual([r["id"] for r in pt.lists(state)["movie"]["popular"]], ["tab-popular-movie-service-8"])
+
     def test_genre_and_region_rows_unique_shuffled(self):
         rows, _ = self.build()
         horror = rows["tab-popular-movie-genre-horror"]

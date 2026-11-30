@@ -235,7 +235,7 @@ class FakeIo:
         self.tabs = {
             "movie": {"popular": [trow("popular", "movie", "top", None, [104, 101, 106]), trow("popular", "movie", "service", 8, [104, 101], "Netflix"),
                                   trow("popular", "movie", "genre", "drama", [101, 104, 106, 107, 108, 109, 110, 111], "Drama", "Drama"),
-                                  trow("popular", "movie", "genre", "horror", [112], "Horror", "Horror")],
+                                  trow("popular", "movie", "genre", "horror", [], "Horror", "Horror")],
                       "classics": [trow("classics", "movie", "top", None, [106, 107], "Top Classics & gems", "Top Klassiker & Geheimtipps"),
                                    trow("classics", "movie", "service", 8, [107], "Netflix")],
                       "intriguing": [trow("intriguing", "movie", "top", None, [108], "Top Intriguing", "Top Spannend")]},
@@ -313,6 +313,12 @@ class FakeIo:
 
 class Main(unittest.TestCase):
     NOW = datetime.datetime(2026, 10, 21, 4, 39)
+
+    def setUp(self):
+        # the fixture rows are tiny: every non-empty row counts as shown, the hiding below 8 titles is tested in test_popular_tabs
+        import popular_tabs
+        old, popular_tabs.MIN_SHOWN = popular_tabs.MIN_SHOWN, 1
+        self.addCleanup(setattr, popular_tabs, "MIN_SHOWN", old)
 
     def run_main(self, fake, sf, argv=(), now=None, sleep=None):
         out = io.StringIO()
