@@ -99,10 +99,8 @@ OSR_SINCE="2026-12-01 00:00:00" OSR_KERNEL="6.18.70+rpt-rpi-2712" run
 has "reboot-required file counts (firmware, libc)" 'os_updates_reboot_required{host="fastpi",kernel=""} 1'
 ls "$T" | grep -q 'out.prom.' && bad "no temp file left" || ok "no temp file left"
 
-echo "== bare file for a copy next to fastpi's own series"
-OSR_BARE=1 run
-grep -q '^#' "$T/out.prom" && bad "no HELP/TYPE with OSR_BARE=1" || ok "no HELP/TYPE with OSR_BARE=1"
-has "samples still there" 'os_updates_run_ok{host="fastpi"} 1'
+echo "== no HELP/TYPE (node-exporter merges fastpi's and beefy's file)"
+grep -q '^#' "$T/out.prom" && bad "no comment lines" || ok "no comment lines"
 
 echo "== --help"
 bash "$HERE/os-update-report.sh" --help | grep -q 'Usage' && ok "--help prints usage" || bad "--help"

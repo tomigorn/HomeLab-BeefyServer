@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # After each unattended-upgrades run (ExecStopPost of apt-daily-upgrade.service, root): checks the run, rolls a broken Docker client update back, writes os_updates.prom for the daily digest.
+# No HELP/TYPE lines in the output: node-exporter refuses a family whose files (fastpi's and beefy's copy) disagree on them.
 set -uo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: os-update-report.sh            check the last unattended-upgrades run and write the metrics (root, run by apt-daily-upgrade.service)
        os-update-report.sh -h|--help
-Environment: OSR_HOST (host label, default: short hostname), OSR_PROM (output file), OSR_BARE=1 (no HELP/TYPE lines: a file fastpi copies next to its own os_updates_*), OSR_SINCE ("YYYY-MM-DD HH:MM:SS", default: start of apt-daily-upgrade.service), OSR_PINS (apt preferences file with the major pins).
+Environment: OSR_HOST (host label, default: short hostname), OSR_PROM (output file), OSR_SINCE ("YYYY-MM-DD HH:MM:SS", default: start of apt-daily-upgrade.service), OSR_PINS (apt preferences file with the major pins).
 Result: os_updates_* metrics (Server/4-Security-Monitoring/auto-updates.md "OS packages"); exit 1 when the run or a check failed.
 Next: cat /var/lib/node-exporter/textfile/os_updates.prom
 EOF
@@ -98,30 +99,16 @@ ok=1; ((${#failed[@]})) && ok=0
 tmp=$(mktemp "$PROM.XXXXXX") || exit 1
 trap 'rm -f "$tmp"' EXIT
 {
-  echo "# HELP os_updates_run_ok 1 when the last unattended-upgrades run and its checks passed (Server/4-Security-Monitoring/apt/os-update-report.sh)."
-  echo "# TYPE os_updates_run_ok gauge"
   echo "os_updates_run_ok{host=\"$HOST\"} $ok"
-  echo "# HELP os_updates_last_run_timestamp_seconds When the report last ran."
-  echo "# TYPE os_updates_last_run_timestamp_seconds gauge"
   echo "os_updates_last_run_timestamp_seconds{host=\"$HOST\"} $NOW"
-  echo "# HELP os_updates_check_failed A failed check of the last run."
-  echo "# TYPE os_updates_check_failed gauge"
   for c in "${!failed[@]}"; do echo "os_updates_check_failed{host=\"$HOST\",check=\"$c\"} 1"; done
-  echo "# HELP os_updates_installed Packages unattended-upgrades installed in the last run."
-  echo "# TYPE os_updates_installed gauge"
   echo "os_updates_installed{host=\"$HOST\",packages=\"$(label "$installed_names")\"} $installed_count"
-  echo "# HELP os_updates_held Packages waiting for an attended update: engine (Docker daemon restart), major (pinned), other (left upgradable)."
-  echo "# TYPE os_updates_held gauge"
   echo "os_updates_held{host=\"$HOST\",reason=\"engine\",packages=\"$(label "$(join "${engine[@]}")")\"} ${#engine[@]}"
   echo "os_updates_held{host=\"$HOST\",reason=\"major\",packages=\"$(label "$(join "${major[@]}")")\"} ${#major[@]}"
   echo "os_updates_held{host=\"$HOST\",reason=\"other\",packages=\"$(label "$(join "${other[@]}")")\"} ${#other[@]}"
-  echo "# HELP os_updates_reboot_required 1 when a reboot is pending (reboot-required flag or a newer kernel); kernel = the newer kernel."
-  echo "# TYPE os_updates_reboot_required gauge"
   echo "os_updates_reboot_required{host=\"$HOST\",kernel=\"$(label "$kernel")\"} $reboot"
-  echo "# HELP os_updates_restart_pending Services still running old libraries, left for an attended restart."
-  echo "# TYPE os_updates_restart_pending gauge"
   echo "os_updates_restart_pending{host=\"$HOST\",services=\"$(label "$services")\"} $(wc -w <<< "$services")"
-} | { if [[ ${OSR_BARE:-0} == 1 ]]; then grep -v '^#'; else cat; fi; } > "$tmp"
+} > "$tmp"
 chmod 0644 "$tmp"
 mv "$tmp" "$PROM"
 trap - EXIT
