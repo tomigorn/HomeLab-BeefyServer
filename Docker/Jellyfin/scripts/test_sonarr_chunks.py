@@ -41,6 +41,8 @@ class FakeSonarr:
             return [{"title": "One Piece" if tvdb == 81797 else "Long Drama", "tvdbId": tvdb, "seasons": [{"seasonNumber": n, "monitored": True} for n in (0, 1, 2, 21)], "images": []}]
         if method == "POST" and path == "/series":
             s = dict(body, id=40 + len(self.series))
+            if (body.get("addOptions") or {}).get("monitor") == "none":
+                s["monitored"] = False
             self.series.append(s)
             self.episodes.setdefault(s["id"], [])
             return s
@@ -122,11 +124,14 @@ class Job(unittest.TestCase):
         self.assertEqual(add[:2], ("POST", "/series"))
         body = add[2]
         self.assertEqual({k: body[k] for k in ("tvdbId", "qualityProfileId", "rootFolderPath", "seriesType", "seasonFolder", "monitored", "monitorNewItems", "tags")},
-                         {"tvdbId": 81797, "qualityProfileId": 9, "rootFolderPath": "/data/media/anime", "seriesType": "anime", "seasonFolder": True, "monitored": False, "monitorNewItems": "none", "tags": [4]})
+                         {"tvdbId": 81797, "qualityProfileId": 9, "rootFolderPath": "/data/media/anime", "seriesType": "anime", "seasonFolder": True, "monitored": True, "monitorNewItems": "none", "tags": [4]})
         self.assertEqual(body["addOptions"], {"monitor": "none", "searchForMissingEpisodes": False, "searchForCutoffUnmetEpisodes": False, "ignoreEpisodesWithFiles": True})
         self.assertTrue(all(not s["monitored"] for s in body["seasons"]))
         ids = list(range(40 * 10000 + 1000 + 26, 40 * 10000 + 1000 + 51))
-        self.assertEqual(self.writes()[1:], [("PUT", "/episode/monitor", {"episodeIds": ids, "monitored": True}),
+        # Sonarr unmonitors a series added with monitor none: monitored again once the add is done, seasons stay unmonitored
+        put = self.writes()[1]
+        self.assertEqual((put[:2], put[2]["monitored"], put[2]["monitorNewItems"], [x["monitored"] for x in put[2]["seasons"]]), (("PUT", "/series/40"), True, "none", [False] * 4))
+        self.assertEqual(self.writes()[2:], [("PUT", "/episode/monitor", {"episodeIds": ids, "monitored": True}),
                                              ("POST", "/command", {"name": "EpisodeSearch", "episodeIds": [i for i in ids if i != 401030]})])
         c = self.chunks()["tv/37854/s1/c1"]
         self.assertEqual((c["state"], c["series"], c["episodes"], c["files"], c["from"], c["to"]), ("requested", 40, 25, 1, 26, 50))
@@ -139,7 +144,7 @@ class Job(unittest.TestCase):
         body = self.writes()[0][2]
         self.assertEqual((body["qualityProfileId"], body["rootFolderPath"], body["seriesType"], body["tags"]), (7, "/data/media/tv", "standard", [5]))
         # the last chunk is shorter: 26-40
-        self.assertEqual(len(self.writes()[1][2]["episodeIds"]), 15)
+        self.assertEqual(len(self.writes()[2][2]["episodeIds"]), 15)
 
     def test_existing_series_keeps_its_settings_only_the_chunk_is_monitored(self):
         self.sonarr.series.append({"id": 7, "tvdbId": 81797, "title": "One Piece", "monitored": True, "tags": [2], "qualityProfileId": 1})
@@ -152,6 +157,27 @@ class Job(unittest.TestCase):
         self.put({"chunk": 2, "ref": "tv/37854/s1/c2"})
         self.run_job()
         self.assertEqual([c[:2] for c in self.writes()], [("PUT", "/episode/monitor"), ("POST", "/command")])
+
+    def test_a_series_seerr_added_or_left_unmonitored_is_never_changed_only_the_part_monitored(self):
+        seerr = {"id": 7, "tvdbId": 81797, "title": "One Piece", "monitored": True, "monitorNewItems": "all", "tags": [2], "qualityProfileId": 1,
+                 "seasons": [{"seasonNumber": 1, "monitored": True}, {"seasonNumber": 2, "monitored": False}]}
+        self.sonarr.series.append(seerr)
+        self.sonarr.add_episodes(7, 1, 61)
+        for e in self.sonarr.episodes[7][:30]:
+            e["monitored"] = True
+        self.put({"chunk": 2, "ref": "tv/37854/s1/c2"})
+        self.run_job()
+        self.assertEqual([c[:2] for c in self.writes()], [("PUT", "/episode/monitor"), ("POST", "/command")])
+        self.assertEqual(self.writes()[0][2]["monitored"], True)
+        self.assertEqual(sum(e["monitored"] for e in self.sonarr.episodes[7]), 30 + 11)
+        unmon = {"id": 8, "tvdbId": 5000, "title": "Long Drama", "monitored": False, "tags": []}
+        self.sonarr.series.append(unmon)
+        self.sonarr.add_episodes(8, 1, 40)
+        self.sonarr.calls.clear()
+        self.put({"entry": "tok-drama", "season": 1, "chunk": 0, "ref": "tv/500/s1/c0"})
+        self.run_job()
+        self.assertEqual([c[:2] for c in self.writes()], [("PUT", "/episode/monitor"), ("POST", "/command")])
+        self.assertFalse(unmon["monitored"])
 
     def test_the_part_is_monitored_only_after_sonarr_finished_the_add(self):
         # Sonarr applies addOptions.monitor (none = every episode unmonitored) after its first refresh; monitoring before that would be undone
