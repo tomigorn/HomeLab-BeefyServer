@@ -174,8 +174,11 @@
 
   var SUB_WINDOW = "per day (00:00 UTC)", SUB_APPROX = "≈ = estimated from Bazarr's searches.";
   function subRows(d) { return d && Array.isArray(d.subtitles) ? d.subtitles : []; }
+  // usage.json "apis": rows shaped like subtitle rows (e.g. a ratings API with a daily request limit), wording from the collector
+  function apiRows(d) { return d && Array.isArray(d.apis) ? d.apis : []; }
   function subMetric(m, word) {
     if (!m) return [];
+    if (m.word) word = tr(m.word, lang());
     if (m.limit != null) return [meter(m), metricText(m, word)];
     return m.used ? [add(el("span", "ib-muted"), document.createTextNode(num(m.used)), el("span", "ib-word", " " + word))] : [];
   }
@@ -190,13 +193,13 @@
     return cell;
   }
   function subHint(r) {
-    var rows = ["Subtitle provider"], approx = false;
+    var rows = [tr(r.kind, lang()) || "Subtitle provider"], approx = false;
     if (r.premium) rows.push("★ " + paidText(r.premium, lang()));
     [["searches", "Searches:"], ["downloads", "Downloads:"]].forEach(function (k) {
       var m = r[k[0]];
       if (!m || (m.limit == null && !m.used)) return;
       approx = approx || !!m.approx;
-      rows.push([k[1], (m.approx ? "≈" : "") + num(m.used) + (m.limit != null ? "/" + num(m.limit) : "")]);
+      rows.push([m.word ? cap(tr(m.word, lang())) + ":" : k[1], (m.approx ? "≈" : "") + num(m.used) + (m.limit != null ? "/" + num(m.limit) : "")]);
     });
     if (r.status === "paused" && r.statusText) rows.push(cap(r.statusText));
     rows.push(["Counted:", SUB_WINDOW]);
@@ -210,6 +213,19 @@
       hinted(c, subHint(r));
       box.appendChild(c);
     });
+    apiRows(d).forEach(function (r) {
+      var c = add.apply(null, [el("span", "ib-chip"), named("span", r)].concat(subParts(r)));
+      c.setAttribute("data-ib-api", r.id || r.name);
+      hinted(c, subHint(r));
+      box.appendChild(c);
+    });
+  }
+  function apiPanel(p, d) {
+    var rows = apiRows(d);
+    if (!rows.length) return;
+    var t = el("table");
+    rows.forEach(function (r) { add(t, add(el("tr"), add(el("td"), named("div", r), el("div", "ib-muted", SUB_WINDOW)), subCell(r))); });
+    add(p, el("h4", null, tr(d.apisTitle, lang()) || "APIs"), t);
   }
   function subPanel(p, d) {
     var rows = subRows(d);
@@ -334,6 +350,7 @@
       }
     }
     subPanel(p, d);
+    apiPanel(p, d);
     var subs = d ? d.subscriptions || [] : [];
     if (subs.length) {
       add(p, el("h4", null, "Subscriptions"));
@@ -363,7 +380,7 @@
       root.classList.toggle("ib-mini", mini);
       bar.textContent = "";
       var rows = d && d.ok ? d.indexers.filter(function (r) { return r.limited; }) : [];
-      var level = d ? worst(rows.concat(subRows(d), d.subscriptions || [], disks(d), quota ? [{ level: quotaLevel(quota) }] : [])) : null;
+      var level = d ? worst(rows.concat(subRows(d), apiRows(d), d.subscriptions || [], disks(d), quota ? [{ level: quotaLevel(quota) }] : [])) : null;
       var title = add(el("button", "ib-title"), el("span", "ib-dot" + (level ? " ib-" + level : "")), el("span", null, "Indexers"));
       tip(title, mini ? "Show indexer usage" : "Hide indexer usage", { tap: false });
       title.setAttribute("aria-expanded", String(!mini));

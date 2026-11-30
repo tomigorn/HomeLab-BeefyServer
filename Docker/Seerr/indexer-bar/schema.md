@@ -38,6 +38,7 @@ Auth: the bar exists only after a 200 from `data-ib-data`; 401, 403 or a redirec
 | `storage[]` | list | `name`, `id` (optional, chip key), `total`/`used`/`free` bytes, `pct`, `level`, `yellow`/`orange`/`red` % (level thresholds; meter marks at `yellow` and `red` only), optional `freeToLimit` bytes until `red` (≥ 0; absent: bar computes total × red − used), optional `parts` (% per member) + `partsLabel`, `label`/`sub`/`hint` = {`en`, `de`} |
 | `note` | {`en`, `de`} or string, optional | last line of the panel |
 | `subtitles[]` | list, optional | subtitle providers: `name`, `id`, `window` (`utc-day`), `status` (`ok`/`paused`), `statusText` (paused: reason + retry), `level`, `searches`/`downloads` = {`used`, `limit` (null = no limit shown), `level`, `resetsAt`, `approx` (true = estimate, shown with ≈)}, optional `premium` |
+| `apis[]`, `apisTitle` | list, {`en`, `de`}; optional | APIs with a daily request limit, rows shaped like `subtitles[]` plus `kind` = {`en`, `de`} (first hint line, default "Subtitle provider") and an optional metric `word` = {`en`, `de`} (default searches/downloads); chips `data-ib-api`, **more** section titled `apisTitle` (default "APIs") |
 | `subtitlesOk` | bool, optional | false = Bazarr not reachable ("Subtitle usage unavailable"); absent = app without subtitles |
 
 `premium` = {`lifetime`, `expires` (YYYY-MM-DD or null), `expired`}: paid account/subscription, ★ after the name with "Paid account (lifetime)" / "Paid subscription until …" / "Paid subscription, ended …" / "Paid account" (DE too) as title and label; absent = free.

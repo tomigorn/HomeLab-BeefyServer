@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Indexer bar (README "Indexer bar"): counts Prowlarr searches (queries + RSS) and grabs per indexer inside its limit window from indexer-bar/limits.toml, adds the subscription deadlines (fastpi Due-Dates, show = "seerr": https://due-dates.holy-grail.ch/due-dates.json over the LAN, cached in IB_DUE_CACHE and asked again after 10 min; fastpi down = the cached copy) and the SSD/HDD fill level (statvfs of each branch), and writes usage.json (names and counts only) for the bar the proxy shows above Seerr.
 Subtitle providers (limits.toml [subtitles.*]) from Bazarr: downloads per UTC day from its history, paused providers from /api/providers. Exact usage and limits from the provider accounts (SubDL /api/v1/me every 5 min, OpenSubtitles /api/v1/infos/user every 10 min, keys in secrets/indexer-bar from scripts/subtitle-keys.sh, cache in IB_ACCOUNT_STATE); without them SubDL searches are estimated from Bazarr's finished jobs (≈, state in IB_SUB_STATE).
+APIs (limits.toml [apis.*]): exact requests used / allowed per UTC day from the account (MDBList /user every 5 min, does not count as a request; key Jellyfin/secrets/mdblist.apikey), one chip each.
 Premium (★): every row whose name has a subscription entry, or premium = true in limits.toml, or an OpenSubtitles VIP account.
 Storage also goes to IB_STORAGE_PROM (default ~/.local/state/indexer-bar/storage.prom) for fastpi's alerts.
 Prowlarr unreachable: usage.json says ok=false (the bar shows "usage unavailable"), subscriptions stay. Run by systemd/indexer-usage.timer.
@@ -56,6 +57,11 @@ SUBDL_ME = "https://api.subdl.com/api/v1/me"
 OPENSUBS_API = "https://api.opensubtitles.com/api/v1"
 USER_AGENT = "indexer-bar v1"
 SUBDL_TTL, OPENSUBS_TTL = 300, 600
+MDBLIST_USER = "https://api.mdblist.com/user"
+MDBLIST_TTL = 300
+API_TEXT = {"mdblist": {"kind": {"en": "Ratings for the Jellyfin suggestion lists (IMDb rating and votes)", "de": "Bewertungen für die Jellyfin-Vorschlagslisten (IMDb-Bewertung und Stimmen)"},
+                        "word": {"en": "requests", "de": "Anfragen"}}}
+APIS_TITLE = {"en": "Data sources", "de": "Datenquellen"}
 OPENSUBS_TOKEN_AGE = dt.timedelta(hours=12)
 BAZARR_TZ = TZ
 SUB_DOWNLOAD_ACTIONS = {1, 2, 3}
@@ -263,6 +269,32 @@ def opensubs_account(info):
     if d.get("vip"):
         out["premium"] = {"lifetime": False, "expires": (d.get("vip_expiry") or "")[:10] or None, "expired": False}
     return out
+
+
+def mdblist_account(user):
+    return {"requests": {"used": int(user["api_requests_count"]), "limit": int(user["api_requests"])}}
+
+
+def mdblist_fetcher(key, http=http_json):
+    return lambda entry, now: mdblist_account(http(MDBLIST_USER + "?" + urllib.parse.urlencode({"apikey": key}), {}))
+
+
+def apis(cfg, now, accounts=None):
+    """One row per [apis.*] entry with account numbers (shaped like a subtitle row, usage.json "apis"); without numbers the entry is left out."""
+    rows = []
+    for pid, c in cfg.items():
+        acc = (accounts or {}).get(pid, {}).get("requests")
+        if not acc:
+            continue
+        m = sub_metric(acc["used"], acc["limit"], False, now)
+        text = API_TEXT.get(pid, {})
+        if text.get("word"):
+            m["word"] = text["word"]
+        row = {"name": c.get("name", pid), "id": pid, "window": "utc-day", "status": "ok", "searches": m, "downloads": sub_metric(0, None, False, now), "level": m["level"]}
+        if text.get("kind"):
+            row["kind"] = text["kind"]
+        rows.append(row)
+    return rows
 
 
 def subdl_fetcher(key, http=http_json):
@@ -473,6 +505,7 @@ def load_config(path):
                 raise ValueError(f"indexer {name!r}: {k} must be a whole number")
     subs = cfg.get("subscriptions", [])
     subscriptions(subs, dt.date.today())
+    api_cfg = cfg.get("apis", {})
     subtitle_cfg = cfg.get("subtitles", {})
     for pid, c in subtitle_cfg.items():
         for k in ("searches", "downloads"):
@@ -482,7 +515,7 @@ def load_config(path):
         for name, c in entries.items():
             if not isinstance(c.get("premium", False), bool):
                 raise ValueError(f"{kind} {name!r}: premium must be true or false")
-    return {"indexers": limits, "subscriptions": subs, "subtitles": subtitle_cfg}
+    return {"indexers": limits, "subscriptions": subs, "subtitles": subtitle_cfg, "apis": api_cfg}
 
 
 def write(path, data, mode=0o644):
@@ -508,9 +541,10 @@ def run(cfg, api, out, now, disks=DISKS, statvfs=os.statvfs, prom=None, bazarr=N
     except ApiError as e:
         data["ok"] = False
         print(f"indexer-usage: Prowlarr unavailable: {e}", file=sys.stderr)
-    acc = {}
+    acc = sub_accounts(now) if sub_accounts and (cfg.get("subtitles") or cfg.get("apis")) else {}
+    if cfg.get("apis"):
+        data["apis"], data["apisTitle"] = apis(cfg["apis"], now, acc), APIS_TITLE
     if bazarr and cfg.get("subtitles"):
-        acc = sub_accounts(now) if sub_accounts else {}
         try:
             data["subtitles"] = bazarr_usage(cfg["subtitles"], bazarr, sub_state, now, acc)
             data["subtitlesOk"] = True
@@ -565,6 +599,11 @@ def main():
         fetchers["opensubtitlescom"] = (OPENSUBS_TTL, opensubs_fetcher(json.loads((secrets / "opensubtitles.json").read_text())))
     except (OSError, ValueError):
         pass
+    if "mdblist" in cfg["apis"]:
+        try:
+            fetchers["mdblist"] = (MDBLIST_TTL, mdblist_fetcher(pathlib.Path(os.environ.get("IB_MDBLIST_KEY", ROOT.parent / "Jellyfin" / "secrets" / "mdblist.apikey")).read_text().strip()))
+        except OSError:
+            pass
     run(cfg, api, out, dt.datetime.now(UTC).replace(microsecond=0), prom=os.environ.get("IB_STORAGE_PROM", PROM),
         bazarr=bazarr, sub_state=os.environ.get("IB_SUB_STATE", SUB_STATE),
         sub_accounts=lambda now: accounts(fetchers, os.environ.get("IB_ACCOUNT_STATE", ACCOUNT_STATE), now))

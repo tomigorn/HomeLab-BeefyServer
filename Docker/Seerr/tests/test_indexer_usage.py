@@ -694,5 +694,33 @@ class Premium(unittest.TestCase):
         self.assertFalse(any(c.get("premium") for c in cfg["subtitles"].values()))
 
 
+class Apis(unittest.TestCase):
+    NOW = utc(2026, 11, 30, 1, 30)
+
+    def test_repo_config_has_mdblist(self):
+        self.assertEqual(iu.load_config(ROOT / "indexer-bar" / "limits.toml")["apis"], {"mdblist": {"name": "MDBList"}})
+
+    def test_mdblist_user_gives_exact_requests(self):
+        self.assertEqual(iu.mdblist_account({"api_requests": 1000, "api_requests_count": 276, "username": "x"}), {"requests": {"used": 276, "limit": 1000}})
+
+    def test_mdblist_key_only_in_the_url(self):
+        seen = []
+        iu.mdblist_fetcher("k3y", http=lambda url, headers: seen.append((url, headers)) or {"api_requests": 1000, "api_requests_count": 5})(None, self.NOW)
+        self.assertEqual(seen, [("https://api.mdblist.com/user?apikey=k3y", {})])
+
+    def test_row_like_a_subtitle_row_with_its_own_wording_levels_as_subtitles(self):
+        rows = iu.apis({"mdblist": {"name": "MDBList"}}, self.NOW, {"mdblist": {"requests": {"used": 960, "limit": 1000}}})
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["name"], r["id"], r["window"], r["status"], r["level"]), ("MDBList", "mdblist", "utc-day", "ok", "full"))
+        self.assertEqual(r["searches"], {"used": 960, "limit": 1000, "level": "full", "resetsAt": "2026-12-01T00:00:00Z", "word": {"en": "requests", "de": "Anfragen"}})
+        self.assertEqual(r["downloads"]["limit"], None)
+        self.assertIn("suggestion lists", r["kind"]["en"])
+        self.assertEqual(iu.apis({"mdblist": {"name": "MDBList"}}, self.NOW, {"mdblist": {"requests": {"used": 700, "limit": 1000}}})[0]["level"], iu.level(700, 1000))
+
+    def test_no_account_numbers_no_row(self):
+        self.assertEqual(iu.apis({"mdblist": {"name": "MDBList"}}, self.NOW, {}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

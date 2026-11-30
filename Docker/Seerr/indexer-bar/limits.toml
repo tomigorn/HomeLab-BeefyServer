@@ -27,5 +27,10 @@ approx = ["searches"]
 [subtitles.opensubtitlescom]
 name = "OpenSubtitles"
 
+# APIs with a daily request limit, by id; exact usage from the account, one chip each (window: calendar day UTC).
+# MDBList free plan: 1,000 requests per day; the Jellyfin suggestion lists stop their lookups at 800 (POP_MDBLIST_DAILY_MAX, Jellyfin README "Suggestion lists").
+[apis.mdblist]
+name = "MDBList"
+
 # Paid services (days left, ★ on every bar row with the same name) come from fastpi: Docker/Due-Dates/due-dates.toml in HomeLab-FastPi, entries with show = ["seerr"]. Renew there, not here.
 # A [[subscriptions]] entry here (name, kind, expires = YYYY-MM-DD or lifetime = true) is added to that list; keep it for something only this bar knows.
