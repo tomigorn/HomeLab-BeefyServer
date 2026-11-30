@@ -75,7 +75,7 @@ Open questions (owner):
 8. `verifier` screenshots: one Popular page per tab (desktop), phone, home rows.
 
 ## Open questions
-1. **Classics & gems vs Intriguing overlap** (dry run 2026-11-30): ~90 % the same (Top 18 of 20, services 17-20 of 20), both ordered by weighted rating. ⭐ Intriguing newest first · Intriguing leaves out Classics titles · Intriguing only the last 3 years.
+1. Answered 2026-11-30, see Decisions.
 
 ## Dry run (2026-11-30)
 - All 6 tabs build; every Top 20 full, genre/region rows 40 (hidden < 8: Popular movies Documentary 6, Classics series Japanese 1). Horror series 40 in every tab.
@@ -85,6 +85,7 @@ Open questions (owner):
 - Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run.md`.
 
 ## Decisions (2026-11-30)
+- Overlap (owner, after the dry run): Intriguing = current or nearly current titles; Classics & gems = the rest, every Intriguing title removed from it. Rules (owner 2026-11-30): Intriguing = IMDb cutoffs as above and released in the last 3 years (films: release date; series: last aired episode, so a running show with a new season counts); ordered by weighted rating. Classics & gems = its cutoffs (7.5+, 10,000+ votes, released 3+ years ago; series by first air date) minus every Intriguing title. Next: new dry run with the overlap table, owner OK, then build.
 - Everything above: owner's agreed spec (daytime batch start).
 - Season picker in this batch; TV / Moonfin latest aired season; giant seasons in chunks of 25 (owner OK 2026-11-30: chunks of 25 above 30 episodes, Sonarr through a beefy-side job).
 - 2026-11-30 orchestrator: series monitored, only the part's episodes monitored, new items none; reason: episodes without a release at the first search get picked up by RSS later.
