@@ -647,6 +647,7 @@ For a title you are no longer interested in: it leaves Continue watching, nothin
 | Unchanged | played, play count, last played date, favourite, My List and other playlists, collections, other users. Next Up keeps the series (keyed by the last played date). A removed episode shows up in web Next Up (that row leaves out episodes in progress) |
 | Not "Mark unplayed" | `DELETE /UserPlayedItems` also sets play count 0 and last played empty: a series with only that episode started drops out of Next Up, a rewatched title loses its Watched mark (measured live 2026-10-31) |
 | Resume rule (12.4) | Resume = items with `PlaybackPositionTicks > 0`, newest `LastPlayedDate` first; `MinResumePct` / `MaxResumePct` only apply when playback stops |
+| Last card removed | the emptied row keeps Jellyfin's heading, so `empty-sections.js` hides it (class `hide` + `data-hss-covered`) while its placeholder shows the heading and hint once; Undo restores the row (2026-11-30: was two headings) |
 | Moonfin | own long-press entry "Hide from Continue Watching", see "Moonfin (Moonbase plugin)" |
 | Deploy | `bash scripts/backup-config.sh continue-remove && python3 scripts/home-placeholders.py`, then reload the browser |
 | Tests | jsdom `home-placeholders/continue-remove.test.mjs`; `cd scripts && python3 -m unittest test_continue_remove_check test_home_placeholders`; live `python3 scripts/continue-remove-check.py` (canary-test only, also in the post-update check `jf.continue-remove-api`) |

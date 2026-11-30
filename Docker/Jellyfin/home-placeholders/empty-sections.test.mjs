@@ -1338,3 +1338,26 @@ test("fixed slots: which sections answered empty is remembered per user for the 
     h.win.close();
   }
 });
+
+test("emptied row (last card removed): its own heading is hidden, only the placeholder heading shows", () => {
+  const c = home(section("ContinueWatching", 2, 0, false) + section("NextUp", 3, 3));
+  es.render(c, ["ContinueWatching", "NextUp"], NAMES, "en");
+  const real = c.querySelector(".verticalSection.ContinueWatching");
+  assert.ok(real.classList.contains("hide"));
+  assert.equal(order(c).join(), "_ContinueWatching,NextUp");
+});
+
+test("emptied row that fills again (undo) is shown again and loses the placeholder", () => {
+  const c = home(section("ContinueWatching", 2, 0, false));
+  es.render(c, ["ContinueWatching"], NAMES, "en");
+  c.querySelector(".verticalSection.ContinueWatching .itemsContainer").innerHTML = '<div class="card"></div>';
+  es.render(c, ["ContinueWatching"], NAMES, "en");
+  assert.ok(!c.querySelector(".verticalSection.ContinueWatching").classList.contains("hide"));
+  assert.equal(c.querySelector('[data-hss-placeholder="ContinueWatching"]'), null);
+});
+
+test("a row the plugin hid itself stays hidden when it fills later: we only undo our own hiding", () => {
+  const c = home(section("ContinueWatching", 2, 0, true));
+  es.render(c, ["ContinueWatching"], NAMES, "en");
+  assert.ok(!c.querySelector(".verticalSection.ContinueWatching").hasAttribute("data-hss-covered"));
+});
