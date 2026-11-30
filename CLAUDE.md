@@ -21,6 +21,7 @@ Everything that runs on beefy: Docker stacks under `Docker/`, server docs under 
 - Every container gets a fixed IP (`ipv4_address`) on every network it joins, never a dynamic one: on fastpi a dynamic app took Traefik's pinned IP at boot (outage 2026-11-24).
 - Media containers share one `/srv/video` → `/data` mount so Radarr can hardlink; see `Docker/Movie-Downloads/README.md`.
 - `Docker/MEDIA-STACK-TODO.md` is the open-items list for the media stack.
+- A change friends see (Jellyfin, Requests, audiobooks, …) gets the friends' wiki too: What's new entry + detail page; the wiki lives on fastpi, rules in its `~/Projects/Docker/Wiki/README.md` "Rules", then its `build.sh`.
 
 ## Project review checklist
 - `_global/checklist.md`, created with the first project that needs it. Columns: `Project | Reviewed | Deployed | Image / Tag Version | my update performed date | Tag`.
