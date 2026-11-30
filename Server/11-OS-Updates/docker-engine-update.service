@@ -1,0 +1,9 @@
+[Unit]
+Description=Install a newer Docker engine after its release age when nobody streams, check it, roll back on failure
+Documentation=file:///home/buntu/Projects/Server/11-OS-Updates.md
+After=apt-daily-upgrade.service kernel-reboot.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/docker-engine-update
+TimeoutStartSec=40min

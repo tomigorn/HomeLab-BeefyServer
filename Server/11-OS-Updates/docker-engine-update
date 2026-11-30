@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# docker-engine-update.service (04:44): install a newer Docker engine (docker-ce, docker-ce-cli, docker-ce-rootless-extras, containerd.io) once its candidate is DEU_MIN_AGE_DAYS old, only when nobody streams, nothing holds beefy awake and no window job runs. Checks the engine, the containers and Jellyfin afterwards; on failure installs the previous versions again and alerts.
+# Usage: docker-engine-update [--check]   (--check: show what it would install and the rollback versions, change nothing)
+# Exit: 0 ok / nothing to do / deferred, 1 rolled back (or apt failed), 2 the rollback did not verify either. Server/11-OS-Updates.md "Docker engine".
+set -uo pipefail
+PKGS="docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io"
+APT_GET=${DEU_APT_GET:-apt-get}
+APT_CACHE=${DEU_APT_CACHE:-apt-cache}
+DPKG_QUERY=${DEU_DPKG_QUERY:-dpkg-query}
+DOCKER=${DEU_DOCKER:-docker}
+SYSTEMCTL=${DEU_SYSTEMCTL:-systemctl}
+GUARD=${DEU_GUARD:-runuser -u buntu -- python3 /home/buntu/Projects/Docker/Jellyfin/scripts/no-playback.py}
+ALERT=${DEU_ALERT:-runuser -u buntu -- /home/buntu/Projects/Docker/_global/scripts/oob-alert.sh}
+CHECK=${DEU_CHECK:-curl -sf -m 10 -o /dev/null http://127.0.0.1:8096/health}
+MARKER=${DEU_MARKER:-/run/beefy-keep-awake}
+HOLDS=${DEU_HOLDS:-/run/beefy-keep-awake.d}
+STATE=${DEU_STATE:-/var/lib/docker-engine-update}
+PROM=${DEU_PROM:-/var/lib/os-updates/docker_engine_update.prom}
+MIN_AGE_DAYS=${DEU_MIN_AGE_DAYS:-3}
+WAIT=${DEU_WAIT_SECS:-600}
+POLL=${DEU_POLL_SECS:-30}
+SETTLE=${DEU_SETTLE_SECS:-90}
+DRY=${DEU_DRY_RUN:-0}
+[[ ${1:-} == --check ]] && DRY=1
+[[ ${1:-} == -h || ${1:-} == --help ]] && { sed -n 2,4p "$0" | sed 's/^# //'; exit 0; }
+if [[ -z ${DEU_UNITS:-} ]]; then
+  DEU_UNITS=$(sed -n 's/^UNITS=\${BMW_UNITS:-"\(.*\)"}$/\1/p' /usr/local/sbin/beefy-maintenance-window 2>/dev/null)
+fi
+DEU_UNITS=${DEU_UNITS//docker-engine-update.service/}
+
+installed() { "$DPKG_QUERY" -W -f='${Version}' "$1" 2>/dev/null; }
+candidate() { "$APT_CACHE" policy "$1" | sed -n 's/^ *Candidate: //p'; }
+in_repo() { "$APT_CACHE" madison "$1" | awk -F'|' '{gsub(/ /,"",$2); print $2}' | grep -qxF -- "$2"; }
+upstream() { local v=${1#*:}; echo "${v%%-*}"; }
+major() { local v; v=$(upstream "$1"); echo "${v%%.*}"; }
+
+metric() {
+  [[ $DRY == 1 ]] && return
+  mkdir -p "$(dirname "$PROM")"
+  printf '# TYPE docker_engine_update_result gauge\ndocker_engine_update_result{host="beefy",result="%s",from="%s",to="%s"} 1\n# TYPE docker_engine_update_last_run_timestamp_seconds gauge\ndocker_engine_update_last_run_timestamp_seconds{host="beefy"} %s\n' \
+    "$1" "${2:-}" "${3:-}" "$(date +%s)" > "$PROM.tmp" && chmod 0644 "$PROM.tmp" && mv "$PROM.tmp" "$PROM"
+}
+
+# old and new version of every engine package; only packages with a newer candidate move
+declare -A OLD NEW
+want=""; rollback=""
+for p in $PKGS; do
+  OLD[$p]=$(installed "$p"); NEW[$p]=$(candidate "$p")
+  [[ -n ${OLD[$p]} ]] || continue
+  [[ -n ${NEW[$p]} && ${NEW[$p]} != "(none)" ]] || NEW[$p]=${OLD[$p]}
+  want="$want $p=${NEW[$p]}"; rollback="$rollback $p=${OLD[$p]}"
+done
+want=${want# }; rollback=${rollback# }
+from=$(upstream "${OLD[docker-ce]}"); to=$(upstream "${NEW[docker-ce]}")
+
+if [[ $want == "$rollback" ]]; then echo "current: docker-ce $from, containerd.io ${OLD[containerd.io]}"; metric current "$from" "$from"; exit 0; fi
+for p in docker-ce containerd.io; do
+  if [[ $(major "${OLD[$p]}") != "$(major "${NEW[$p]}")" ]]; then
+    echo "major jump $p ${OLD[$p]} -> ${NEW[$p]}: never automatic, update attended"; metric major_held "$from" "$to"; exit 0
+  fi
+done
+if grep -qxF -- "$want" "$STATE/bad" 2>/dev/null; then
+  echo "held back: $want rolled back before; waits for a newer version"; metric held_back "$from" "$to"; exit 0
+fi
+for p in $PKGS; do
+  [[ -n ${OLD[$p]} && ${OLD[$p]} != "${NEW[$p]}" ]] || continue
+  in_repo "$p" "${OLD[$p]}" || { echo "no rollback path: $p ${OLD[$p]} is no longer in the repository, update attended"; metric no_rollback "$from" "$to"; exit 0; }
+done
+
+now=$(date +%s)
+seen=""; seen_set=""
+[[ -r $STATE/candidate ]] && read -r seen seen_set < "$STATE/candidate"
+if [[ ${seen_set:-} != "$want" ]]; then
+  seen=$now
+  [[ $DRY == 1 ]] || { mkdir -p "$STATE"; echo "$now $want" > "$STATE/candidate"; }
+fi
+age=$(( (now - seen) / 86400 ))
+plan="docker-ce $from -> $to ($want), rollback to $rollback"
+young=0
+if (( now - seen < MIN_AGE_DAYS * 86400 )); then
+  young=1
+  echo "waits: $plan; candidate seen ${age} d ago, installs once ${MIN_AGE_DAYS} d old"
+  [[ $DRY == 1 ]] || { metric waiting "$from" "$to"; exit 0; }
+fi
+
+[[ -e $MARKER ]] && { echo "deferred: $MARKER is set (someone works on beefy)"; metric deferred "$from" "$to"; exit 0; }
+others=$(find "$HOLDS" -mindepth 1 -maxdepth 1 ! -name maintenance-window -printf '%f ' 2>/dev/null)
+[[ -z $others ]] || { echo "deferred: keep-awake holds: $others"; metric deferred "$from" "$to"; exit 0; }
+waited=0
+while :; do
+  busy=""
+  for u in $DEU_UNITS; do "$SYSTEMCTL" is-active --quiet "$u" && busy="$busy $u"; done
+  [[ -z $busy ]] && break
+  ((waited >= WAIT)) && { echo "deferred: window jobs still running:$busy"; metric deferred "$from" "$to"; exit 0; }
+  sleep "$POLL"; waited=$((waited + POLL))
+done
+if ! verdict=$($GUARD 2>&1); then echo "deferred: $verdict"; metric deferred "$from" "$to"; exit 0; fi
+
+if [[ $DRY == 1 ]]; then
+  if ((young)); then echo "WOULD wait (age gate): guards pass ($verdict), then install: $plan"
+  else echo "WOULD install: $plan; candidate seen ${age} d ago, $verdict"; fi
+  exit 0
+fi
+
+before=$("$DOCKER" ps --format '{{.Names}}' | sort)
+sick_before=$("$DOCKER" ps --filter health=unhealthy --format '{{.Names}}' | sort)
+
+apt_install() {
+  DEBIAN_FRONTEND=noninteractive "$APT_GET" install -y -q --no-install-recommends --allow-downgrades \
+    -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef "$@"
+}
+
+# engine answers with the expected version, every container that ran before runs again, none unhealthy, the functional check passes
+verify() {
+  local expect=$1 v gone sick
+  "$SYSTEMCTL" is-active --quiet containerd || { echo "  containerd not active"; return 1; }
+  "$SYSTEMCTL" is-active --quiet docker || { echo "  docker not active"; return 1; }
+  v=$("$DOCKER" version --format '{{.Server.Version}}' 2>/dev/null) || { echo "  engine does not answer"; return 1; }
+  [[ $v == "$expect" ]] || { echo "  engine reports $v, expected $expect"; return 1; }
+  "$DOCKER" info > /dev/null 2>&1 || { echo "  docker info failed"; return 1; }
+  sleep "$SETTLE"
+  gone=$(comm -23 <(echo "$before") <("$DOCKER" ps --format '{{.Names}}' | sort) | xargs)
+  if [[ -n $gone ]]; then
+    echo "  not running again: $gone; starting"
+    # shellcheck disable=SC2086
+    "$DOCKER" start $gone > /dev/null 2>&1
+    sleep "$SETTLE"
+    gone=$(comm -23 <(echo "$before") <("$DOCKER" ps --format '{{.Names}}' | sort) | xargs)
+    [[ -z $gone ]] || { echo "  still not running: $gone"; return 1; }
+  fi
+  sick=$(comm -13 <(echo "$sick_before") <("$DOCKER" ps --filter health=unhealthy --format '{{.Names}}' | sort) | xargs)
+  [[ -z $sick ]] || { echo "  unhealthy: $sick"; return 1; }
+  $CHECK || { echo "  functional check failed: $CHECK"; return 1; }
+  echo "  verified: engine $v, $(echo "$before" | grep -c .) containers running"
+}
+
+echo "installing: $plan"
+# shellcheck disable=SC2086
+if apt_install $want && verify "$to"; then
+  rm -f "$STATE/candidate"
+  echo "updated: docker-ce $from -> $to"; metric updated "$from" "$to"; exit 0
+fi
+
+echo "ROLLBACK to $rollback"
+mkdir -p "$STATE"; echo "$want" >> "$STATE/bad"
+# shellcheck disable=SC2086
+if apt_install $rollback && verify "$from"; then
+  echo "rolled back: docker-ce $to failed its check, $from runs again"; metric rolled_back "$from" "$to"
+  $ALERT "↩️ <b>Docker engine on beefy: rolled back</b>
+
+• docker-ce $to failed its check, $from runs again
+• not retried; a newer version is tried after its release age
+<blockquote expandable>💡 Log: <code>journalctl -u docker-engine-update -n 80</code></blockquote>"
+  exit 1
+fi
+echo "rollback did not verify: beefy's Docker may be down"; metric rollback_failed "$from" "$to"
+$ALERT "🔴 <b>Docker engine on beefy is down</b>
+
+• docker-ce $to failed its check
+• rollback to $from did not verify either
+<blockquote expandable>💡 Check: <code>ssh beefy-direct 'sudo systemctl status docker containerd; journalctl -u docker-engine-update -n 80'</code></blockquote>"
+exit 2
