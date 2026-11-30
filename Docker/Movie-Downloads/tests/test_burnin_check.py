@@ -324,6 +324,11 @@ class Library(unittest.TestCase):
             self.assertEqual(state["files"]["/data/media/movies/B (2001)/b.mkv"]["verdict"], "hit")
             bc.library_run(deps)
             self.assertEqual(len(seen), 2)
+            state["files"]["/data/media/movies/A (2000)/a.mkv"]["verdict"] = "error"
+            bc.lc.save(deps.state, state)
+            deps = deps._replace(check=lambda path: seen.append(path) or CLEAN)
+            self.assertEqual(bc.library_run(deps)["files"]["/data/media/movies/A (2000)/a.mkv"]["verdict"], "clean")
+            self.assertEqual(len(seen), 3)
 
 
 @unittest.skipUnless(os.environ.get("BC_REAL"), "real samples: BC_REAL=1 (root, docker)")
