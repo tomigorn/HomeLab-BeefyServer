@@ -4,7 +4,7 @@ Per tab: Top (20, ranked), one row per streaming service (20, ranked), genre row
 Popular: what streams flatrate in CH on one of the services, by TMDB popularity (Seerr discover, watch region CH); Top = Netflix CH Top 10 (popular.py's list and matches, read only) then the next by popularity.
 Classics & gems / Intriguing: a TMDB candidate pool (Seerr discover, at least PREFILTER TMDB votes) rated by IMDb through MDBList batch lookups, ordered by weighted rating; service rows = tab titles streaming flatrate on that service in CH.
 Intriguing = released in the last 3 years (series: last aired episode, from Seerr details); Classics & gems = released at least 3 years ago (series: first air date) minus every Intriguing title.
-Refresh in stages (services = Top + services, genres, regions), one stage per run, each cached in state["tabs"] for STAGE_TTL; MDBList requests count against suggest_lists' daily cap (state["mdblist"]).
+Refresh in stages (services = Top + services, genres, regions), one stage per run, each cached in state["tabs"] for STAGE_TTL; MDBList requests count against mdblist's daily cap (state["mdblist"]).
 Usage: popular_tabs.py --dry-run [--out FILE]  (builds every stage at once, changes nothing; ratings and providers cached in SCRATCH, report to FILE)"""
 import datetime
 import importlib.util
@@ -20,8 +20,8 @@ import urllib.parse
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import popular  # noqa: E402
-import suggest_lists  # noqa: E402
-from suggest_lists import Capped  # noqa: E402,F401
+import mdblist  # noqa: E402
+from mdblist import Capped  # noqa: E402,F401
 
 _spec = importlib.util.spec_from_file_location("region_rows", HERE / "region-rows.py")
 rr = importlib.util.module_from_spec(_spec)
@@ -31,7 +31,7 @@ KINDS = ("movie", "tv")
 TABS = ("popular", "classics", "intriguing")
 STAGES = ("services", "genres", "regions")
 STAGE_TTL = datetime.timedelta(days=7)
-RATING_TTL = suggest_lists.RATING_TTL
+RATING_TTL = mdblist.RATING_TTL
 TOP_SIZE = 20
 SERVICE_SIZE = 20
 GROUP_SIZE = 40
@@ -153,10 +153,10 @@ def info(x):
 class Ratings:
     """IMDb rating, votes, genres, language and country per title from MDBList, cached in cache ("movie/1": ...) for RATING_TTL; requests counted in counter (per UTC day) against cap."""
 
-    def __init__(self, call, counter, cache, now, cap=suggest_lists.DAILY_MAX):
+    def __init__(self, call, counter, cache, now, cap=mdblist.DAILY_MAX):
         self.call, self.counter, self.cache, self.now, self.cap, self.spent = call, counter, cache, now, cap, 0
-        if counter.get("day") != suggest_lists.utc_day(now):
-            counter.update(day=suggest_lists.utc_day(now), n=0)
+        if counter.get("day") != mdblist.utc_day(now):
+            counter.update(day=mdblist.utc_day(now), n=0)
         self.stamp = now.isoformat(timespec="seconds")
         for k in [k for k, v in cache.items() if now - datetime.datetime.fromisoformat(v["at"]) >= 4 * RATING_TTL]:
             del cache[k]
@@ -169,12 +169,12 @@ class Ratings:
         return bool(c) and self.now - datetime.datetime.fromisoformat(c["at"]) < RATING_TTL
 
     def lookup(self, kind, ids):
-        """Looks up every id without a fresh rating, suggest_lists.BATCH per request; raises Capped at the cap."""
+        """Looks up every id without a fresh rating, mdblist.BATCH per request; raises Capped at the cap."""
         todo = [i for i in dict.fromkeys(ids) if not self.fresh(kind, i)]
-        for start in range(0, len(todo), suggest_lists.BATCH):
+        for start in range(0, len(todo), mdblist.BATCH):
             if self.counter["n"] >= self.cap:
                 raise Capped
-            chunk = todo[start:start + suggest_lists.BATCH]
+            chunk = todo[start:start + mdblist.BATCH]
             self.counter["n"] += 1
             self.spent += 1
             try:
@@ -196,7 +196,7 @@ class Ratings:
 
 def sync_account(ratings):
     """Raises the day's count to what the whole MDBList account used today (GET /user is free); returns that."""
-    used, _ = suggest_lists.account(ratings.call)
+    used, _ = mdblist.account(ratings.call)
     ratings.counter["n"] = max(ratings.counter["n"], used)
     return used
 
@@ -495,6 +495,18 @@ def netflix_ids(state, overrides, seerr):
     return out
 
 
+def check_order(tiers, key=lambda x: x):
+    """Release-check priority: tier by tier, inside a tier position by position across its rows (every row's first, then every row's second, ...); each title once, at its first place."""
+    seen, out = set(), []
+    for rows in tiers:
+        for column in itertools.zip_longest(*rows):
+            for x in column:
+                if x is not None and key(x) not in seen:
+                    seen.add(key(x))
+                    out.append(x)
+    return out
+
+
 def overlap(rows):
     """(row a, row b, shared, shared in both top 5, a's top 5 in b, b's top 5 in a) of every pair."""
     out = []
@@ -607,7 +619,7 @@ def main(argv, io_=None, now=None, state_file=popular.STATE_FILE, scratch=SCRATC
     io_ = io_ or popular.Io()
     target = target or scratch / "dry-run.md"
     state = popular.load_json(pathlib.Path(state_file))
-    counter = {"day": suggest_lists.utc_day(now), "n": 0}
+    counter = {"day": mdblist.utc_day(now), "n": 0}
     m = state.get("mdblist") or {}
     if m.get("day") == counter["day"]:
         counter["n"] = int(m.get("n") or 0)
@@ -646,7 +658,7 @@ def main(argv, io_=None, now=None, state_file=popular.STATE_FILE, scratch=SCRATC
         owned = None
         print(f"Jellyfin library not read ({type(e).__name__})", file=out)
     try:
-        after = suggest_lists.account(io_.mdblist)[0]
+        after = mdblist.account(io_.mdblist)[0]
     except popular.FAILURES:
         after = counter["n"]
     meta = {"at": now.isoformat(timespec="minutes"), "used_before": before, "used_after": after, "spent": ratings.spent, "cap": ratings.cap,

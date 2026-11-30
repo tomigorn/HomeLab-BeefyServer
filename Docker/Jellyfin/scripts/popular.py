@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""Lists for the pages "Popular movies" / "Popular shows" (one row per service and per genre, each only films or only series) and the home rows "Top 10 Shows / Movies in Switzerland" (home-placeholders/empty-sections.js).
-Sources: Netflix's official weekly Top 10 for Switzerland (TSV) and TMDB popularity of what streams in Switzerland per service and per genre (Seerr's discover API, watch region CH: Seerr's TMDB access, no own key).
-Every rank is listed; a title not in the library is requestable only when a suitable release exists: Prowlarr searches (never grabs) on NzbPlanet / NZBgeek (by id) and Knaben (by name), throttled, cached (no release: again the next night; found: weekly; owned: never).
-Writes the JavaScript Injector entry "Currently popular" (window.HssPopular), the request allow-list for the popular backend (opaque entry ids; the backend accepts nothing else)
-lists.json next to it (the published lists, for the trending sync) and details.json (the details overlay of every listed title not owned, by its own opaque id; tmdb_details.py).
+"""Lists of the pages "Popular movies" / "Popular shows" (3 tabs each: Popular, Classics & gems, Intriguing; rows built by popular_tabs.py, docs/specs/popular-tabs.md) and the 6 home rows (the Top row of every tab, home-placeholders/popular.js).
+Popular tab Top: Netflix's official weekly Top 10 for Switzerland (TSV, matched to TMDB through Seerr), then the next by TMDB popularity in CH. The tab rows are rebuilt one stage per run (Top + services, genres, regions; each cached a week), so a week's refresh is spread over several runs.
+Every listed title is shown; one not in the library is requestable only when a suitable release exists: Prowlarr searches (never grabs) on NzbPlanet / NZBgeek (by id) and Knaben (by name), throttled (SEARCH_MAX per run, in priority order: the Top rows, then the first 5 of every row, then the rest), cached (no release: again the next night; found: weekly; owned: never).
+Writes the JavaScript Injector entry "Currently popular" (window.HssPopular: the 6 home rows), tabs-<kind>-<tab>.json (the Popular pages, served by the popular backend), the request allow-list (opaque entry ids; the backend accepts nothing else),
+lists.json (the TV lists for the trending sync: Top Switzerland, the Top of the other two tabs, the Popular tab's service and genre rows) and details.json (the details overlay of every listed title not owned, by its own opaque id; tmdb_details.py).
 The household's own lists (Seerr "Collections" page, /srv/appdata/seerr-collections/lists.json) become lists.json "user" rows with their own search budget; never on the web Popular page.
-Suggestion lists (suggest_lists.py: Intriguing shows, Horror & thriller series): 50 series each by IMDb rating and votes (MDBList, own daily cap), newest first, rebuilt once a day; a request takes the latest aired season (web: any offered season, see offered_seasons). Rows after the genre rows, release checks inside the same search budget after the other rows.
---user-lists: the own lists published at once from what is cached, no searches (no Netflix fetch, no list refresh), run again when they changed meanwhile; titles never checked are "pending".
+--user-lists: the own lists published at once from what is cached, no searches (no Netflix fetch, no tab refresh), run again when they changed meanwhile; titles never checked are "pending".
 --user-checks: the same, but the own lists' release checks run (daily budget, at least USER_GAP s after the previous checks run). Runs wait for each other (lock).
 Never prints API keys. Usage: popular.py [--dry-run] [--user-lists | --user-checks] [--tsv FILE]  (FILE: the Netflix TSV downloaded elsewhere, when netflix.com is unreachable from beefy)"""
 import datetime
 import fcntl
 import io
-import itertools
 import json
 import os
 import pathlib
@@ -27,7 +25,7 @@ import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import suggest_lists  # noqa: E402
+import mdblist  # noqa: E402
 import tmdb_details  # noqa: E402
 
 NAME = "Currently popular"
@@ -40,6 +38,8 @@ SEERR = "http://127.0.0.1:5055"
 SEERR_KEY = HERE.parent.parent / "Seerr" / "secrets" / "api-key"
 PROWLARR = ("http://127.0.0.1:9696", "/srv/appdata/prowlarr/config.xml")
 STATE_FILE = pathlib.Path.home() / ".local" / "state" / "jellyfin-popular.json"
+# popular_tabs' cached stages, MDBList ratings and CH providers (kept apart: the state file is saved during the run)
+TABS_FILE = pathlib.Path.home() / ".local" / "state" / "jellyfin-popular-tabs.json"
 ALLOW_FILE = pathlib.Path("/srv/appdata/jellyfin-popular/allow.json")
 PROM_FILE = pathlib.Path.home() / ".local" / "state" / "jellyfin-popular.prom"
 OVERRIDES = HERE / "popular-overrides.tsv"
@@ -57,21 +57,11 @@ USER_ID = re.compile(r"^user-[a-z0-9-]{1,40}$")
 USER_ITEMS = 100
 # Streaming services in Switzerland (TMDB watch provider ids, region CH), one row each, in this order.
 SERVICES = [(8, "Netflix"), (119, "Prime Video"), (337, "Disney+"), (350, "Apple TV+"), (210, "Sky"), (691, "Play Suisse"), (531, "Paramount+"), (150, "blue TV")]
-# (row id, English, German, TMDB film genres, TMDB series genres; "|" = any of them, None = no series)
-GENRES = [
-    ("action", "Action", "Action", "28", "10759"),
-    ("comedy", "Comedy", "Komödie", "35", "35"),
-    ("drama", "Drama", "Drama", "18", "18"),
-    ("thriller", "Thriller & Crime", "Thriller & Krimi", "53|80", "80|9648"),
-    ("scifi", "Sci-Fi & Fantasy", "Sci-Fi & Fantasy", "878|14", "10765"),
-    ("animation", "Animation", "Animation", "16", "16"),
-    ("documentary", "Documentaries", "Dokumentationen", "99", "99"),
-    ("family", "Kids & Family", "Kinder & Familie", "10751", "10762|10751"),
-    ("horror", "Horror", "Horror", "27", None),
-    ("romance", "Romance", "Romantik", "10749", None),
-]
-ROW_SIZE = 10
-CANDIDATES = 30
+KINDS = ("movie", "tv")
+TABS = ("popular", "classics", "intriguing")
+TOP_SIZE = 20
+# rows of the TV lists (lists.json): at most this many titles
+TV_ROW = 20
 SEARCH_MAX = int(os.environ.get("POP_SEARCH_MAX", "300"))
 SEARCH_DELAY = float(os.environ.get("POP_SEARCH_DELAY", "2"))
 INDEXERS = ["NzbPlanet", "NZBgeek", "Knaben"]
@@ -85,8 +75,10 @@ FAIL_SHARE = 0.2
 FAIL_MIN = 3
 FAILURES = (OSError, urllib.error.URLError, ValueError, KeyError, TypeError)
 LISTS_TTL = datetime.timedelta(days=7)
-SUGGEST_TTL = datetime.timedelta(hours=20)
 DETAILS_TTL = datetime.timedelta(days=7)
+# TMDB details fetched per run (3 Seerr calls each), in release-check order; the rest keep their cached details or wait for the next run
+DETAILS_MAX = int(os.environ.get("POP_DETAILS_MAX", "1500"))
+SAVE_EVERY = 60
 POSTER_TTL = datetime.timedelta(days=1)
 MIN_GB = {"movie": 1.5, "episode": 0.3, "pack": 1.0}
 ANIME_KEYWORD = 210024  # TMDB keyword "anime": Seerr adds such a series with its anime profile and folder
@@ -236,25 +228,6 @@ def best(results, kind, lang, title, year, season, text):
     return "2160p" if "2160p" in found else "1080p" if found else None
 
 
-def ranked(kind, results, n):
-    seen, out = set(), []
-    for r in sorted(results, key=lambda r: -(r.get("popularity") or 0)):
-        if r["id"] not in seen:
-            seen.add(r["id"])
-            out.append((kind, r["id"]))
-    return out[:n]
-
-
-def row_ids(services, genres):
-    """(row id, kind, service id or genre) in page order: per service its movie row, then its tv row; then the genres (tv only with TV genres)."""
-    out = []
-    for p, _ in services:
-        out += [(f"service-{p}-{k}", k, p) for k in ("movie", "tv")]
-    for g in genres:
-        out += [(f"genre-{g[0]}-{k}", k, g) for k in ("movie", "tv") if k == "movie" or g[4]]
-    return out
-
-
 def read_user_lists(path):
     """The own lists of the Seerr Collections page: [{id, name, owner, query, items: [(kind, tmdb)]}], odd entries left out; None when the file is missing or unreadable (only a valid file can remove lists)."""
     try:
@@ -382,7 +355,7 @@ class Io:
         return jellyfin_api.injector_lock()
 
     def mdblist(self, method, path, body=None):
-        return suggest_lists.http(method, path, body)
+        return mdblist.http(method, path, body)
 
 
 def load_json(path):
@@ -421,10 +394,14 @@ def follow_poster(io_, d, kind, tmdb, now):
     return d
 
 
+def details_fresh(d, kind, now):
+    return bool(fresh(d, DETAILS_TTL, now)) and "info" in d and (kind != "tv" or ("subs" in d and "anime" in d))
+
+
 def details(io_, state, kind, tmdb, now):
     key = f"{kind}/{tmdb}"
     d = state.setdefault("details", {}).get(key)
-    if fresh(d, DETAILS_TTL, now) and "info" in d and (kind != "tv" or ("subs" in d and "anime" in d)):
+    if details_fresh(d, kind, now):
         return follow_poster(io_, d, kind, tmdb, now)
     en, info = tmdb_details.fetch(io_.seerr, kind, tmdb)
     de = {"title": info["t"]["de"], "posterPath": info["p"]["de"]}
@@ -493,8 +470,9 @@ def write_prom(path, now, ok, stats):
     os.replace(tmp, path)
 
 
-def main(argv, io_=None, now=None, state_file=STATE_FILE, overrides_file=OVERRIDES, out=sys.stdout, sleep=time.sleep, services=None, genres=None, allow_file=ALLOW_FILE, prom_file=PROM_FILE,
-         user_file=None, lock_file=None, suggestions=None):
+def main(argv, io_=None, now=None, state_file=STATE_FILE, overrides_file=OVERRIDES, out=sys.stdout, sleep=time.sleep, allow_file=ALLOW_FILE, prom_file=PROM_FILE,
+         user_file=None, lock_file=None, tabs_build=None, tabs_file=None):
+    """tabs_build(stage) -> {kind: {tab: [row]}} replaces popular_tabs' builder (tests)."""
     now = now or datetime.datetime.now()
     user_file = USER_FILE if user_file is None else user_file
     args = list(argv)
@@ -520,16 +498,16 @@ def main(argv, io_=None, now=None, state_file=STATE_FILE, overrides_file=OVERRID
                     sleep(wait)
                     now = fixed or datetime.datetime.now()
             before = file_stamp(user_file)
-            code = main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file, suggestions)
+            code = main_once(argv, io_, now, state_file, overrides_file, out, sleep, allow_file, prom_file, user_file, tabs_build, tabs_file)
             if again or code != 0 or not ({"--user-lists", "--user-checks"} & set(argv)) or file_stamp(user_file) == before:
                 return code
             print("own lists changed during the run, once more", file=out)
 
 
-def main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, prom_file, user_file, suggestions=None):
+def main_once(argv, io_, now, state_file, overrides_file, out, sleep, allow_file, prom_file, user_file, tabs_build=None, tabs_file=None):
     stats = {}
     try:
-        code = run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file, suggestions)
+        code = run(argv, io_, now, state_file, overrides_file, out, sleep, allow_file, stats, user_file, tabs_build, tabs_file)
     except BaseException:
         if "--dry-run" not in argv:
             write_prom(prom_file, now, False, stats)
@@ -541,7 +519,12 @@ def main_once(argv, io_, now, state_file, overrides_file, out, sleep, services, 
     return code
 
 
-def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres, allow_file, stats, user_file=None, suggestions=None):
+def service_id(row):
+    return int(row["id"].rsplit("-", 1)[1]) if row["type"] == "service" else None
+
+
+def run(argv, io_, now, state_file, overrides_file, out, sleep, allow_file, stats, user_file=None, tabs_build=None, tabs_file=None):
+    import popular_tabs as pt
     args = list(argv)
     tsv_file = None
     if "--tsv" in args:
@@ -558,10 +541,7 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
     user_only = "--user-lists" in args or "--user-checks" in args
     publish_only = "--user-lists" in args
     io_ = io_ or Io()
-    services = SERVICES if services is None else services
-    genres = GENRES if genres is None else genres
-    suggestions = suggest_lists.LISTS if suggestions is None else suggestions
-    layout = row_ids(services, genres)
+    tabs_file = TABS_FILE if tabs_file is None else tabs_file
     stamp = now.isoformat(timespec="seconds")
     today = now.date().isoformat()
 
@@ -569,7 +549,17 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
         print(msg, file=out)
 
     state = load_json(state_file)
+    # replaced by the tabs (2026-11-30): the old service and genre rows and the suggestion lists
+    for gone in ("lists", "suggest"):
+        state.pop(gone, None)
+    (state.get("mdblist") or {}).pop("ratings", None)
     overrides = load_overrides(overrides_file.read_text()) if overrides_file.exists() else {}
+    saved = [time.monotonic()]
+
+    def checkpoint():
+        if not dry and time.monotonic() - saved[0] >= SAVE_EVERY:
+            save_json(state_file, state)
+            saved[0] = time.monotonic()
 
     top = state.get("top")
     if not user_only and (tsv_file or not top or (top.get("week") or "") < due_week(now)):
@@ -592,41 +582,44 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             failed[key] = type(e).__name__
             say(f"{key}: skipped this run ({type(e).__name__})")
 
-    def refresh_lists(lists):
-        if fresh(lists, LISTS_TTL, now) and sorted(lists.get("rows", {})) == sorted(r for r, _, _ in layout):
-            return lists
-        logos = {p["id"]: p.get("logoPath") for p in io_.seerr(f"/api/v1/watchproviders/movies?watchRegion={COUNTRY}")}
-        union = urllib.parse.quote("|".join(str(p) for p, _ in services), safe="")
+    def mdblist_account():
+        try:
+            return mdblist.account(io_.mdblist)
+        except FAILURES as e:
+            say(f"MDBList account not read ({type(e).__name__}): own count")
+            return None
 
-        def discover(kind, provider, genre):
-            res = []
-            for page in (1, 2):
-                q = f"page={page}&watchRegion={COUNTRY}&watchProviders={provider}&sortBy=popularity.desc&language=en"
-                if genre:
-                    q += "&genre=" + urllib.parse.quote(genre, safe="")
-                res += io_.seerr(f"/api/v1/discover/{'movies' if kind == 'movie' else 'tv'}?{q}").get("results") or []
-            return res
-        rows = {}
-        for rid, kind, src in layout:
-            if rid.startswith("service-"):
-                rows[rid] = ranked(kind, discover(kind, src, None), CANDIDATES)
-            else:
-                rows[rid] = ranked(kind, discover(kind, union, src[3] if kind == "movie" else src[4]), CANDIDATES)
-        say(f"lists refreshed: {len(rows)} rows")
-        return {"at": stamp, "rows": rows, "logos": {str(k): v for k, v in logos.items()}}
+    ts = load_json(tabs_file)
+    counter = state.setdefault("mdblist", {})
+    if not dry and not user_only:
+        builder = tabs_build
+        if builder is None:
+            ratings = pt.Ratings(io_.mdblist, counter, ts.setdefault("ratings", {}), now)
+            acc = mdblist_account()
+            if acc:
+                counter["n"] = max(counter["n"], acc[0])
+            builder = pt.stage_builder(io_.seerr, ratings, pt.Providers(io_.seerr, ts.setdefault("providers", {}), now), {}, now)
+        try:
+            say(pt.refresh(ts, builder, now))
+        except FAILURES as e:
+            failure("tabs", e)
+        save_json(tabs_file, ts)
+        stats["mdblist"] = mdblist_account() or (counter.get("n", 0), mdblist.PLAN_LIMIT)
+    tab_rows = pt.lists(ts)
 
-    lists = state.get("lists")
-    try:
-        lists = state["lists"] = lists if user_only and lists else refresh_lists(lists)
-    except FAILURES as e:
-        if not lists:
-            raise
-        failure("lists", e)
+    logos = state.get("logos")
+    if not user_only and not fresh(logos, LISTS_TTL, now):
+        try:
+            logos = state["logos"] = {"at": stamp, "ids": {str(p["id"]): p.get("logoPath") for p in io_.seerr(f"/api/v1/watchproviders/movies?watchRegion={COUNTRY}")}}
+        except FAILURES as e:
+            failure("logos", e)
+    logos = (logos or {}).get("ids") or {}
 
     owned = io_.owned()
     cache = state.setdefault("checks", {})
     ix = io_.indexers() if not dry else {}
     budget = [SEARCH_MAX]
+    dbudget = [DETAILS_MAX]
 
     def status(r):
         kind, tmdb = r.split("/")[:2]
@@ -641,29 +634,39 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
 
     def safe_details(kind, tmdb):
         key = f"{kind}/{tmdb}"
-        tried.add(key)
+        cached = state.setdefault("details", {}).get(key)
         if key in failed:
-            return state["details"].get(key)
+            return cached
+        if not details_fresh(cached, kind, now):
+            if dbudget[0] <= 0:
+                return cached
+            dbudget[0] -= 1
+        tried.add(key)
         try:
             return details(io_, state, kind, tmdb, now)
         except FAILURES as e:
             failure(key, e)
-            return state.setdefault("details", {}).get(key)
+            return cached
 
-    def candidate(kind, tmdb, season_title=None, show=None, rank=None):
+    def candidate(kind, tmdb, season_title=None, show=None):
         d = safe_details(kind, tmdb)
         if d is None:
             return None
         season = season_number(show or d["title"], season_title, d["seasons"], today) if kind == "tv" else None
         if kind == "tv" and not season:
             return None
-        return {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d, "rank": rank}
+        return {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d}
+
+    memo = {}
+
+    def cand(kind, tmdb):
+        if (kind, tmdb) not in memo:
+            memo[(kind, tmdb)] = candidate(kind, tmdb)
+        return memo[(kind, tmdb)]
 
     def fill(cands, label, budget=budget, search=True):
         """Checks the release of every candidate that is due (search False: only what is cached)."""
         for c in cands:
-            if c.get("unmatched"):
-                continue
             st = status(c["ref"])
             if st is None or (st == "none" and check_due(cache.get(c["ref"]), now)) or (st in ("1080p", "2160p") and check_due(cache.get(c["ref"]), now)):
                 if not search:
@@ -676,12 +679,11 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
                 except Budget:
                     continue
                 cache[c["ref"]] = {"res": res, "at": stamp}
-                st = status(c["ref"])
                 say(f"{label}: {c['ref']} {c['d']['title']!r}: {res or 'no suitable release'}")
+                checkpoint()
 
-    home = {"shows": [], "movies": []}
-    home_cands = {}
-    for kind, key in (("tv", "shows"), ("movie", "movies")):
+    netflix = {}
+    for kind in KINDS:
         cands = []
         for e in state["top"][kind]:
             tmdb = overrides.get((kind, norm(e["title"])))
@@ -697,57 +699,39 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
                     h = None
                 if h:
                     tmdb = state["matches"][mkey] = h["id"]
-            c = candidate(kind, tmdb, e.get("season"), e["title"], e["rank"]) if tmdb else None
+            c = candidate(kind, tmdb, e.get("season"), e["title"]) if tmdb else None
             if c is None:
-                say(f"Netflix {kind} {e['rank']} {e['title']!r}: no match")
-                c = {"unmatched": True, "kind": kind, "rank": e["rank"], "title": e["title"]}
+                say(f"Netflix {kind} {e['rank']} {e['title']!r}: no match, left out")
+                continue
             cands.append(c)
-        fill(cands, f"Netflix {kind}", search=not user_only)
-        home_cands[key] = cands
-        if not dry:
-            save_json(state_file, state)
+        netflix[kind] = cands
+    checkpoint()
 
-    row_cands = {}
-    for rid, pairs in lists["rows"].items():
-        cands = list(itertools.islice(filter(None, (candidate(k, t) for k, t in pairs)), ROW_SIZE))
-        fill(cands, rid, search=not user_only)
-        row_cands[rid] = cands
-        if not dry:
-            save_json(state_file, state)
+    def tab_row(kind, tab, typ):
+        return next((r for r in tab_rows[kind][tab] if r["type"] == typ), None)
 
-    def streams(tmdb):
-        d = safe_details("tv", tmdb)
-        return None if d is None or "subs" not in d else bool(set(d["subs"]) & set(suggest_lists.REGIONS))
+    def top_ids(kind, tab):
+        r = tab_row(kind, tab, "top")
+        ids = (r or {}).get("ids") or []
+        if tab == "popular":
+            nf = {c["tmdb"] for c in netflix[kind]}
+            ids = [i for i in ids if i not in nf]
+        return ids
 
-    def mdblist_account():
-        try:
-            return suggest_lists.account(io_.mdblist)
-        except FAILURES as e:
-            say(f"MDBList account not read ({type(e).__name__}): own count")
-            return None
+    rest = [(kind, tab, r) for kind in KINDS for tab in TABS for r in tab_rows[kind][tab] if r["type"] != "top"]
+    tops_ids = [[(kind, i) for i in top_ids(kind, tab)] for kind in KINDS for tab in TABS]
+    rest_ids = [[(kind, i) for i in r["ids"]] for kind, _, r in rest]
+    for kind, tmdb in pt.check_order([tops_ids, [r[:5] for r in rest_ids], rest_ids]):
+        cand(kind, tmdb)
 
-    sug = state.get("suggest")
-    # dry runs keep no state, so they may not spend MDBList requests either
-    ratings = suggest_lists.Ratings(io_.mdblist, state, now, cap=0 if dry else suggest_lists.DAILY_MAX)
-    if suggestions and not user_only and not (fresh(sug, SUGGEST_TTL, now) and sorted(sug.get("rows") or {}) == sorted(s["id"] for s in suggestions)):
-        acc = None if dry else mdblist_account()
-        if acc:
-            ratings.m["n"] = max(ratings.m["n"], acc[0])
-        try:
-            picked, info = suggest_lists.build(io_.seerr, ratings, streams, today, lists=suggestions)
-            sug = state["suggest"] = {"at": stamp, "rows": picked}
-            say("suggestions: " + ", ".join(f"{k} {len(v)}" for k, v in picked.items()) + f" ({info['note']}; {info['pages']} discover pages, {info['pool']} titles, MDBList {ratings.m['n']} requests today)")
-        except FAILURES as e:
-            failure("suggestions", e)
-    sug_cands = {}
-    for spec in suggestions:
-        cands = [c for c in (candidate("tv", t) for t in ((sug or {}).get("rows") or {}).get(spec["id"]) or []) if c]
-        fill(cands, spec["id"], search=not user_only)
-        sug_cands[spec["id"]] = cands
-        if not dry:
-            save_json(state_file, state)
-    if not dry:
-        stats["mdblist"] = mdblist_account() or (ratings.m["n"], suggest_lists.PLAN_LIMIT)
+    tops = {}
+    for kind in KINDS:
+        for tab in TABS:
+            found = [c for c in (cand(kind, i) for i in top_ids(kind, tab)) if c]
+            tops[(kind, tab)] = ((netflix[kind] if tab == "popular" else []) + found)[:TOP_SIZE]
+    rest_cands = [[c for c in (cand(kind, i) for i in r["ids"]) if c] for kind, _, r in rest]
+    order = pt.check_order([list(tops.values()), [r[:5] for r in rest_cands], rest_cands], key=lambda c: c["ref"])
+    fill(order, "lists", search=not user_only)
 
     user_lists = read_user_lists(user_file) if user_file else []
     if user_lists is None:
@@ -756,7 +740,7 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
                       for r in prev if isinstance(r, dict) and r.get("id")]
         say(f"own lists unreadable ({user_file}): the {len(user_lists)} published ones kept")
     user_lists = user_lists + [r for r in read_user_lists(RETENTION_FILE) or [] if r["id"].startswith("user-retention-") and all(r["id"] != u["id"] for u in user_lists)]
-    user_cands = {ul["id"]: [c for c in (candidate(k, t) for k, t in ul["items"]) if c] for ul in user_lists}
+    user_cands = {ul["id"]: [c for c in (cand(k, t) for k, t in ul["items"]) if c] for ul in user_lists}
     seen, todo = set(), []
     for c in [c for cs in user_cands.values() for c in cs]:
         if c["ref"] not in seen:
@@ -773,19 +757,17 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             state["userRun"] = stamp
         save_json(state_file, state)
 
+    every = [c for cs in list(tops.values()) + rest_cands + list(user_cands.values()) for c in cs]
     tokens = state.setdefault("tokens", {})
     allow = {}
     details_file = allow_file.with_name("details.json")
     infos = {}
-    for c in [c for cs in list(home_cands.values()) + list(row_cands.values()) + list(sug_cands.values()) + list(user_cands.values()) for c in cs]:
-        if not c.get("unmatched") and status(c["ref"]) != "owned" and c["d"].get("info"):
+    for c in every:
+        if status(c["ref"]) != "owned" and c["d"].get("info"):
             infos[f"{c['kind']}/{c['tmdb']}"] = c["d"]["info"]
     dtokens = tmdb_details.assign(details_file, infos)
 
     def item(c, rank):
-        if c.get("unmatched"):
-            return {"k": c["kind"], "id": None, "s": None, "r": rank, "y": None, "t": {"en": c["title"], "de": c["title"]}, "p": {"en": None, "de": None},
-                    "o": False, "f": None, "n": True, "c": None, "u": True}
         st = status(c["ref"])
         d = c["d"]
         checked = (cache.get(c["ref"]) or {}).get("at")
@@ -804,25 +786,45 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
                 allow[tok].update(seasons=it["ss"], tvdb=d.get("tvdb"), anime=bool(d.get("anime")))
         return it
 
-    for key, cands in home_cands.items():
-        home[key] = [item(c, c["rank"]) for c in cands]
-    rows = []
-    service_names = dict(services)
-    for rid, kind, src in layout:
-        if rid.startswith("service-"):
-            en = de = service_names[src]
-            typ, logo = "service", (lists.get("logos") or {}).get(str(src))
-        else:
-            en, de, typ, logo = src[1], src[2], "genre", None
-        shown = row_cands.get(rid, [])
-        rows.append({"id": rid, "kind": kind, "type": typ, "name": {"en": en, "de": de}, "logo": logo, "items": [item(c, i) for i, c in enumerate(shown, 1)]})
-    for spec in suggestions:
-        rows.append({"id": spec["id"], "kind": "tv", "type": "suggest", "name": {"en": spec["en"], "de": spec["de"]}, "logo": None,
-                     "items": [item(c, i) for i, c in enumerate(sug_cands.get(spec["id"], []), 1)]})
-    data = {"week": state["top"].get("week"), "lists": lists["at"], "home": home, "rows": rows}
+    def name(kind, tab):
+        r = tab_row(kind, tab, "top")
+        en, de = (r["en"], r["de"]) if r else pt.TOP_NAMES[tab]
+        return {"en": en, "de": de}
+
+    def items(cands, ranked=True):
+        return [item(c, i if ranked else None) for i, c in enumerate(cands, 1)]
+
+    home_rows = [{"id": f"tab-{tab}-{kind}-top", "kind": kind, "tab": tab, "type": "top", "name": name(kind, tab), "items": items(tops[(kind, tab)])} for kind in KINDS for tab in TABS]
+    data = {"week": state["top"].get("week"), "lists": max([(ts.get("tabs") or {}).get(s, {}).get("at") or "" for s in pt.STAGES]) or None, "rows": home_rows}
+
+    pages = {}
+    by_row = {}
+    for (kind, tab, r), cands in zip(rest, rest_cands):
+        by_row[r["id"]] = cands
+    for kind in KINDS:
+        for tab in TABS:
+            rows, table = [], {}
+            listed = [(f"tab-{tab}-{kind}-top", "top", name(kind, tab), True, tops[(kind, tab)])]
+            listed += [(r["id"], r["type"], {"en": r["en"], "de": r["de"]}, r["ranked"], by_row[r["id"]]) for r in tab_rows[kind][tab] if r["type"] != "top"]
+            for rid, typ, nm, ranked, cands in listed:
+                for c in cands:
+                    table.setdefault(c["ref"], {k: v for k, v in item(c, None).items() if k != "r"})
+                rows.append({"id": rid, "type": typ, "name": nm, "logo": logos.get(str(service_id({"id": rid, "type": typ}))), "ranked": ranked, "keys": [c["ref"] for c in cands]})
+            pages[(kind, tab)] = {"updated": stamp, "kind": kind, "tab": tab, "rows": rows, "items": table}
+
+    tv_rows = [dict(next(r for r in home_rows if r["id"] == f"tab-{tab}-{kind}-top"), id=f"top-{tab}-{kind}", ranked=True, logo=None) for kind in KINDS for tab in TABS[1:]]
+    for typ in ("service", "genre"):
+        for kind in KINDS:
+            for r in tab_rows[kind]["popular"]:
+                if r["type"] == typ:
+                    tv_rows.append({"id": f"{typ}-{r['id'].rsplit('-', 1)[1]}-{kind}", "kind": kind, "type": typ, "ranked": r["ranked"], "name": {"en": r["en"], "de": r["de"]},
+                                    "logo": logos.get(str(service_id(r))), "items": items(by_row[r["id"]][:TV_ROW])})
+    tv_rows = [{k: v for k, v in r.items() if k != "tab"} for r in tv_rows if r["items"]]
+    tv = {"week": data["week"], "lists": data["lists"], "home": {"movies": home_rows[0]["items"], "shows": home_rows[len(TABS)]["items"]}, "rows": tv_rows}
     user_rows = [{"id": ul["id"], "kind": "mixed", "type": "user", "name": {"en": ul["name"], "de": ul["name"]}, "logo": None, "owner": ul["owner"], "query": ul["query"],
-                  "items": [item(c, i) for i, c in enumerate(user_cands[ul["id"]], 1)]} for ul in user_lists]
-    say(f"home: {len(home['shows'])} shows, {len(home['movies'])} films; rows: " + ", ".join(f"{r['id']} {len(r['items'])}" for r in rows) + f"; own lists {len(user_rows)}; searches {SEARCH_MAX - budget[0]}")
+                  "items": items(user_cands[ul["id"]])} for ul in user_lists]
+    say(f"home: " + ", ".join(f"{r['id']} {len(r['items'])}" for r in home_rows) + f"; tabs: {sum(len(p['rows']) for p in pages.values())} rows, {len({c['ref'] for c in every})} titles; "
+        f"own lists {len(user_rows)}; searches {SEARCH_MAX - budget[0]}; details fetched {DETAILS_MAX - dbudget[0]}")
     stats["errors"] = len(failed)
     if dry:
         return 0
@@ -830,9 +832,11 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
         say(f"{len(failed)} of {len(tried)} lookups failed: published lists kept")
         save_json(state_file, state)
         return 1
-    avail = lambda items: sum(1 for i in items if i["o"] or i["f"])
-    stats["lists"] = {"home-shows": (len(home["shows"]), avail(home["shows"])), "home-movies": (len(home["movies"]), avail(home["movies"]))}
-    stats["lists"].update({r["id"]: (len(r["items"]), avail(r["items"])) for r in rows})
+    avail = lambda its: sum(1 for i in its if i["o"] or i["f"])
+    stats["lists"] = {"home-movies": (len(tv["home"]["movies"]), avail(tv["home"]["movies"])), "home-shows": (len(tv["home"]["shows"]), avail(tv["home"]["shows"]))}
+    for p in pages.values():
+        for r in p["rows"]:
+            stats["lists"][r["id"]] = (len(r["keys"]), avail([p["items"][k] for k in r["keys"]]))
     stats["searches"] = SEARCH_MAX - budget[0]
     for r in [r for r in list(tokens) if r not in {e["ref"] for e in allow.values()}]:
         del tokens[r]
@@ -844,7 +848,9 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             io_.injector_put(upsert(config, source))
             say(f"upserted {NAME}")
     save_json(allow_file, {"updated": stamp, "entries": allow}, 0o644)
-    save_json(allow_file.with_name("lists.json"), {"updated": stamp, **data, "user": user_rows}, 0o644)
+    for (kind, tab), page in pages.items():
+        save_json(allow_file.with_name(f"tabs-{kind}-{tab}.json"), page, 0o644)
+    save_json(allow_file.with_name("lists.json"), {"updated": stamp, **tv, "user": user_rows}, 0o644)
     tmdb_details.write_sidecar(details_file, stamp, infos, dtokens)
     save_json(state_file, state)
     return 0
