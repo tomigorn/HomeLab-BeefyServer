@@ -637,7 +637,7 @@
   }
 
   function filled(el) {
-    // popular.js Top 10 rows have no .itemsContainer (Jellyfin would pause() it).
+    // popular.js Top rows have no .itemsContainer (Jellyfin would pause() it).
     var items = el.querySelector(".itemsContainer, .hssTopScroll");
     if ((el.classList.contains("hide") && !el.hasAttribute("data-hss-covered")) || !items) return false;
     for (var i = 0; i < items.children.length; i++) if (items.children[i].style.display !== "none") return true;
