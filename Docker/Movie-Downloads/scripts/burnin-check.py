@@ -507,7 +507,8 @@ def library_run(deps, limit=None):
     state = lc.load(deps.state)
     files = walk(deps.branches)
     here = {p for p, _ in files}
-    state["files"] = {p: e for p, e in state["files"].items() if p in here}
+    # unreadable files are tried again, so they count only once tried in this run
+    state["files"] = {p: e for p, e in state["files"].items() if p in here and e.get("verdict") != "error"}
     todo = [(p, v) for p, v in files if not library_unchanged(state["files"].get(p), v[0], v[1])]
     names = lc.titles(deps.apis) if todo else {}
     r = state["run"]
