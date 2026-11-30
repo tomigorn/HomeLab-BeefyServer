@@ -1,10 +1,11 @@
 [Unit]
-Description=Original audio default: a Radarr/Sonarr import or upgrade queued a file
+Description=Original audio default: a Radarr/Sonarr import or upgrade queued a file, or the clamav-queue worker checked a file
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Path]
 PathChanged=/srv/appdata/radarr/original-audio.queue
 PathChanged=/srv/appdata/sonarr/original-audio.queue
+PathChanged=/var/lib/clamav-scan/textfile/quality-results.jsonl
 Unit=original-audio-import.service
 
 [Install]
