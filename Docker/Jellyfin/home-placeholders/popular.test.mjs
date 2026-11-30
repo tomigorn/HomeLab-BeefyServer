@@ -1131,3 +1131,15 @@ test("the old suggestion flag (whole series) is gone: every series card shows it
   const card = pp.card(doc(), { item: Object.assign({}, FOUND, { a: true }), jf: null }, "en", false, null);
   assert.match(card.querySelector(".hssTopSeason").textContent, /S4/);
 });
+
+test("season choice: title and button row stay put, only the season list scrolls (long seasons: the button was below the fold)", () => {
+  const p = pp.seasonPicker(doc(), SERIES, "night", "en", SEASON_STATES);
+  const box = p.querySelector(".hssSeasonsBox");
+  assert.deepEqual([...box.children].map((c) => c.tagName === "H2" ? "h2" : c.className), ["h2", "hssSeasonList", "hssSeasonsHint", "hssSeasonsActions"]);
+  assert.match(pp.CSS, /\.hssSeasonsBox \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*max-height: 100%;[^}]*overflow: hidden;/);
+  assert.match(pp.CSS, /\.hssSeasonList \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow-y: auto;/);
+  assert.match(pp.CSS, /\.hssSeasonsBox h2, \.hssSeasonsHint, \.hssSeasonsActions \{[^}]*flex: 0 0 auto;/);
+  assert.doesNotMatch(pp.CSS, /\.hssSeasonsBox \{[^}]*overflow-y: auto/);
+  const go = p.querySelector(".hssSeasonsGo");
+  assert.ok(!go.hasAttribute("tabindex") && go.tagName === "BUTTON", "the button stays in the focus order (keyboard, TV)");
+});
