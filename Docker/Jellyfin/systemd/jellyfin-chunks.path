@@ -1,0 +1,9 @@
+[Unit]
+Description=Jellyfin Popular: a part of a big season was asked for (queue written by jellyfin-popular)
+
+[Path]
+PathExistsGlob=/srv/appdata/jellyfin-popular-chunks/*.json
+Unit=jellyfin-chunks.service
+
+[Install]
+WantedBy=default.target

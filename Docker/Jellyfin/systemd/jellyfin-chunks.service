@@ -1,0 +1,9 @@
+[Unit]
+Description=Jellyfin Popular: parts of big seasons into Sonarr (added with nothing monitored, the part's episodes monitored and searched)
+
+[Service]
+Type=oneshot
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/Projects/Docker/Jellyfin/scripts/sonarr-chunks.py
+Nice=10
+TimeoutStartSec=15min
