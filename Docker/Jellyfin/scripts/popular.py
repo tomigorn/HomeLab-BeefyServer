@@ -5,7 +5,7 @@ Every rank is listed; a title not in the library is requestable only when a suit
 Writes the JavaScript Injector entry "Currently popular" (window.HssPopular), the request allow-list for the popular backend (opaque entry ids; the backend accepts nothing else)
 lists.json next to it (the published lists, for the trending sync) and details.json (the details overlay of every listed title not owned, by its own opaque id; tmdb_details.py).
 The household's own lists (Seerr "Collections" page, /srv/appdata/seerr-collections/lists.json) become lists.json "user" rows with their own search budget; never on the web Popular page.
-Suggestion lists (suggest_lists.py: Intriguing shows, Horror & thriller series): 50 series each by IMDb rating and votes (MDBList, own daily cap), newest first, rebuilt once a day; requests take the whole series. Rows after the genre rows, release checks inside the same search budget after the other rows.
+Suggestion lists (suggest_lists.py: Intriguing shows, Horror & thriller series): 50 series each by IMDb rating and votes (MDBList, own daily cap), newest first, rebuilt once a day; a request takes the latest aired season (web: any offered season, see offered_seasons). Rows after the genre rows, release checks inside the same search budget after the other rows.
 --user-lists: the own lists published at once from what is cached, no searches (no Netflix fetch, no list refresh), run again when they changed meanwhile; titles never checked are "pending".
 --user-checks: the same, but the own lists' release checks run (daily budget, at least USER_GAP s after the previous checks run). Runs wait for each other (lock).
 Never prints API keys. Usage: popular.py [--dry-run] [--user-lists | --user-checks] [--tsv FILE]  (FILE: the Netflix TSV downloaded elsewhere, when netflix.com is unreachable from beefy)"""
@@ -89,6 +89,7 @@ SUGGEST_TTL = datetime.timedelta(hours=20)
 DETAILS_TTL = datetime.timedelta(days=7)
 POSTER_TTL = datetime.timedelta(days=1)
 MIN_GB = {"movie": 1.5, "episode": 0.3, "pack": 1.0}
+ANIME_KEYWORD = 210024  # TMDB keyword "anime": Seerr adds such a series with its anime profile and folder
 SEASON_RE = re.compile(r"\b(?:season|series|staffel)\s+(\d+)\b", re.I)
 BAD = {"cam", "camrip", "hdcam", "ts", "hdts", "telesync", "tc", "hdtc", "telecine", "scr", "screener", "dvdscr", "workprint"}
 LANG_TOKENS = {"german": "de", "deutsch": "de", "french": "fr", "vff": "fr", "vf": "fr", "truefrench": "fr", "italian": "it", "ita": "it", "spanish": "es", "esp": "es",
@@ -184,6 +185,15 @@ def season_number(show, season_title, seasons, today):
             return regular[0]["seasonNumber"]
     aired = [s for s in regular if s.get("airDate") and s["airDate"] <= today]
     return max(aired or regular, key=lambda s: s["seasonNumber"])["seasonNumber"]
+
+
+def offered_seasons(seasons, today, listed=None):
+    """[[season, episodes], ...] a series card offers: regular seasons with episodes, aired (no air date before the latest aired one counts as aired), plus the listed season."""
+    regular = [s for s in seasons or [] if (s.get("seasonNumber") or 0) > 0 and s.get("episodeCount")]
+    aired = [s["seasonNumber"] for s in seasons or [] if s.get("airDate") and s["airDate"] <= today]
+    last = max(aired, default=0)
+    return [[s["seasonNumber"], s["episodeCount"]] for s in sorted(regular, key=lambda s: s["seasonNumber"])
+            if (s["airDate"] <= today if s.get("airDate") else s["seasonNumber"] < last) or s["seasonNumber"] == listed]
 
 
 def _names_it(tokens, title, year, kind, season):
@@ -414,7 +424,7 @@ def follow_poster(io_, d, kind, tmdb, now):
 def details(io_, state, kind, tmdb, now):
     key = f"{kind}/{tmdb}"
     d = state.setdefault("details", {}).get(key)
-    if fresh(d, DETAILS_TTL, now) and "info" in d and (kind != "tv" or "subs" in d):
+    if fresh(d, DETAILS_TTL, now) and "info" in d and (kind != "tv" or ("subs" in d and "anime" in d)):
         return follow_poster(io_, d, kind, tmdb, now)
     en, info = tmdb_details.fetch(io_.seerr, kind, tmdb)
     de = {"title": info["t"]["de"], "posterPath": info["p"]["de"]}
@@ -424,8 +434,9 @@ def details(io_, state, kind, tmdb, now):
          "poster": en.get("posterPath"), "posterDe": de.get("posterPath") or en.get("posterPath"), "lang": en.get("originalLanguage"),
          "year": int((en.get("releaseDate") or en.get("firstAirDate") or "0")[:4] or 0) or None,
          "imdb": en.get("imdbId") or ext.get("imdbId"), "tvdb": ext.get("tvdbId"),
-         "seasons": [{"seasonNumber": s.get("seasonNumber"), "name": s.get("name"), "airDate": s.get("airDate")} for s in en.get("seasons") or []], "info": info}
+         "seasons": [{"seasonNumber": s.get("seasonNumber"), "name": s.get("name"), "airDate": s.get("airDate"), "episodeCount": s.get("episodeCount")} for s in en.get("seasons") or []], "info": info}
     if kind == "tv":
+        d["anime"] = any(isinstance(k, dict) and k.get("id") == ANIME_KEYWORD for k in en.get("keywords") or [])
         d["subs"] = sorted({w.get("iso_3166_1") for w in en.get("watchProviders") or [] if isinstance(w, dict) and w.get("flatrate") and isinstance(w.get("iso_3166_1"), str)})
     state["details"][key] = d
     return d
@@ -639,17 +650,14 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             failure(key, e)
             return state.setdefault("details", {}).get(key)
 
-    def candidate(kind, tmdb, season_title=None, show=None, rank=None, whole=False):
+    def candidate(kind, tmdb, season_title=None, show=None, rank=None):
         d = safe_details(kind, tmdb)
         if d is None:
             return None
         season = season_number(show or d["title"], season_title, d["seasons"], today) if kind == "tv" else None
         if kind == "tv" and not season:
             return None
-        c = {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d, "rank": rank}
-        if whole:
-            c["whole"] = True
-        return c
+        return {"kind": kind, "tmdb": tmdb, "season": season, "ref": ref(kind, tmdb, season), "d": d, "rank": rank}
 
     def fill(cands, label, budget=budget, search=True):
         """Checks the release of every candidate that is due (search False: only what is cached)."""
@@ -733,7 +741,7 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
             failure("suggestions", e)
     sug_cands = {}
     for spec in suggestions:
-        cands = [c for c in (candidate("tv", t, whole=True) for t in ((sug or {}).get("rows") or {}).get(spec["id"]) or []) if c]
+        cands = [c for c in (candidate("tv", t) for t in ((sug or {}).get("rows") or {}).get(spec["id"]) or []) if c]
         fill(cands, spec["id"], search=not user_only)
         sug_cands[spec["id"]] = cands
         if not dry:
@@ -787,15 +795,13 @@ def run(argv, io_, now, state_file, overrides_file, out, sleep, services, genres
         it["n"] = not it["o"] and not it["f"]
         if not it["o"] and f"{c['kind']}/{c['tmdb']}" in dtokens:
             it["d"] = dtokens[f"{c['kind']}/{c['tmdb']}"]
-        if c.get("whole"):
-            it["a"] = True
         if it["f"] and not it["o"]:
-            key = c["ref"] + "/all" if c.get("whole") else c["ref"]
-            tok = tokens.get(key) or secrets.token_urlsafe(18)
-            tokens[key] = it["x"] = tok
-            allow[tok] = {"kind": c["kind"], "tmdb": c["tmdb"], "season": c["season"], "title": d["title"], "res": it["f"], "ref": key}
-            if c.get("whole"):
-                allow[tok]["all"] = True
+            tok = tokens.get(c["ref"]) or secrets.token_urlsafe(18)
+            tokens[c["ref"]] = it["x"] = tok
+            allow[tok] = {"kind": c["kind"], "tmdb": c["tmdb"], "season": c["season"], "title": d["title"], "res": it["f"], "ref": c["ref"]}
+            if c["kind"] == "tv":
+                it["ss"] = offered_seasons(d["seasons"], today, c["season"])
+                allow[tok].update(seasons=it["ss"], tvdb=d.get("tvdb"), anime=bool(d.get("anime")))
         return it
 
     for key, cands in home_cands.items():

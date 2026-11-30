@@ -228,6 +228,7 @@ class FakeIo:
     def __init__(self):
         self.searches, self.scripts, self.tsv_fetches, self.mdb = [], [], 0, []
         self.injector = {"CustomJavaScripts": []}
+        self.keywords = [{"id": 18035, "name": "family"}]
         self.releases = {"movie/101": [rel("Animals.2026.1080p.NF.WEB-DL.x264", 4)], "tv/202/s4": [rel("The.Diplomat.US.S04E01.2160p.NF.WEB-DL.x265", 3)]}
 
     def tsv(self, known):
@@ -258,7 +259,10 @@ class FakeIo:
         if kind == "movie":
             names = {"101": ("Animals", "Tiere"), "103": ("Nothing Found", "Nichts"), "104": ("Owned Film", "Eigener Film"), "105": ("Fifth Film", "Fünfter Film")}[tid]
             return dict(base, title=names[1] if de else names[0], releaseDate="2026-10-01", imdbId=f"tt{tid}")
-        return dict(base, name="Diplomatische Beziehungen" if de else "The Diplomat", firstAirDate="2023-04-20", seasons=seasons("1", "2", "3", "4"),
+        ss = seasons("1", "2", "3", "4")
+        for x in ss:
+            x["episodeCount"] = 61 if x["seasonNumber"] == 2 else 10
+        return dict(base, name="Diplomatische Beziehungen" if de else "The Diplomat", firstAirDate="2023-04-20", seasons=ss, keywords=self.keywords,
                     watchProviders=[{"iso_3166_1": "CH", "flatrate": [{"id": 8}], "buy": []}, {"iso_3166_1": "FR", "flatrate": [], "buy": [{"id": 2}]}])
 
     def mdblist(self, method, path, body=None):
@@ -675,7 +679,7 @@ SUGGEST = {"id": "suggest-x-tv", "en": "Intriguing shows", "de": "Spannende Seri
 class Suggestions(unittest.TestCase):
     NOW, run_main, data, prom = Main.NOW, Main.run_main, Main.data, Main.prom
 
-    def test_row_after_the_genres_whole_series_entry_and_metrics(self):
+    def test_row_after_the_genres_latest_aired_season_entry_and_metrics(self):
         fake = FakeIo()
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
@@ -684,13 +688,12 @@ class Suggestions(unittest.TestCase):
             data = self.data(fake)
             row = data["rows"][-1]
             self.assertEqual((row["id"], row["kind"], row["type"], row["name"]), ("suggest-x-tv", "tv", "suggest", {"en": "Intriguing shows", "de": "Spannende Serien"}))
-            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i.get("a")) for i in row["items"]], [(1, 202, 4, "2160p", True)])
+            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i.get("a")) for i in row["items"]], [(1, 202, 4, "2160p", None)])
             genre = next(r for r in data["rows"] if r["id"] == "genre-drama-tv")
-            self.assertNotEqual(genre["items"][0]["x"], row["items"][0]["x"])
-            self.assertNotIn("a", genre["items"][0])
+            self.assertEqual(genre["items"][0]["x"], row["items"][0]["x"])
             allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
-            self.assertEqual(allow[row["items"][0]["x"]], {"kind": "tv", "tmdb": 202, "season": 4, "title": "The Diplomat", "res": "2160p", "ref": "tv/202/s4/all", "all": True})
-            self.assertNotIn("all", allow[genre["items"][0]["x"]])
+            self.assertEqual(allow[row["items"][0]["x"]]["ref"], "tv/202/s4")
+            self.assertNotIn("all", allow[row["items"][0]["x"]])
             self.assertEqual([c[:2] for c in fake.mdb], [("GET", "/user"), ("POST", "/tmdb/show"), ("GET", "/user")])
             self.assertEqual(fake.mdb[1][2], {"ids": [202]})
             m = self.prom(sf)
@@ -940,3 +943,53 @@ class UserLists(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Seasons(unittest.TestCase):
+    NOW, run_main, data = Main.NOW, Main.run_main, Main.data
+    TODAY = "2026-10-29"
+
+    def test_offered_seasons_are_the_aired_regular_ones_with_episodes(self):
+        s = [{"seasonNumber": 0, "airDate": "2020-01-01", "episodeCount": 3}, {"seasonNumber": 1, "airDate": "2020-01-01", "episodeCount": 10},
+             {"seasonNumber": 2, "airDate": None, "episodeCount": 61}, {"seasonNumber": 3, "airDate": "2022-01-01", "episodeCount": 0},
+             {"seasonNumber": 4, "airDate": "2023-01-01", "episodeCount": 8}, {"seasonNumber": 5, "airDate": None, "episodeCount": 5},
+             {"seasonNumber": 6, "airDate": "2027-01-01", "episodeCount": 8}]
+        # no air date before the latest aired season = aired (TMDB leaves many out); after it = not yet
+        self.assertEqual(pop.offered_seasons(s, self.TODAY), [[1, 10], [2, 61], [4, 8]])
+        self.assertEqual(pop.offered_seasons(s, self.TODAY, listed=5), [[1, 10], [2, 61], [4, 8], [5, 5]])
+        self.assertEqual(pop.offered_seasons([], self.TODAY), [])
+
+    def test_series_entry_and_card_carry_the_offered_seasons(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.assertEqual(self.run_main(fake, sf)[0], 0)
+            show = self.data(fake)["home"]["shows"][0]
+            allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
+        self.assertEqual(show["ss"], [[1, 10], [2, 61], [3, 10], [4, 10]])
+        e = allow[show["x"]]
+        self.assertEqual((e["season"], e["seasons"], e["tvdb"], e["anime"]), (4, [[1, 10], [2, 61], [3, 10], [4, 10]], 2020, False))
+        film = next(v for v in allow.values() if v["kind"] == "movie")
+        self.assertNotIn("seasons", film)
+
+    def test_anime_by_tmdb_keyword_like_seerr(self):
+        fake = FakeIo()
+        fake.keywords = [{"id": 210024, "name": "anime"}]
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.run_main(fake, sf)
+            allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
+        self.assertTrue(next(v for v in allow.values() if v["kind"] == "tv")["anime"])
+
+    def test_cached_details_without_episode_counts_are_fetched_again(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.run_main(fake, sf)
+            state = json.loads(sf.read_text())
+            for x in state["details"]["tv/202"]["seasons"]:
+                x.pop("episodeCount")
+            state["details"]["tv/202"].pop("anime")
+            sf.write_text(json.dumps(state))
+            self.run_main(fake, sf, now=self.NOW + datetime.timedelta(hours=1))
+            self.assertEqual(self.data(fake)["home"]["shows"][0]["ss"][1], [2, 61])
