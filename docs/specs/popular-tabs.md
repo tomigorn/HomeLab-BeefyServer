@@ -84,6 +84,16 @@ Open questions (owner):
 - Builder's choices: strict first-match genres (a title whose genre row is full drops out), Drama only drama-tagged, Swiss-made before its language row, TMDB prefilter 100 votes films / 20 series (drops ~2-6 %, mostly Hindi/Tamil/Turkish/Persian), Play Suisse trusted from discover (TMDB lists it as free), service rows checked against CH flatrate (rentals out).
 - Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run.md`.
 
+## Dry run 2 (2026-11-30, owner's rules)
+- Rules built (`popular_tabs.py`, tests): Intriguing = cutoffs + released after the day 3 years ago (films: release date; series: last aired episode, Seerr details `lastAirDate`); Classics & gems = cutoffs + released 3+ years ago (series: first air date) minus every Intriguing title. Titles in both tabs: 0 (films and series).
+- Qualifying: films Classics 2,292 / Intriguing 362 (was 7,828); series Classics 1,244 (was 1,544) / Intriguing 1,027 (was 4,104).
+- Row sizes: every Top 20 full. Hidden (< 8): Intriguing films Mystery 2, French 6, Spanish 6, Swiss 2, Anime 7, Japanese 3 (Nordic 8 shown); Intriguing series Japanese 5; Classics series French 6, Japanese 0; Popular films Documentary 6. Small: Intriguing films Family 10, Action 15, Documentary 19.
+- Overlap inside a tab: genre rows share nothing, region rows share nothing (unique by design). Largest pairs: Sky / blue TV 16 of 20 (Intriguing films), 11-13 (other film tabs); Top / Netflix 10 shared, 3 in top 5 (Classics films); Animation / Anime up to 23 (Classics series). Every other pair ≤ 11 shared, ≤ 3 in top 5.
+- Service rows short: Play Suisse 0-3 in the rated tabs; Apple TV+ 8-11 (Classics films and series, Intriguing films 9); Paramount+ 9 (Intriguing films).
+- Cost: 242 s warm, 0 MDBList requests (ratings cached); series need about 3,200 Seerr details calls for the last air date (179 s), cached with the flatrate check for a week.
+- Builder's choices: the 3-year day goes to Classics (released exactly 3 years ago = Classics); a series first aired in the window counts as recent without a details call; a series whose details fail counts by its first air date; C of Classics is the mean of the Classics pool after removing Intriguing.
+- Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run-2.md` (section 2: every pair of rows per tab, shared total and in top 5).
+
 ## Decisions (2026-11-30)
 - Overlap (owner, after the dry run): Intriguing = current or nearly current titles; Classics & gems = the rest, every Intriguing title removed from it. Rules (owner 2026-11-30): Intriguing = IMDb cutoffs as above and released in the last 3 years (films: release date; series: last aired episode, so a running show with a new season counts); ordered by weighted rating. Classics & gems = its cutoffs (7.5+, 10,000+ votes, released 3+ years ago; series by first air date) minus every Intriguing title. Next: new dry run with the overlap table, owner OK, then build.
 - Everything above: owner's agreed spec (daytime batch start).

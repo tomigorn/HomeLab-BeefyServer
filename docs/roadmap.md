@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Media
-- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (started 2026-11-30; season picker + parts of 25 live 2026-11-30; tabs: overlap answered (Intriguing = last 3 years, Classics without them), next a new dry run; list builder `popular_tabs.py` with dry run, not wired yet)
+- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (started 2026-11-30; season picker + parts of 25 live 2026-11-30; tabs: owner's rules built and dry run 2 done (0 shared between Classics and Intriguing), waiting for the owner's OK; list builder `popular_tabs.py` with dry run, not wired yet)
 - 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30, home rows on the web and in Moonfin too; Moonfin hand check and 4 owner answers open)
 
 ## Server
