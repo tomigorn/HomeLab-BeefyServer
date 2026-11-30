@@ -953,6 +953,30 @@ class OwnRejects(unittest.TestCase):
                     self.assertEqual(profile(app, prof)["scores"].get(name), -2000000 if prof == SWISS else -50000000)
 
 
+
+class HardcodedSubs(unittest.TestCase):
+    """Own `Hardcoded subs` (owner 2026-11-30, docs/specs/burnin-check.md): the phone picker's name rule (HC, KORSUB, hardsub, hardcoded) for every grab, rejected like a bad group."""
+
+    def test_names_hit_and_miss(self):
+        for app in PROFILES:
+            specs = OwnRejects.definition(self, app, "Hardcoded subs")["specifications"]
+            self.assertEqual([(x["implementation"], x["negate"], x["required"]) for x in specs], [("ReleaseTitleSpecification", False, True)])
+            rx = re.compile(specs[0]["fields"]["value"], re.I)
+            for t in ("A.Film.2026.HC.1080p.WEB-DL-GRP", "A.Film.2026.1080p.WEB-DL.KORSUB-GRP", "A.Film.2026.1080p.KORSUBS.WEB-DL", "A.Film.2026.1080p.HardSub.WEB-DL-GRP",
+                      "A.Film.2026.1080p.Hardcoded.Subs.WEB-DL-GRP", "A.Film.2026.1080p.Hard.Subbed.WEB-DL-GRP", "A Film (2026) [HC] 1080p", "A.Film.2026.720p.HC-HDRip.x264",
+                      "Show.S01E01.1080p.WEB.HARDSUBS-GRP", "A.Film.2026.1080p.Kor.Sub.WEB-DL"):
+                with self.subTest(app=app, hit=t):
+                    self.assertTrue(rx.search(t), t)
+            for t in ("A.Film.2026.1080p.WEB-DL.H.264-HCX", "HCF.2026.1080p.WEB-DL", "A.Film.2026.1080p.BluRay.x264-CHD", "Hardcore.Henry.2015.1080p.BluRay",
+                      "A.Film.2026.1080p.WEB-DL.DDP5.1-SubsPlease", "A.Film.2026.1080p.BILI.WEB-DL.AAC2.0.H.264-VARYG", "Korsakov.2026.1080p.WEB-DL", "A.Film.2026.1080p.Hard.Truth.WEB-DL"):
+                with self.subTest(app=app, miss=t):
+                    self.assertFalse(rx.search(t), t)
+
+    def test_rejected_in_every_profile(self):
+        for app, kind, prof in list(every_profile()) + [(app, "swiss", SWISS) for app in PROFILES]:
+            with self.subTest(app=app, profile=prof):
+                self.assertEqual(profile(app, prof)["scores"].get("Hardcoded subs"), -2000000 if prof == SWISS else -50000000)
+
 class AnimeQualities(unittest.TestCase):
     """Owner 2026-11-15: no remux; Blu-ray encodes kept; series top 1080p, films top 4K HDR; the `older versions allowed` twins add 720p down to Unknown."""
     LOW = ["HDTV-1080p", "Bluray-720p", "WEB 720p", "HDTV-720p", "Bluray-576p", "Bluray-480p", "WEB 480p", "DVD", "SDTV", "Unknown"]
