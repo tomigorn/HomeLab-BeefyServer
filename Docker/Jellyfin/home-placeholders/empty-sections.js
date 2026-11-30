@@ -639,7 +639,7 @@
   function filled(el) {
     // popular.js Top 10 rows have no .itemsContainer (Jellyfin would pause() it).
     var items = el.querySelector(".itemsContainer, .hssTopScroll");
-    if (el.classList.contains("hide") || !items) return false;
+    if ((el.classList.contains("hide") && !el.hasAttribute("data-hss-covered")) || !items) return false;
     for (var i = 0; i < items.children.length; i++) if (items.children[i].style.display !== "none") return true;
     return false;
   }
@@ -731,6 +731,17 @@
       var real = realOf(container, id);
       var any = false;
       for (var j = 0; j < real.length; j++) if (filled(real[j])) any = true;
+      // A row emptied in the page (last card removed) keeps its own heading: hidden while the placeholder shows, restored when it fills again.
+      for (var m = 0; m < real.length; m++) {
+        var covered = real[m].hasAttribute("data-hss-covered");
+        if (!any && !real[m].classList.contains("hide")) {
+          real[m].classList.add("hide");
+          real[m].setAttribute("data-hss-covered", "");
+        } else if (any && covered && filled(real[m])) {
+          real[m].classList.remove("hide");
+          real[m].removeAttribute("data-hss-covered");
+        }
+      }
       var ph = container.querySelector('[data-hss-placeholder="' + id + '"]');
       if (any) {
         if (ph) ph.remove();
