@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Media
-- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (started 2026-11-30; season picker + parts of 25 live 2026-11-30; tabs on hold: Classics vs Intriguing overlap, see Open questions; list builder `popular_tabs.py` with dry run, not wired yet)
+- 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (started 2026-11-30; season picker + parts of 25 live 2026-11-30; tabs: overlap answered (Intriguing = last 3 years, Classics without them), next a new dry run; list builder `popular_tabs.py` with dry run, not wired yet)
 - 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30, home rows on the web and in Moonfin too; Moonfin hand check and 4 owner answers open)
 
 ## Server
@@ -9,7 +9,6 @@
 
 ## Open questions
 - Owned series have no season choice (normal card), so a second part of One Piece can't be asked once the first part landed: ⭐ a "More seasons" button on owned series cards with the same choice · keep → [spec](specs/popular-tabs.md) "Series requests per season"
-- Popular tabs ON HOLD (dry run 2026-11-30, the batch's stop rule): Classics & gems and Intriguing come out ~90 % the same (Top rows share 18 of 20, service rows 17-20 of 20, genre/region rows 616 of 720 films / 483 of 573 series), because both are ordered by weighted rating. Options: ⭐ Intriguing ordered newest first (release / first air date, like the old Intriguing shows list), filters unchanged · Intriguing leaves out titles that are in Classics & gems · Intriguing only titles from the last 3 years. Dry run: beefy `~/.cache/claude-work/popular-tabs/dry-run.md` → [spec](specs/popular-tabs.md)
 - Title status in Seerr: keep ⭐ A (band) or switch to B (pill) / C (solid band + banner)? Pick at https://claude-mockups.holy-grail.ch/seerr-title-status/ → [spec](specs/archive/title-status.md)
 - Suggestion lists, 4 questions (built option ⭐) → [spec](specs/suggestion-lists.md) "Open questions":
   - genre match: ⭐ TMDB or MDBList genre (widest) · MDBList only · keep, but no documentaries/animation in Intriguing shows
