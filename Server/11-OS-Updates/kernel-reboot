@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# kernel-reboot.service (04:40): reboot into a pending kernel when beefy has not powered off since it was installed, nobody streams, nothing holds beefy awake and no window job runs. Otherwise defer to the next night.
+set -uo pipefail
+REBOOT_FILE=${KR_REBOOT_FILE:-/run/reboot-required}
+MIN_AGE=${KR_MIN_AGE_SECS:-43200}
+GUARD=${KR_GUARD:-runuser -u buntu -- python3 /home/buntu/Projects/Docker/Jellyfin/scripts/no-playback.py}
+MARKER=${KR_MARKER:-/run/beefy-keep-awake}
+HOLDS=${KR_HOLDS:-/run/beefy-keep-awake.d}
+SYSTEMCTL=${KR_SYSTEMCTL:-systemctl}
+WAIT=${KR_WAIT_SECS:-600}
+POLL=${KR_POLL_SECS:-30}
+DRY=${KR_DRY_RUN:-0}
+if [[ -z ${KR_UNITS:-} ]]; then
+  KR_UNITS=$(sed -n 's/^UNITS=\${BMW_UNITS:-"\(.*\)"}$/\1/p' /usr/local/sbin/beefy-maintenance-window 2>/dev/null)
+fi
+
+[[ -e $REBOOT_FILE ]] || { echo "no reboot pending"; exit 0; }
+age=$(( $(date +%s) - $(stat -c %Y "$REBOOT_FILE") ))
+pkgs=$( { xargs < "$REBOOT_FILE.pkgs"; } 2>/dev/null)
+((age >= MIN_AGE)) || { echo "reboot pending for ${age}s (${pkgs:-?}): the nightly power-off activates it"; exit 0; }
+
+[[ -e $MARKER ]] && { echo "deferred: $MARKER is set (someone works on beefy)"; exit 0; }
+others=$(find "$HOLDS" -mindepth 1 -maxdepth 1 ! -name maintenance-window -printf '%f ' 2>/dev/null)
+[[ -z $others ]] || { echo "deferred: keep-awake holds: $others"; exit 0; }
+
+waited=0
+while :; do
+  busy=""
+  for u in $KR_UNITS; do "$SYSTEMCTL" is-active --quiet "$u" && busy="$busy $u"; done
+  [[ -z $busy ]] && break
+  ((waited >= WAIT)) && { echo "deferred: window jobs still running:$busy"; exit 0; }
+  sleep "$POLL"; waited=$((waited + POLL))
+done
+
+if ! verdict=$($GUARD 2>&1); then echo "deferred: $verdict"; exit 0; fi
+
+if [[ $DRY == 1 ]]; then echo "WOULD reboot: pending since ${age}s (${pkgs:-?}), $verdict"; exit 0; fi
+echo "rebooting: pending since ${age}s (${pkgs:-?}), $verdict"
+exec "$SYSTEMCTL" reboot

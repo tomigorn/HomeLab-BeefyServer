@@ -45,6 +45,9 @@ EOF
 check host.root-copies "^ok$" "$(root_copies)"
 check host.mem-limits '^none$' "$(docker ps --format '{{.Names}}' | while read -r c; do [ "$(docker inspect -f '{{.HostConfig.Memory}}' "$c")" = 0 ] && echo "$c"; done | xargs | sed 's/^$/none/')"
 check host.os-updates '^installed false$' "$(cmp -s "$DIR/../../../Server/11-OS-Updates/52unattended-upgrades-local" /etc/apt/apt.conf.d/52unattended-upgrades-local && echo installed || echo differs) $(apt-config dump Unattended-Upgrade::Automatic-Reboot | sed -n 's/.*"\(.*\)";/\1/p')"
+# OS update report, major pins, needrestart allowlist and the 04:40 kernel reboot (Server/11-OS-Updates.md)
+check host.os-update-report '^ok$' "$(o="$DIR/../../../Server/11-OS-Updates"; for p in "os-update-report.sh /usr/local/sbin/os-update-report" "kernel-reboot /usr/local/sbin/kernel-reboot" "homelab-hold-majors.pref /etc/apt/preferences.d/homelab-hold-majors.pref" "needrestart-homelab.conf /etc/needrestart/conf.d/50-homelab.conf" "apt-daily-upgrade.service.d/os-update-report.conf /etc/systemd/system/apt-daily-upgrade.service.d/os-update-report.conf"; do set -- $p; cmp -s "$o/$1" "$2" || echo "$2"; done | xargs | sed 's/^$/ok/')"
+check host.kernel-reboot '^enabled$' "$(systemctl is-enabled kernel-reboot.timer 2>&1)"
 check host.sysctl-hardening '^installed ok$' "$(f="$DIR/../../../Server/12-Host-Hardening/90-hardening.conf"; cmp -s "$f" /etc/sysctl.d/90-hardening.conf && printf 'installed ' || printf 'differs '; grep -E '^[a-z]' "$f" | while IFS=' =' read -r k v; do [ "$(sysctl -n "$k" 2>&1)" = "$v" ] || echo "$k"; done | xargs | sed 's/^$/ok/')"
 # apport resets fs.suid_dumpable to 2 at every start (2026-11-24 patch run); masked + enabled=0 keeps the hardening value
 check host.apport '^masked inactive enabled=0$' "$(systemctl is-enabled apport.service 2>&1) $(systemctl is-active apport.service 2>&1) $(grep -E "^enabled=" /etc/default/apport 2>&1)"

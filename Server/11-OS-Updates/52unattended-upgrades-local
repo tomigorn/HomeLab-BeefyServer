@@ -1,3 +1,9 @@
-// beefy: also install from -updates (SRU, staged and tested by Ubuntu); never reboot, the nightly power-off activates a new kernel.
+// beefy: also -updates (SRU, staged and tested by Ubuntu), Docker (client tools) and CISOfy (Lynis). The Docker engine (docker-ce, containerd.io) stays attended: its upgrade restarts every container. Majors are held by homelab-hold-majors.pref.
+// No reboot by unattended-upgrades: the nightly power-off activates a new kernel, kernel-reboot.timer (04:40) covers nights without one. Server/11-OS-Updates.md
 Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-updates";
+Unattended-Upgrade::Allowed-Origins:: "Docker:${distro_codename}";
+Unattended-Upgrade::Allowed-Origins:: "CISOfy:stable";
+Unattended-Upgrade::Package-Blacklist:: "docker-ce$";
+Unattended-Upgrade::Package-Blacklist:: "docker-ce-rootless-extras$";
+Unattended-Upgrade::Package-Blacklist:: "containerd\.io$";
 Unattended-Upgrade::Automatic-Reboot "false";
