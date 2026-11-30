@@ -21,6 +21,7 @@ The same file runs on fastpi and beefy; host differences come from the environme
 Shared tags: after the updates, running containers whose tag another project already moved to a newer image are recreated through update-project.sh when their row applies updates (auto, edge-auto), else only logged; a recreate that rolls back holds that tag back. Every run (and --stale-only) writes container_image_stale.prom with the containers still stale.
 
 Usage: auto_update.py [--dry-run] [--stale-only] [project ...]   (-h/--help: this text; an unknown option or project changes nothing, exit 2)
+       auto_update.py --bump [--dry-run] [project ...]   weekly version, base-image and lockfile bumps (version_bump.py)
 Env: COOLDOWN_HOURS (24), TEST_FORCE_FAIL=1 (first functional check fails: rollback drill),
      AUTO_UPDATE_HOST (host label, default the short hostname), AUTO_UPDATE_APPLY_BY (HH:MM local: no registry check or update starts later, the rest is "deferred"),
      AUTO_UPDATE_MAX_APPLY (projects updated per run, default no limit), AUTO_UPDATE_CONF / _STATE / _TEXTFILE (paths)
@@ -591,6 +592,10 @@ def handle_drift(row: dict, drift: list[dict], state: dict, results: list[dict],
 
 
 def main(argv: list[str]) -> int:
+    if "--bump" in argv:
+        sys.path.insert(0, str(SCRIPTS))
+        import version_bump
+        return version_bump.main([a for a in argv if a != "--bump"])
     if not ({"-h", "--help"} & set(argv)) and any(not a.startswith("-") for a in argv):
         known = {r["project"] for r in parse_conf(CONF.read_text())}
     else:

@@ -40,6 +40,7 @@ Nightly, by tier, with a functional check and automatic rollback. `Docker/_globa
 | Drift | a container on another ref than compose declares (or a digest pin on another image id) is `drift` (🔁, recreate command in the summary), never an update; auto rows recreate it via `update-project.sh <dir> recreate` (`recreated` ♻️), notify rows only report (fastpi `Docker/_global/scripts/README.md` "Drift") |
 | Shared tags | a container left on the old image of a tag another stack pulled (`python:3.15.2-alpine3.24`: vpn-status, download-now, popular) is recreated at the end of the run via `update-project.sh <dir> recreate` when its row is auto, else logged; `container_image_stale.prom` (also `auto_update.py --stale-only`) → fastpi alert `ContainerImageStale` (fastpi `Docker/_global/scripts/README.md` "Shared tags") |
 | Image cleanup | `image-cleanup.sh` (Sun 04:20, verbatim copy of fastpi's): unused images after 14 days; old tags of a repo in use go even when compose names `repo:${VAR}`; newest rollback tag per repo and project on an unused image (the previous version, any age), build cache capped at 5GB; `--dry-run` lists what goes and when |
+| Version bumps | `auto_update.py --bump` (`version_bump.py`, verbatim copy of fastpi's), Sun 04:27 (`version-bump.timer`, `Docker/_global/install-version-bump.sh`): newer tags and digest pins in compose, newer base tags and lockfiles of `rebuild-local.conf` builds after 3 days; applied for auto rows and own builds (checks, tests, rollback, local commit), edge / notify / majors only reported; dry run `python3 Docker/_global/scripts/auto_update.py --bump --dry-run` (fastpi `Server/4-Security-Monitoring/auto-updates.md` "Version bumps") |
 | Customizations | `Docker/CUSTOMIZATIONS.md`: every customization an update must keep, checked by `Docker/_global/scripts/post-update-check.sh` (`_global/post-update.d/<Project>.sh`) after each update; one missing = rolled back |
 
 | Tier | Stacks | Why |
@@ -54,6 +55,7 @@ sudo systemctl start auto-update.service; journalctl -u auto-update -n 40   # re
 AUTO_UPDATE_STATE=/tmp/au AUTO_UPDATE_TEXTFILE=/tmp/au python3 Docker/_global/scripts/auto_update.py --dry-run   # dry run (sudo docker by itself)
 SERVICES='cup-agent socket-proxy-unix' TEST_FORCE_FAIL=1 CHECK='curl -sf http://127.0.0.1:8000/api/v3/json' Docker/_global/scripts/update-project.sh Docker/Cup-Agent recreate   # rollback drill: ROLLED BACK, exit 1
 sudo systemctl disable --now auto-update.timer   # pause
+BUMP_STATE=/tmp/vb python3 Docker/_global/scripts/auto_update.py --bump --dry-run   # what the weekly bump would change, with ages
 ```
 
 ## CI
