@@ -29,7 +29,10 @@
       tvCode: "Code for TV", tvHint: "On the TV in Moonfin, Settings, Requests sign-in (Jellyfin account): username {u}, password = this code. Valid {m} min (until {t}), once.", tvLimit: "Limit reached: 5 codes per hour", tvExpired: "Code expired: get a new one", tvFailed: "Code request failed",
       none: "Not able to download", notYet: "Not downloaded yet", checked: "checked {d} · rechecked daily", unchecked: "not checked yet · checked tonight", unknown: "Title not identified",
       source: "Sources: Netflix Top 10 Switzerland (weekly), TMDB popularity, where to stream in Switzerland by JustWatch (via TMDB). Only titles in the library or with a release found are shown.",
-      settingsTitle: "Suggestion rows on the home", settingsHint: "Untick a row to hide it from your home, on the website and in the Jellyfin apps. Moonfin has its own home row settings."
+      settingsTitle: "Suggestion rows on the home", settingsHint: "Untick a row to hide it from your home, on the website and in the Jellyfin apps. Moonfin has its own home row settings.",
+      pickTitle: "{t}: which seasons?", seasonRow: "Season {n} · {e} episodes", seasonParts: "Season {n} · {e} episodes, in parts of 25", part: "Episodes {a}–{b}",
+      owned: "✓ In the library", queued: "⏳ Queued", partFailed: "⚠️ Failed, ask again", onWay: "✓ {n} requested", cancel: "Cancel",
+      pickHint: "Each season or part counts as 1 of your requests ({n} left).", pickHintFree: "Each season or part counts as 1 request."
     },
     de: {
       Top10Shows: "Top 10 Serien in der Schweiz", Top10Movies: "Top 10 Filme in der Schweiz", pageMovies: "Beliebte Filme", pageShows: "Beliebte Serien", close: "Schliessen",
@@ -42,10 +45,16 @@
       tvCode: "Code für TV", tvHint: "Auf dem TV in Moonfin, Einstellungen, Requests-Anmeldung (Jellyfin-Konto): Benutzername {u}, Passwort = dieser Code. Gültig {m} Min. (bis {t}), einmal.", tvLimit: "Limite erreicht: 5 Codes pro Stunde", tvExpired: "Code abgelaufen: neuen anfordern", tvFailed: "Code-Anfrage fehlgeschlagen",
       none: "Nicht herunterladbar", notYet: "Noch nicht heruntergeladen", checked: "geprüft {d} · täglich neu geprüft", unchecked: "noch nicht geprüft · wird heute Nacht geprüft", unknown: "Titel nicht erkannt",
       source: "Quellen: Netflix Top 10 Schweiz (wöchentlich), TMDB-Beliebtheit, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Nur Titel aus der Bibliothek oder mit gefundenem Release.",
-      settingsTitle: "Vorschlagsreihen auf der Startseite", settingsHint: "Reihe abwählen, um sie auf deiner Startseite auszublenden, auf der Website und in den Jellyfin-Apps. Moonfin hat eigene Einstellungen für die Startseiten-Reihen."
+      settingsTitle: "Vorschlagsreihen auf der Startseite", settingsHint: "Reihe abwählen, um sie auf deiner Startseite auszublenden, auf der Website und in den Jellyfin-Apps. Moonfin hat eigene Einstellungen für die Startseiten-Reihen.",
+      pickTitle: "{t}: welche Staffeln?", seasonRow: "Staffel {n} · {e} Folgen", seasonParts: "Staffel {n} · {e} Folgen, in Teilen zu 25", part: "Folgen {a}–{b}",
+      owned: "✓ In der Bibliothek", queued: "⏳ In der Warteschlange", partFailed: "⚠️ Fehlgeschlagen, erneut anfragen", onWay: "✓ {n} angefragt", cancel: "Abbrechen",
+      pickHint: "Jede Staffel und jeder Teil zählt als 1 deiner Anfragen (noch {n}).", pickHintFree: "Jede Staffel und jeder Teil zählt als 1 Anfrage."
     }
   };
   var ICON = { night: "\uD83C\uDF19", now: "\u26A1" };
+  // Same rule as the backend (popular/app.py): a season over CHUNK_OVER episodes only in parts of CHUNK_SIZE.
+  var CHUNK_OVER = 30;
+  var CHUNK_SIZE = 25;
   var TRENDING_PATH = "M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6z";
 
   function langOf(lang) {
@@ -142,10 +151,15 @@
     }
     var full = states && typeof states.left === "number" && states.left <= 0;
     var capped = !full && !!(states && states.dailyFull);
+    var pick = it.k === "tv" && Array.isArray(it.ss) && it.ss.length > 0;
     ["night", "now"].forEach(function (mode) {
       var b = reqButton(doc, lang, mode, tv, overlay);
       b.setAttribute("data-hss-x", it.x);
       b.setAttribute("data-hss-mode", mode);
+      if (pick) {
+        b.setAttribute("data-hss-pick", "1");
+        b.hssItem = it;
+      }
       b.setAttribute("title", tr(lang, mode === "night" ? "tonightHint" : "nowHint"));
       b.setAttribute("aria-label", name + ": " + tr(lang, mode === "night" ? "tonightHint" : "nowHint"));
       if (full || capped) b.disabled = true;
@@ -153,7 +167,78 @@
     });
     if (full) actions.appendChild(el(doc, "div", "hssTopHint", tr(lang, "limit", { n: states.limit, d: states.days })));
     else if (capped) actions.appendChild(el(doc, "div", "hssTopHint", tr(lang, "dailyFull")));
+    else if (st && st.requested > 0) actions.appendChild(el(doc, "div", "hssTopHint", tr(lang, "onWay", { n: st.requested })));
     return actions;
+  }
+
+  // Season choice of a series card: each offered season, a big one in parts; owned / requested / queued ones show their state instead of a box.
+  function seasonPicker(doc, it, mode, lang, states) {
+    var st = (states && states.entries && states.entries[it.x]) || {};
+    var seasons = st.seasons || {}, chunks = st.chunks || {};
+    var left = states && typeof states.left === "number" ? states.left : null;
+    var title = tr(lang, "pickTitle", { t: titleOf(it, lang) });
+    var root = el(doc, "div", "hssSeasons");
+    root.setAttribute("role", "dialog");
+    root.setAttribute("aria-modal", "true");
+    root.setAttribute("aria-label", title);
+    root.setAttribute("data-hss-x", it.x);
+    root.setAttribute("data-hss-mode", mode);
+    var box = root.appendChild(el(doc, "div", "hssSeasonsBox focuscontainer"));
+    box.appendChild(el(doc, "h2", null, title));
+    var list = box.appendChild(el(doc, "div", "hssSeasonList"));
+    function stateText(s) {
+      if (!s) return null;
+      if (s.state === "owned") return tr(lang, "owned");
+      if (s.state === "queued") return tr(lang, "queued");
+      if (s.state === "failed") return tr(lang, "partFailed");
+      if (s.state === "declined") return tr(lang, "declined");
+      return tr(lang, s.badge || "requested");
+    }
+    function row(name, s, season, chunk) {
+      var r = list.appendChild(el(doc, "label", "hssSeasonRow"));
+      if (!s || s.state === "failed") {
+        var b = r.appendChild(el(doc, "input"));
+        b.type = "checkbox";
+        b.setAttribute("data-season", String(season));
+        if (chunk != null) b.setAttribute("data-chunk", String(chunk));
+      }
+      r.appendChild(el(doc, "span", "hssSeasonName", name));
+      if (s) r.appendChild(el(doc, "span", "hssSeasonState", stateText(s)));
+    }
+    it.ss.forEach(function (pair) {
+      var n = pair[0], eps = pair[1];
+      if (eps <= CHUNK_OVER) {
+        row(tr(lang, "seasonRow", { n: n, e: eps }), seasons[String(n)], n, null);
+        return;
+      }
+      list.appendChild(el(doc, "div", "hssSeasonGroup", tr(lang, "seasonParts", { n: n, e: eps })));
+      for (var i = 0; i * CHUNK_SIZE < eps; i++) row(tr(lang, "part", { a: i * CHUNK_SIZE + 1, b: Math.min(eps, (i + 1) * CHUNK_SIZE) }), chunks[n + ":" + i], n, i);
+    });
+    box.appendChild(el(doc, "div", "hssSeasonsHint", left === null ? tr(lang, "pickHintFree") : tr(lang, "pickHint", { n: left })));
+    var actions = box.appendChild(el(doc, "div", "hssSeasonsActions"));
+    var go = actions.appendChild(el(doc, "button", "hssSeasonsGo"));
+    go.type = "button";
+    actions.appendChild(el(doc, "button", "hssSeasonsCancel", tr(lang, "cancel"))).type = "button";
+    function update() {
+      var boxes = [].slice.call(list.querySelectorAll("input[type=checkbox]"));
+      var n = boxes.filter(function (b) { return b.checked; }).length;
+      boxes.forEach(function (b) { b.disabled = !b.checked && left !== null && n >= left; });
+      var label = tr(lang, mode === "night" ? "tonight" : "now");
+      go.textContent = n ? label + ": " + n : label;
+      go.disabled = n === 0;
+    }
+    root.addEventListener("change", update);
+    update();
+    return root;
+  }
+
+  // The checked seasons / parts of a season choice, as request extras.
+  function pickedSeasons(root) {
+    return [].slice.call(root.querySelectorAll("input[type=checkbox]")).filter(function (b) { return b.checked; }).map(function (b) {
+      var x = { season: Number(b.getAttribute("data-season")) };
+      if (b.hasAttribute("data-chunk")) x.chunk = Number(b.getAttribute("data-chunk"));
+      return x;
+    });
   }
 
   // states: answer of GET hss-popular/state ({entries: {id: {state, badge}}, left, limit, days}) or null while unknown.
@@ -185,8 +270,7 @@
     var url = posterUrl(it, lang);
     if (url) poster.style.backgroundImage = 'url("' + url + '")';
     else poster.appendChild(el(doc, "div", "hssTopNoPoster", name));
-    // a: suggestion lists request the whole series, so no season
-    if (it.k === "tv" && it.s && !it.a) poster.appendChild(el(doc, "div", "hssTopSeason", tr(lang, "season") + it.s));
+    if (it.k === "tv" && it.s) poster.appendChild(el(doc, "div", "hssTopSeason", tr(lang, "season") + it.s));
     c.appendChild(poster);
     if (entry.jf) {
       // Play on TV (details.js, window.HssPlayTv): the native card icon; its click handler keeps the card link from opening.
@@ -585,11 +669,13 @@
     return page;
   }
 
-  function request(win, api, x, mode) {
+  function request(win, api, x, mode, extra) {
+    var body = { id: x, mode: mode };
+    for (var k in extra || {}) body[k] = extra[k];
     return win.fetch(api.getUrl(API + "request"), {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Emby-Token": api.accessToken() },
-      body: JSON.stringify({ id: x, mode: mode })
+      body: JSON.stringify(body)
     }).then(function (r) {
       return r.json().then(function (b) { return { status: r.status, body: b }; }, function () { return { status: r.status, body: {} }; });
     });
@@ -703,7 +789,21 @@
     ".hssTopBandIcon { position: relative; flex: 0 0 auto; width: calc(var(--hss-p) * 0.115); height: calc(var(--hss-p) * 0.115); border-radius: 50%; background: #fff; }",
     ".hssTopBandIcon::after { content: ''; position: absolute; inset: 22%; background: #101014; clip-path: polygon(30% 0, 70% 0, 70% 50%, 100% 50%, 50% 100%, 0 50%, 30% 50%); }",
     ".hssTopBandText { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff; font: 700 calc(var(--hss-p) * 0.07)/1 'Liberation Sans Narrow', 'Arial Narrow', 'Roboto Condensed', sans-serif; font-stretch: condensed; letter-spacing: -0.01em; }",
-    ".hssTopBandLong .hssTopBandText { font-size: calc(var(--hss-p) * 0.052); }"
+    ".hssTopBandLong .hssTopBandText { font-size: calc(var(--hss-p) * 0.052); }",
+    ".hssSeasons { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1350; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); padding: 1em; box-sizing: border-box; }",
+    ".hssSeasonsBox { width: min(28em, 100%); max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 1em 1.2em; border-radius: 0.5em; background: #202020; color: #fff; box-shadow: 0 0.4em 1.5em rgba(0, 0, 0, 0.7); }",
+    ".hssSeasonsBox h2 { margin: 0 0 0.6em; font-size: 1.15em; }",
+    ".hssSeasonGroup { margin: 0.7em 0 0.2em; font-weight: 700; opacity: 0.85; }",
+    ".hssSeasonRow { display: flex; align-items: center; gap: 0.6em; min-height: 2.2em; padding: 0 0.3em; border-radius: 0.3em; cursor: pointer; }",
+    ".hssSeasonRow:focus-within { background: rgba(255, 255, 255, 0.1); }",
+    ".hssSeasonRow input { width: 1.2em; height: 1.2em; margin: 0; flex: 0 0 auto; accent-color: #00a4dc; }",
+    ".hssSeasonName { flex: 1 1 auto; }",
+    ".hssSeasonState { flex: 0 0 auto; font-size: 0.85em; opacity: 0.8; }",
+    ".hssSeasonsHint { margin: 0.8em 0 0.6em; font-size: 0.85em; opacity: 0.75; }",
+    ".hssSeasonsActions { display: flex; flex-wrap: wrap; gap: 0.6em; }",
+    ".hssSeasonsActions button { font: inherit; padding: 0.5em 1em; border-radius: 0.3em; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.08); color: #fff; cursor: pointer; }",
+    ".hssSeasonsGo { background: #00a4dc !important; border-color: #00a4dc !important; font-weight: 700 !important; }",
+    ".hssSeasonsGo:disabled { opacity: 0.45; cursor: default; }"
   ].join("\n");
 
   function styles(doc) {
@@ -901,9 +1001,59 @@
       });
     }
 
+    function closePicker(refocus) {
+      var p = doc.querySelector(".hssSeasons");
+      if (!p) return false;
+      p.remove();
+      if (refocus && p.hssFrom && p.hssFrom.isConnected) p.hssFrom.focus();
+      return true;
+    }
+
+    function openPicker(btn) {
+      closePicker(false);
+      var p = seasonPicker(doc, btn.hssItem, btn.getAttribute("data-hss-mode"), lang(), states);
+      p.hssFrom = btn;
+      doc.body.appendChild(p);
+      var first = p.querySelector("input:not([disabled]), button");
+      if (first) first.focus();
+    }
+
+    // One request per picked season or part, one after the other (each one counts on its own).
+    function submitPicker(p) {
+      var a = api();
+      var go = p.querySelector(".hssSeasonsGo");
+      if (!a || go.disabled) return;
+      go.disabled = true;
+      var x = p.getAttribute("data-hss-x"), mode = p.getAttribute("data-hss-mode");
+      var failed = 0;
+      pickedSeasons(p).reduce(function (chain, extra) {
+        return chain.then(function () {
+          return request(win, a, x, mode, extra).then(function (r) {
+            if (r.status !== 200 && r.status !== 409 && r.status !== 429) failed++;
+          }, function () { failed++; });
+        });
+      }, Promise.resolve()).then(function () {
+        return loadStates(a, true);
+      }).then(function () {
+        if (failed) {
+          go.disabled = false;
+          p.querySelector(".hssSeasonsHint").textContent = tr(lang(), "failed");
+        } else {
+          closePicker(true);
+        }
+        repaintPage();
+        paintHome();
+        if (win.HssDetails) win.HssDetails.refresh();
+      });
+    }
+
     function press(btn) {
       var a = api();
       if (!a || btn.disabled) return;
+      if (btn.hasAttribute("data-hss-pick") && btn.hssItem) {
+        openPicker(btn);
+        return;
+      }
       var row = btn.closest(".hssTopActions");
       var buttons = row.querySelectorAll("button");
       for (var i = 0; i < buttons.length; i++) buttons[i].disabled = true;
@@ -922,6 +1072,15 @@
       if (!t) return;
       // Play on TV (details.js) handles its own clicks; this listener runs first (injector order).
       if (t.closest("[data-hss-play], .hssPlayMenu")) return;
+      var picker = t.closest(".hssSeasons");
+      if (picker) {
+        if (t.closest(".hssSeasonsGo")) submitPicker(picker);
+        else if (t.closest(".hssSeasonsCancel") || t === picker) closePicker(true);
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       var nav = t.closest(".hssPopularNav");
       if (nav) {
         e.preventDefault();
@@ -960,6 +1119,14 @@
       // The logo leads to the route that is already open (#/ redirects to #/home): no route change to close on.
       else if (!t.closest(".hssPopularPage") && t.closest("a[href], .headerHomeButton, .headerBackButton, .emby-tab-button")) closePage(false);
     }, true);
+    // The season choice is the top layer: back closes only it (before the overlay's and the page's own handlers).
+    win.addEventListener("keydown", function (e) {
+      if (!doc.querySelector(".hssSeasons") || (!BACK_KEYS[e.key] && !BACK_CODES[e.keyCode])) return;
+      if (e.key === "Backspace" && e.target && /^(TEXTAREA)$/.test(e.target.tagName)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closePicker(true);
+    }, true);
     win.addEventListener("keydown", function (e) {
       if (!doc.querySelector(".hssPopularPage") || detailsOpen() || doc.querySelector(".hssPlayMenu")) return;
       if (!BACK_KEYS[e.key] && !BACK_CODES[e.keyCode]) return;
@@ -968,7 +1135,7 @@
       e.stopImmediatePropagation();
       closePage(true);
     }, true);
-    win.addEventListener("hashchange", function () { closePage(false); });
+    win.addEventListener("hashchange", function () { closePicker(false); closePage(false); });
     var resizing = null;
     win.addEventListener("resize", function () {
       if (resizing) win.clearTimeout(resizing);
@@ -1017,7 +1184,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { CSS: CSS, hideTrending: hideTrending, actionsFor: actionsFor, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, homeSettings: homeSettings, loadHidden: loadHidden, saveHidden: saveHidden, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
+    module.exports = { CSS: CSS, hideTrending: hideTrending, actionsFor: actionsFor, seasonPicker: seasonPicker, pickedSeasons: pickedSeasons, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, homeSettings: homeSettings, loadHidden: loadHidden, saveHidden: saveHidden, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
   } else if (window.MutationObserver && document.body) {
     start(window);
   } else if (window.MutationObserver) {

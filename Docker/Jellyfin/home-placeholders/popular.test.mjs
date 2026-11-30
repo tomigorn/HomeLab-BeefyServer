@@ -70,12 +70,6 @@ test("requestable card is dimmed and has the two buttons with the entry id", () 
   assert.match(card.querySelector(".hssTopSeason").textContent, /S4/);
 });
 
-test("suggestion card (whole series) shows no season badge", () => {
-  const card = pp.card(doc(), { item: Object.assign({}, FOUND, { a: true }), jf: null }, "en", false, null);
-  assert.equal(card.querySelector(".hssTopSeason"), null);
-  assert.equal(card.querySelectorAll("button[data-hss-x]").length, 2);
-});
-
 test("card state: requested shows the badge, limit reached disables the buttons", () => {
   const d = doc();
   const c1 = pp.card(d, { item: FOUND, jf: null }, "en", false, { entries: { tokTV: { state: "requested", badge: "night" } }, left: 5 });
@@ -423,12 +417,12 @@ test("the code box survives a repaint of the page", async () => {
   s.win.close();
 });
 
-function started() {
+function started(data = DATA) {
   const dom = new JSDOM('<html lang="en"><body><header><a class="logo" href="#/">Holy Grail</a><a class="hssPopularNav" data-hss-kind="movie" href="#/home">Popular movies</a><a class="hssPopularNav" data-hss-kind="tv" href="#/home">Popular shows</a></header>' +
     '<div class="MuiDrawer-paper"><ul><li><a class="MuiListItemButton-root Mui-selected" href="#/home">Home</a></li><li><a class="MuiListItemButton-root" href="#/home?tab=1"><span class="MuiListItemText-primary">Favourites</span></a></li></ul></div></body></html>', { url: "https://jellyfin.holy-grail.ch/web/#/home" });
   const win = dom.window;
   let stateCalls = 0;
-  win.HssPopular = DATA;
+  win.HssPopular = data;
   win.ApiClient = {
     getCurrentUserId: () => "u1", accessToken: () => "tok", getUrl: (p) => p,
     getJSON: () => Promise.resolve({ Items: [{ Type: "Movie", Id: "jf121", ServerId: "srv", ProviderIds: { Tmdb: "121" } }] })
@@ -930,7 +924,7 @@ test("suggestion rows on the home: Top 10 cards after Top 10 Shows, missing titl
   assert.ok(card.classList.contains("hssTopDim"));
   assert.deepEqual([...card.querySelectorAll("button[data-hss-x]")].map((b) => b.getAttribute("data-hss-mode")), ["night", "now"]);
   assert.ok(card.querySelector(".hssTopBand"));
-  assert.equal(card.querySelector(".hssTopSeason"), null, "whole series: no season badge");
+  assert.equal(card.querySelector(".hssTopSeason").textContent, "S2", "the latest aired season, like every series row (owner 2026-11-30)");
   const horror = c.querySelector(".verticalSection.SuggestHorror[data-hss-client]");
   assert.equal(horror.querySelector("h2").textContent, "Horror & thriller series");
   assert.equal(horror.querySelector("a.hssTopCard").getAttribute("href"), "#/details?id=jf999&serverId=srv");
@@ -1018,4 +1012,122 @@ test("Settings → Home: the checkboxes are parsed markup (is=emby-checkbox), no
   const box = pp.homeSettings(d, DATA_S, "en", [], () => {});
   assert.deepEqual([...box.querySelectorAll('input[is="emby-checkbox"].emby-checkbox')].map((i) => i.getAttribute("data-hss-row")), ["SuggestIntriguing", "SuggestHorror"]);
   assert.deepEqual([...box.querySelectorAll(".checkboxLabel")].map((s) => s.textContent), ["Intriguing shows", "Horror & thriller series"]);
+});
+
+// Season choice (owner 2026-11-30): a series card offers its seasons, a season over 30 episodes in parts of 25; each season or part is 1 of the 10.
+const SERIES = Object.assign({}, FOUND, { ss: [[1, 10], [2, 10], [3, 61]] });
+const SEASON_STATES = { entries: { tokTV: { state: "requestable", badge: null, requested: 2, seasons: { "1": { state: "owned", badge: null }, "2": { state: "requested", badge: "night" } }, chunks: { "3:0": { state: "queued" }, "3:1": { state: "failed" } } } }, left: 5, limit: 10, days: 7 };
+
+function rows(p) {
+  return [...p.querySelectorAll(".hssSeasonRow")].map((r) => {
+    const box = r.querySelector("input[type=checkbox]");
+    return [r.querySelector(".hssSeasonName").textContent, r.querySelector(".hssSeasonState") ? r.querySelector(".hssSeasonState").textContent : null, box ? box.disabled : null];
+  });
+}
+
+test("series card: the buttons open the season choice, the card says how many are on their way; films and old data request at once", () => {
+  const d = doc();
+  const a = pp.actionsFor(d, SERIES, "en", false, SEASON_STATES, false);
+  assert.deepEqual([...a.querySelectorAll("button")].map((b) => [b.getAttribute("data-hss-mode"), b.hasAttribute("data-hss-pick")]), [["night", true], ["now", true]]);
+  assert.equal(a.querySelector(".hssTopHint").textContent, "✓ 2 requested");
+  assert.ok(!pp.actionsFor(d, FOUND, "en", false, null, false).querySelector("[data-hss-pick]"));
+  assert.ok(!pp.actionsFor(d, Object.assign({}, FOUND, { k: "movie", ss: undefined }), "en", false, null, false).querySelector("[data-hss-pick]"));
+});
+
+test("season choice: owned and requested seasons shown with their state, a big season in parts of 25 with the last one shorter", () => {
+  const p = pp.seasonPicker(doc(), SERIES, "night", "en", SEASON_STATES);
+  assert.equal(p.getAttribute("role"), "dialog");
+  assert.equal(p.querySelector("h2").textContent, "The Diplomat: which seasons?");
+  assert.deepEqual(rows(p), [
+    ["Season 1 · 10 episodes", "✓ In the library", null],
+    ["Season 2 · 10 episodes", "🌙 Tonight", null],
+    ["Episodes 1–25", "⏳ Queued", null],
+    ["Episodes 26–50", "⚠️ Failed, ask again", false],
+    ["Episodes 51–61", null, false]
+  ]);
+  assert.equal(p.querySelector(".hssSeasonGroup").textContent, "Season 3 · 61 episodes, in parts of 25");
+  assert.equal(p.querySelector(".hssSeasonsHint").textContent, "Each season or part counts as 1 of your requests (5 left).");
+  const go = p.querySelector(".hssSeasonsGo");
+  assert.ok(go.disabled);
+  assert.equal(go.textContent, "🌙 Download tonight");
+});
+
+test("season choice in German, limit: no more boxes than requests left", () => {
+  const st = JSON.parse(JSON.stringify(SEASON_STATES));
+  st.left = 1;
+  st.entries.tokTV.seasons = {};
+  st.entries.tokTV.chunks = {};
+  const d = doc();
+  const p = pp.seasonPicker(d, SERIES, "now", "de", st);
+  assert.equal(p.querySelector("h2").textContent, "Diplomatische Beziehungen: welche Staffeln?");
+  assert.deepEqual(rows(p).map((r) => r[0]), ["Staffel 1 · 10 Folgen", "Staffel 2 · 10 Folgen", "Folgen 1–25", "Folgen 26–50", "Folgen 51–61"]);
+  const boxes = [...p.querySelectorAll("input[type=checkbox]")];
+  boxes[1].checked = true;
+  boxes[1].dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+  assert.deepEqual(boxes.map((b) => b.disabled), [true, false, true, true, true]);
+  assert.equal(p.querySelector(".hssSeasonsGo").textContent, "⚡ Jetzt herunterladen: 1");
+  assert.ok(!p.querySelector(".hssSeasonsGo").disabled);
+  assert.deepEqual(pp.pickedSeasons(p), [{ season: 2 }]);
+});
+
+function startedSeasons(states, data) {
+  const s = started(data);
+  const posts = [];
+  let st = states;
+  s.win.fetch = (url, opts) => {
+    if (opts && opts.method === "POST") {
+      posts.push(JSON.parse(opts.body));
+      return Promise.resolve({ status: 200, json: () => Promise.resolve({ ok: true, state: "queued", left: 3 }) });
+    }
+    return Promise.resolve({ status: 200, json: () => Promise.resolve(st) });
+  };
+  s.posts = posts;
+  s.key = (k, code) => s.win.dispatchEvent(new s.win.KeyboardEvent("keydown", { key: k, keyCode: code, bubbles: true, cancelable: true }));
+  return s;
+}
+
+test("popular page: pick two parts of a big season, one request each (season + part), then the choice closes; Escape closes only the choice", async () => {
+  const data = JSON.parse(JSON.stringify(DATA));
+  data.home.shows = [SERIES];
+  const s = startedSeasons(SEASON_STATES, data);
+  const { win, d, tick, click, posts, key } = s;
+  click(d.querySelector('.hssPopularNav[data-hss-kind="tv"]'));
+  await tick();
+  click(d.querySelector('.hssPopularPage [data-hss-row="Top10Shows"] .hssTopBtn[data-hss-mode="now"]'));
+  await tick();
+  assert.ok(d.querySelector(".hssSeasons"));
+  key("Escape", 27);
+  assert.equal(d.querySelector(".hssSeasons"), null);
+  assert.ok(d.querySelector(".hssPopularPage"), "the page stays");
+  click(d.querySelector('.hssPopularPage [data-hss-row="Top10Shows"] .hssTopBtn[data-hss-mode="now"]'));
+  await tick();
+  const boxes = [...d.querySelectorAll(".hssSeasons input[type=checkbox]")];
+  for (const b of boxes) { b.checked = true; b.dispatchEvent(new win.Event("change", { bubbles: true })); }
+  assert.equal(d.querySelector(".hssSeasonsGo").textContent, "⚡ Download now: 2");
+  click(d.querySelector(".hssSeasonsGo"));
+  await tick();
+  await tick();
+  assert.deepEqual(posts, [{ id: "tokTV", mode: "now", season: 3, chunk: 1 }, { id: "tokTV", mode: "now", season: 3, chunk: 2 }]);
+  assert.equal(d.querySelector(".hssSeasons"), null);
+  assert.ok(d.querySelector(".hssPopularPage"));
+  click(d.querySelector('.hssPopularPage [data-hss-row="Top10Shows"] .hssTopBtn[data-hss-mode="night"]'));
+  await tick();
+  click(d.querySelector(".hssSeasonsCancel"));
+  assert.equal(d.querySelector(".hssSeasons"), null);
+  win.close();
+});
+
+test("request sends season and part only when given", async () => {
+  const calls = [];
+  const win = { fetch: async (url, opts) => { calls.push(JSON.parse(opts.body)); return { status: 200, json: async () => ({}) }; } };
+  const api = { accessToken: () => "T".repeat(32), getUrl: (p) => p };
+  await pp.request(win, api, "tokTV", "night", { season: 2 });
+  await pp.request(win, api, "tokTV", "night", { season: 3, chunk: 0 });
+  await pp.request(win, api, "tokTV", "night");
+  assert.deepEqual(calls, [{ id: "tokTV", mode: "night", season: 2 }, { id: "tokTV", mode: "night", season: 3, chunk: 0 }, { id: "tokTV", mode: "night" }]);
+});
+
+test("the old suggestion flag (whole series) is gone: every series card shows its season badge", () => {
+  const card = pp.card(doc(), { item: Object.assign({}, FOUND, { a: true }), jf: null }, "en", false, null);
+  assert.match(card.querySelector(".hssTopSeason").textContent, /S4/);
 });
