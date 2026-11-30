@@ -37,7 +37,7 @@
       sourceRated: "Sources: IMDb ratings and votes (via MDBList), TMDB, where to stream in Switzerland by JustWatch (via TMDB). Ordered by weighted IMDb rating; genre and region rows shuffled weekly.",
       settingsTitle: "Suggestion rows on the home", settingsHint: "Untick a row to hide it from your home, on the website and in the Jellyfin apps. Moonfin has its own home row settings.",
       pickTitle: "{t}: which seasons?", seasonRow: "Season {n} · {e} episodes", seasonParts: "Season {n} · {e} episodes, in parts of 25", part: "Episodes {a}–{b}",
-      owned: "✓ In the library", queued: "⏳ Queued", partFailed: "⚠️ Failed, ask again", onWay: "✓ {n} requested", cancel: "Cancel",
+      owned: "✓ In the library", queued: "⏳ Queued", partFailed: "⚠️ Failed, ask again", onWay: "✓ {n} requested", cancel: "Cancel", more: "＋ More seasons", moreHint: "Ask for seasons not in the library yet",
       pickHint: "Each season or part counts as 1 of your requests ({n} left).", pickHintFree: "Each season or part counts as 1 request."
     },
     de: {
@@ -56,11 +56,11 @@
       sourceRated: "Quellen: IMDb-Bewertungen und -Stimmen (über MDBList), TMDB, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Sortiert nach gewichteter IMDb-Bewertung; Genre- und Regionen-Reihen wöchentlich gemischt.",
       settingsTitle: "Vorschlagsreihen auf der Startseite", settingsHint: "Reihe abwählen, um sie auf deiner Startseite auszublenden, auf der Website und in den Jellyfin-Apps. Moonfin hat eigene Einstellungen für die Startseiten-Reihen.",
       pickTitle: "{t}: welche Staffeln?", seasonRow: "Staffel {n} · {e} Folgen", seasonParts: "Staffel {n} · {e} Folgen, in Teilen zu 25", part: "Folgen {a}–{b}",
-      owned: "✓ In der Bibliothek", queued: "⏳ In der Warteschlange", partFailed: "⚠️ Fehlgeschlagen, erneut anfragen", onWay: "✓ {n} angefragt", cancel: "Abbrechen",
+      owned: "✓ In der Bibliothek", queued: "⏳ In der Warteschlange", partFailed: "⚠️ Fehlgeschlagen, erneut anfragen", onWay: "✓ {n} angefragt", cancel: "Abbrechen", more: "＋ Weitere Staffeln", moreHint: "Staffeln anfragen, die noch nicht in der Bibliothek sind",
       pickHint: "Jede Staffel und jeder Teil zählt als 1 deiner Anfragen (noch {n}).", pickHintFree: "Jede Staffel und jeder Teil zählt als 1 Anfrage."
     }
   };
-  var ICON = { night: "\uD83C\uDF19", now: "\u26A1" };
+  var ICON = { night: "\uD83C\uDF19", now: "\u26A1", more: "＋" };
   // Same rule as the backend (popular/app.py): a season over CHUNK_OVER episodes only in parts of CHUNK_SIZE.
   var CHUNK_OVER = 30;
   var CHUNK_SIZE = 25;
@@ -180,9 +180,30 @@
     return actions;
   }
 
+  // "More seasons" of a series in the library (entry it.m): only while a season or part is left to ask; opens the season choice with both modes.
+  function moreActions(doc, it, lang, tv, states) {
+    var st = it.m && it.k === "tv" && Array.isArray(it.ss) && states && states.entries ? states.entries[it.m] : null;
+    if (!st || st.state !== "requestable") return null;
+    var actions = el(doc, "div", "hssTopActions");
+    var b = el(doc, "button", "hssTopBtn hssTopBtn-more" + (tv ? " hssTopBtn-icon" : ""), tv ? ICON.more : tr(lang, "more"));
+    b.type = "button";
+    b.setAttribute("data-hss-x", it.m);
+    b.setAttribute("data-hss-mode", "more");
+    b.setAttribute("data-hss-pick", "1");
+    b.setAttribute("title", tr(lang, "moreHint"));
+    b.setAttribute("aria-label", titleOf(it, lang) + ": " + tr(lang, "moreHint"));
+    b.hssItem = it;
+    b.disabled = (typeof states.left === "number" && states.left <= 0) || !!states.dailyFull;
+    actions.appendChild(b);
+    return actions;
+  }
+
   // Season choice of a series card: each offered season, a big one in parts; owned / requested / queued ones show their state instead of a box.
+  // mode "more" (series in the library): only what is left to ask, a button per mode.
   function seasonPicker(doc, it, mode, lang, states) {
-    var st = (states && states.entries && states.entries[it.x]) || {};
+    var x = it.x || it.m;
+    var more = mode === "more";
+    var st = (states && states.entries && states.entries[x]) || {};
     var seasons = st.seasons || {}, chunks = st.chunks || {};
     var left = states && typeof states.left === "number" ? states.left : null;
     var title = tr(lang, "pickTitle", { t: titleOf(it, lang) });
@@ -190,7 +211,7 @@
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-modal", "true");
     root.setAttribute("aria-label", title);
-    root.setAttribute("data-hss-x", it.x);
+    root.setAttribute("data-hss-x", x);
     root.setAttribute("data-hss-mode", mode);
     var box = root.appendChild(el(doc, "div", "hssSeasonsBox focuscontainer"));
     box.appendChild(el(doc, "h2", null, title));
@@ -203,9 +224,13 @@
       if (s.state === "declined") return tr(lang, "declined");
       return tr(lang, s.badge || "requested");
     }
+    function open(s) {
+      return !s || s.state === "failed";
+    }
     function row(name, s, season, chunk) {
+      if (more && !open(s)) return;
       var r = list.appendChild(el(doc, "label", "hssSeasonRow"));
-      if (!s || s.state === "failed") {
+      if (open(s)) {
         var b = r.appendChild(el(doc, "input"));
         b.type = "checkbox";
         b.setAttribute("data-season", String(season));
@@ -220,21 +245,29 @@
         row(tr(lang, "seasonRow", { n: n, e: eps }), seasons[String(n)], n, null);
         return;
       }
-      list.appendChild(el(doc, "div", "hssSeasonGroup", tr(lang, "seasonParts", { n: n, e: eps })));
+      var parts = [];
+      for (var j = 0; j * CHUNK_SIZE < eps; j++) parts.push(chunks[n + ":" + j]);
+      if (!more || parts.some(open)) list.appendChild(el(doc, "div", "hssSeasonGroup", tr(lang, "seasonParts", { n: n, e: eps })));
       for (var i = 0; i * CHUNK_SIZE < eps; i++) row(tr(lang, "part", { a: i * CHUNK_SIZE + 1, b: Math.min(eps, (i + 1) * CHUNK_SIZE) }), chunks[n + ":" + i], n, i);
     });
     box.appendChild(el(doc, "div", "hssSeasonsHint", left === null ? tr(lang, "pickHintFree") : tr(lang, "pickHint", { n: left })));
     var actions = box.appendChild(el(doc, "div", "hssSeasonsActions"));
-    var go = actions.appendChild(el(doc, "button", "hssSeasonsGo"));
-    go.type = "button";
+    var gos = (more ? ["night", "now"] : [mode]).map(function (m) {
+      var go = actions.appendChild(el(doc, "button", "hssSeasonsGo"));
+      go.type = "button";
+      go.setAttribute("data-hss-mode", m);
+      return go;
+    });
     actions.appendChild(el(doc, "button", "hssSeasonsCancel", tr(lang, "cancel"))).type = "button";
     function update() {
       var boxes = [].slice.call(list.querySelectorAll("input[type=checkbox]"));
       var n = boxes.filter(function (b) { return b.checked; }).length;
       boxes.forEach(function (b) { b.disabled = !b.checked && left !== null && n >= left; });
-      var label = tr(lang, mode === "night" ? "tonight" : "now");
-      go.textContent = n ? label + ": " + n : label;
-      go.disabled = n === 0;
+      gos.forEach(function (go) {
+        var label = tr(lang, go.getAttribute("data-hss-mode") === "night" ? "tonight" : "now");
+        go.textContent = n ? label + ": " + n : label;
+        go.disabled = n === 0;
+      });
     }
     root.addEventListener("change", update);
     update();
@@ -291,6 +324,8 @@
       var P = (doc.defaultView || {}).HssPlayTv;
       var pb = !tv && P && P.cardIcon && P.cardIcon(doc, { id: entry.jf.id, type: entry.jf.type || (it.k === "tv" ? "Series" : "Movie"), name: name }, lang);
       if (pb) poster.appendChild(pb);
+      var more = moreActions(doc, it, lang, tv, states);
+      if (more) c.appendChild(more);
       return c;
     }
     if (!it.x) {
@@ -323,7 +358,8 @@
   function rowKey(entries, lang, states, doc) {
     var play = doc && doc.defaultView && doc.defaultView.HssPlayTv ? "p" : "";
     return langOf(lang) + play + "|" + entries.map(function (e) {
-      var st = states && states.entries && e.item.x ? states.entries[e.item.x] : null;
+      var x = e.item.x || e.item.m;
+      var st = states && states.entries && x ? states.entries[x] : null;
       return [e.item.k, e.item.id, e.item.s, e.item.r, e.jf ? e.jf.id : "", st ? st.state + st.badge : ""].join(":");
     }).join(",") + "|" + (states ? states.left + ":" + !!states.dailyFull : "");
   }
@@ -838,6 +874,7 @@
     ".hssPopularSource { margin-top: 2em; font-size: 0.8em; opacity: 0.55; }",
     ".hssTopBtn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }",
     ".hssTopBtn-icon { flex: 1 1 0; font-size: 1.05em; padding: 0.3em 0; text-align: center; }",
+    ".hssTopBtn-more { white-space: normal; }",
     ".hssTopLegend { margin-left: 1.2em; font-size: 0.9em; opacity: 0.7; }",
     "body.hssPopularOpen .MuiDrawer-paper .Mui-selected:not(.hssPopularNav) { background-color: transparent !important; }",
     "body.hssPopularOpen .MuiStack-root > .Mui-selected:not(.hssPopularNav) { background-color: transparent !important; }",
@@ -1119,12 +1156,12 @@
     }
 
     // One request per picked season or part, one after the other (each one counts on its own).
-    function submitPicker(p) {
+    function submitPicker(p, go) {
       var a = api();
-      var go = p.querySelector(".hssSeasonsGo");
+      var gos = [].slice.call(p.querySelectorAll(".hssSeasonsGo"));
       if (!a || go.disabled) return;
-      go.disabled = true;
-      var x = p.getAttribute("data-hss-x"), mode = p.getAttribute("data-hss-mode");
+      gos.forEach(function (b) { b.disabled = true; });
+      var x = p.getAttribute("data-hss-x"), mode = go.getAttribute("data-hss-mode");
       var failed = 0;
       pickedSeasons(p).reduce(function (chain, extra) {
         return chain.then(function () {
@@ -1136,7 +1173,7 @@
         return loadStates(a, true);
       }).then(function () {
         if (failed) {
-          go.disabled = false;
+          gos.forEach(function (b) { b.disabled = false; });
           p.querySelector(".hssSeasonsHint").textContent = tr(lang(), "failed");
         } else {
           closePicker(true);
@@ -1174,7 +1211,7 @@
       if (t.closest("[data-hss-play], .hssPlayMenu")) return;
       var picker = t.closest(".hssSeasons");
       if (picker) {
-        if (t.closest(".hssSeasonsGo")) submitPicker(picker);
+        if (t.closest(".hssSeasonsGo")) submitPicker(picker, t.closest(".hssSeasonsGo"));
         else if (t.closest(".hssSeasonsCancel") || t === picker) closePicker(true);
         else return;
         e.preventDefault();

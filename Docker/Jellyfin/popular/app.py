@@ -305,6 +305,10 @@ class Core:
     def allow(self):
         return {k: v for k, v in self.allow_raw().items() if v.get("res")}
 
+    def more(self):
+        """Series in the library with seasons to offer ("More seasons"): the web season choice only, never the TV / Moonfin paths (allow, allow_index)."""
+        return {k: v for k, v in self.allow_raw().items() if v.get("owned") is True and v.get("kind") == "tv" and isinstance(v.get("seasons"), list)}
+
     def allow_index(self):
         """(kind, tmdb) -> requestable entry; rows listing the same title collapse to the first one."""
         out = {}
@@ -316,7 +320,7 @@ class Core:
         """Listed (details sidecars or the allow-list) but without a found release, so not requestable yet."""
         if (kind, tmdb) in self.allow_index():
             return False
-        if any(e.get("kind") == kind and e.get("tmdb") == tmdb for e in self.allow_raw().values()):
+        if any(e.get("kind") == kind and e.get("tmdb") == tmdb and not e.get("owned") for e in self.allow_raw().values()):
             return True
         return any(isinstance(e, dict) and e.get("k") == kind and e.get("id") == tmdb for f in self.cfg.details_files for e in self.sidecar(f).values())
 
@@ -1146,7 +1150,7 @@ class Core:
         now = self.clock()
         entries = {}
         chunks = None
-        for x, e in self.allow().items():
+        for x, e in {**self.allow(), **self.more()}.items():
             m = media.get(f"{e['kind']}/{e['tmdb']}")
             if e["kind"] == "tv" and isinstance(e.get("seasons"), list):
                 if chunks is None:
@@ -1292,12 +1296,15 @@ class Core:
             return 400, {"error": "only {id, mode, check, season, chunk}"}
         x, mode = req["id"], req.get("mode", "night")
         log = {"user": user["name"], "userId": user["id"], "entry": x[:64], "mode": mode}
-        entry = self.allow().get(x)
+        entry = self.allow().get(x) or self.more().get(x)
         if not entry:
             self.audit(**log, decision="unknown entry")
             return 403, {"error": "not in the current list"}
         log.update(title=entry["title"], ref=entry["ref"])
         season, chunk = req.get("season"), req.get("chunk")
+        if entry.get("owned") and season is None:
+            self.audit(**log, decision="refused: no season")
+            return 403, {"error": "not offered"}
         if season is not None:
             if not self.offered(entry, season, chunk):
                 self.audit(**log, decision="refused: not offered", season=season, chunk=chunk)
