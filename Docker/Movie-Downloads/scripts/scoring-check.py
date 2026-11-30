@@ -184,6 +184,14 @@ def check_app(app, cfg):
         for name in (stem + "-" + grp + "er", stem + "-X" + grp):
             cfs = [c["name"] for c in api("/parse", title=name).get("customFormats", [])]
             check(f"(l) `{name}` does not match `Bad Group: {grp}`", f"Bad Group: {grp}" not in cfs, cfs)
+    # Own `Hardcoded subs` (2026-11-30): burnt-in subtitles named in the release, rejected everywhere like a bad group.
+    base = names(t, [o, "English", "German"], V2160, "DDP5.1")
+    for name in (base.replace(".2160p", ".HC.2160p"), base.replace(".2160p", ".KORSUB.2160p"), base.replace(".2160p", ".HardSub.2160p")):
+        cfs = [c["name"] for c in api("/parse", title=name).get("customFormats", [])]
+        check(f"(l) `{name}` matches `Hardcoded subs`", "Hardcoded subs" in cfs, cfs)
+        for prof, p in profiles.items():
+            s = {f["name"]: f["score"] for f in p["formatItems"]}
+            check(f"(l) hardcoded subs rejected in {prof}", sum(s.get(c, 0) for c in cfs) < p["minFormatScore"], sum(s.get(c, 0) for c in cfs))
     single = names(t, [o], V1080, "DDP5.1")
     score(cfg["profiles"]["4k"], [o], V1080)
     check("original-only release gets no extra-language bonus", not any(c.startswith("Extra audio: ") for c in cache[single][0]), cache[single][0])

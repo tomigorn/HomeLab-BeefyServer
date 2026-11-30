@@ -1,0 +1,19 @@
+{
+  "trash_id": "440e676a37f8bd67d4be6c068481758b",
+  "trash_scores": {
+    "default": 0
+  },
+  "name": "Hardcoded subs",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "HC, KORSUB, hardsub or hardcoded in the release name",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": {
+        "value": "(?<![A-Za-z0-9])(hc|hc[ ._-]?subs?|hard[ ._-]?subs?|hard[ ._-]?subbed|hard[ ._-]?coded([ ._-]?subs?)?|kor[ ._-]?subs?)(?![A-Za-z0-9])"
+      }
+    }
+  ]
+}
