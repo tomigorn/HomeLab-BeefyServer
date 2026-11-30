@@ -199,18 +199,36 @@ test("title page, downloaded: an In library marker and Seerr's Play on Jellyfin 
   assert.equal(w.document.querySelector(`a[href="${URL_JF}"]`).getAttribute("href"), URL_JF);
 });
 
-test("title page on a phone: Play opens the Moonfin app", async () => {
-  const w = await detail("movie/10", PLAY, { status: 5, jellyfinMediaId: "82b2", mediaUrl: URL_JF, requests: [] }, (win) => {
-    Object.defineProperty(win.navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" });
-    Object.defineProperty(win.navigator, "maxTouchPoints", { value: 5 });
-  });
-  const a = w.document.querySelector(`a[href="${URL_JF}"]`);
-  let went = null;
-  w.hgTitleStatus.go = (u) => { went = u; };
-  const ev = new w.MouseEvent("click", { bubbles: true, cancelable: true });
-  a.dispatchEvent(ev);
-  assert.equal(ev.defaultPrevented, true);
-  assert.equal(went, "moonfin://item?id=82b2&serverId=3d95");
+// As live on 2026-11-30 (canary, /movie/1514026): Seerr's "Available" pill in .media-status and the Play split button both link to mediaInfo.mediaUrl; the detail answer carries jellyfinMediaId.
+const STATUS_PILL = `<a href="${URL_JF}" target="_blank" rel="noopener noreferrer" class="px-2 inline-flex rounded-full"><div><span>Available</span></div></a>`;
+// Jellyfin logo link in the facts panel, as live (.media-page .media-facts .media-fact)
+const FACT_LOGO = `<div class="media-page"><div class="media-overview"><div class="media-overview-right"><div class="media-facts"><div class="media-fact"><div class="flex w-full items-center justify-center"><a href="${URL_JF}" class="w-12 opacity-50" target="_blank" rel="noreferrer">JF</a></div></div></div></div></div></div>`;
+const iphone = (win) => {
+  Object.defineProperty(win.navigator, "userAgent", { value: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" });
+  Object.defineProperty(win.navigator, "maxTouchPoints", { value: 5 });
+};
+
+test("title page on a phone: every Jellyfin link of the page points to the Moonfin app", async () => {
+  const w = await detail("movie/10", PLAY, { status: 5, jellyfinMediaId: "82b2", mediaUrl: URL_JF, requests: [] }, iphone);
+  w.document.querySelector(".media-status").innerHTML = STATUS_PILL;
+  w.document.body.insertAdjacentHTML("beforeend", FACT_LOGO);
+  w.hgTitleStatus.run();
+  await settle();
+  const links = [...w.document.querySelectorAll("a")].filter((a) => !/youtube|discover/.test(a.getAttribute("href")));
+  assert.equal(links.length, 3);
+  for (const a of links) {
+    assert.equal(a.getAttribute("href"), "moonfin://item?id=82b2&serverId=3d95");
+    assert.equal(a.hasAttribute("target"), false);
+  }
+  assert.equal(w.document.querySelectorAll(`a[href="${URL_JF}"]`).length, 0);
+});
+
+test("title page on a laptop: Jellyfin links stay on the web app", async () => {
+  const w = await detail("movie/10", PLAY, { status: 5, jellyfinMediaId: "82b2", mediaUrl: URL_JF, requests: [] });
+  w.document.querySelector(".media-status").innerHTML = STATUS_PILL;
+  w.hgTitleStatus.run();
+  await settle();
+  assert.equal(w.document.querySelectorAll(`.media-header a[href="${URL_JF}"][target="_blank"]`).length, 2);
 });
 
 test("title page, not requested: Seerr unchanged", async () => {

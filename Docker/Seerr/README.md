@@ -781,7 +781,7 @@ Status of a requested or downloaded title on every poster, on hover and on the t
 | Poster, always (all devices) | band at the bottom: `✓ In library` · `◐ 3 of 10` (series: episodes on disk of all) · `📅 Out 1 Feb` · `🌙 Tonight` · `⬇ On its way` · `⏳ Waiting for OK` · `🔍 Searching…`; dark fill, coloured top edge (green / sky / amber / indigo); not requested: none. Top tags unchanged |
 | Hover (tap on phones) | full-width bar where Request would be: downloaded → caption + green **▶ Play on Jellyfin**; requested → status bar with the long wording (`📅 Waiting for release · 1 Feb`, `🔍 Searching…`), not a link (a click opens the title). Seerr's own Request button: unchanged |
 | Title page | downloaded: marker `✓ In library` / `◐ 3 of 10 episodes` and Seerr's **Play on Jellyfin** split button turned green (its menu stays); requested: status button next to Trailer `🔍 Searching… · requested 12 Nov`, hint: what it means, release date, every request (date · name, declined left out) |
-| Play | laptop: Jellyfin web (`mediaUrl` from Seerr); iPhone / iPad / Android: Moonfin app, `moonfin://item?id=<item>&serverId=<server>` (Moonfin-Core `deep_link_service.dart`) |
+| Play | laptop: Jellyfin web (`mediaUrl` from Seerr); iPhone / iPad / Android: Moonfin app, `moonfin://item?id=<item>&serverId=<server>` (Moonfin-Core `deep_link_service.dart`); on phones every Jellyfin link of the title page (status pill, Play button, logo in the facts) points there |
 | German | `✓ In der Bibliothek`, `◐ 3 von 10`, `📅 Ab 1. Feb.`, `🔍 Wird gesucht…`, `angefragt 12. Nov.`, `▶ In Jellyfin abspielen` |
 
 | State | From |
