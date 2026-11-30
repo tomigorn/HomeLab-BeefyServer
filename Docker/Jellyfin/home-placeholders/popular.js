@@ -3,10 +3,15 @@
   // Data: window.HssPopular from scripts/popular.py; the user's own library and requests through their own session.
   var API = "hss-popular/";
   var TMDB_IMG = "https://image.tmdb.org/t/p/";
+  // key: a Netflix Top 10 (data.home); row: a suggestion list (data.rows), each person can hide it (Settings → Home).
   var HOME = [
     { id: "Top10Shows", key: "shows", kind: "tv", after: "RecentlyAddedShows" },
+    { id: "SuggestIntriguing", row: "suggest-intriguing-tv", kind: "tv", after: "Top10Shows" },
+    { id: "SuggestHorror", row: "suggest-horror-tv", kind: "tv", after: "SuggestIntriguing" },
     { id: "Top10Movies", key: "movies", kind: "movie", after: "RecentlyWatchedSeries" }
   ];
+  var PREFS_ID = "hss-home";
+  var PREFS_CLIENT = "hss";
   // Nav order follows the library order (Movies, Shows).
   var NAV = [
     { kind: "movie", label: "pageMovies", icon: "movie" },
@@ -23,7 +28,8 @@
       details: "details", seasonLong: "Season {n}",
       tvCode: "Code for TV", tvHint: "On the TV in Moonfin, Settings, Requests sign-in (Jellyfin account): username {u}, password = this code. Valid {m} min (until {t}), once.", tvLimit: "Limit reached: 5 codes per hour", tvExpired: "Code expired: get a new one", tvFailed: "Code request failed",
       none: "Not able to download", notYet: "Not downloaded yet", checked: "checked {d} · rechecked daily", unchecked: "not checked yet · checked tonight", unknown: "Title not identified",
-      source: "Sources: Netflix Top 10 Switzerland (weekly), TMDB popularity, where to stream in Switzerland by JustWatch (via TMDB). Only titles in the library or with a release found are shown."
+      source: "Sources: Netflix Top 10 Switzerland (weekly), TMDB popularity, where to stream in Switzerland by JustWatch (via TMDB). Only titles in the library or with a release found are shown.",
+      settingsTitle: "Suggestion rows on the home", settingsHint: "Untick a row to hide it from your home, on the website and in the Jellyfin apps. Moonfin has its own home row settings."
     },
     de: {
       Top10Shows: "Top 10 Serien in der Schweiz", Top10Movies: "Top 10 Filme in der Schweiz", pageMovies: "Beliebte Filme", pageShows: "Beliebte Serien", close: "Schliessen",
@@ -35,7 +41,8 @@
       details: "Details", seasonLong: "Staffel {n}",
       tvCode: "Code für TV", tvHint: "Auf dem TV in Moonfin, Einstellungen, Requests-Anmeldung (Jellyfin-Konto): Benutzername {u}, Passwort = dieser Code. Gültig {m} Min. (bis {t}), einmal.", tvLimit: "Limite erreicht: 5 Codes pro Stunde", tvExpired: "Code abgelaufen: neuen anfordern", tvFailed: "Code-Anfrage fehlgeschlagen",
       none: "Nicht herunterladbar", notYet: "Noch nicht heruntergeladen", checked: "geprüft {d} · täglich neu geprüft", unchecked: "noch nicht geprüft · wird heute Nacht geprüft", unknown: "Titel nicht erkannt",
-      source: "Quellen: Netflix Top 10 Schweiz (wöchentlich), TMDB-Beliebtheit, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Nur Titel aus der Bibliothek oder mit gefundenem Release."
+      source: "Quellen: Netflix Top 10 Schweiz (wöchentlich), TMDB-Beliebtheit, Streaming-Angebot in der Schweiz von JustWatch (über TMDB). Nur Titel aus der Bibliothek oder mit gefundenem Release.",
+      settingsTitle: "Vorschlagsreihen auf der Startseite", settingsHint: "Reihe abwählen, um sie auf deiner Startseite auszublenden, auf der Website und in den Jellyfin-Apps. Moonfin hat eigene Einstellungen für die Startseiten-Reihen."
     }
   };
   var ICON = { night: "\uD83C\uDF19", now: "\u26A1" };
@@ -275,12 +282,56 @@
   var ROW = '<div class="sectionTitleContainer sectionTitleContainer-cards padded-left"><h2 class="sectionTitle sectionTitle-cards"></h2></div>' +
     '<div class="hssTopScroll focuscontainer-x"></div>';
 
-  function syncHome(container, data, lib, lang, states) {
+  function homeRow(data, h) {
+    if (!h.row) return null;
+    var rows = (data && data.rows) || [];
+    for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].id === h.row) return rows[i];
+    return null;
+  }
+
+  function homeItems(data, h) {
+    if (h.key) return ((data && data.home) || {})[h.key] || [];
+    var r = homeRow(data, h);
+    return (r && r.items) || [];
+  }
+
+  function homeName(data, h, lang) {
+    if (h.key) return tr(lang, h.id);
+    var n = (homeRow(data, h) || {}).name || {};
+    return n[langOf(lang)] || n.en || "";
+  }
+
+  function hideable(h) {
+    return !!h.row;
+  }
+
+  function isHidden(h, hidden) {
+    return hideable(h) && (hidden || []).indexOf(h.id) !== -1;
+  }
+
+  // The home rows with data the user has not hidden.
+  function homeShown(data, hidden) {
+    return HOME.filter(function (h) { return !isHidden(h, hidden) && homeItems(data, h).length; });
+  }
+
+  // A row's anchor; an anchor that is one of our rows and not shown hands over its own.
+  function anchorOf(h, ids) {
+    var after = h.after;
+    for (var n = 0; n < HOME.length; n++) {
+      var a = HOME.filter(function (x) { return x.id === after; })[0];
+      if (!a || ids.indexOf(a.id) !== -1) break;
+      after = a.after;
+    }
+    return after;
+  }
+
+  function syncHome(container, data, lib, lang, states, hidden) {
     var doc = container.ownerDocument;
     var tv = doc.documentElement.classList.contains("layout-tv");
+    var ids = homeShown(data, hidden).map(function (h) { return h.id; });
     for (var i = 0; i < HOME.length; i++) {
       var h = HOME[i];
-      var entries = visible(((data && data.home) || {})[h.key], lib);
+      var entries = isHidden(h, hidden) ? [] : visible(homeItems(data, h), lib);
       var sec = container.querySelector(".verticalSection." + h.id + "[data-hss-client]");
       if (!entries.length) {
         if (sec) sec.remove();
@@ -291,7 +342,8 @@
       if (!sec) {
         // Its slot from empty-sections.js, else right after its anchor; neither yet = wait (appended it would show at the top).
         var slot = container.querySelector('[data-hss-placeholder="' + h.id + '"]');
-        var anchor = slot ? null : container.querySelector(".verticalSection." + h.after + ', [data-hss-placeholder="' + h.after + '"]');
+        var after = anchorOf(h, ids);
+        var anchor = slot ? null : container.querySelector(".verticalSection." + after + ', [data-hss-placeholder="' + after + '"]');
         if (!slot && !anchor) continue;
         sec = el(doc, "div", "verticalSection hssTopRow " + h.id);
         sec.innerHTML = ROW;
@@ -299,20 +351,80 @@
         container.insertBefore(sec, slot || anchor.nextSibling);
       }
       sec.setAttribute("data-hss-client", key);
-      sec.querySelector("h2").textContent = tr(lang, h.id);
+      sec.querySelector("h2").textContent = homeName(data, h, lang);
       fillRow(sec, entries, lang, tv, states);
     }
   }
 
   // Slots for the home layout (empty-sections.js reads window.HssExtraRows): only rows with data.
-  function extraRows(data) {
-    var out = [];
-    for (var i = 0; i < HOME.length; i++) {
-      var h = HOME[i];
-      if (!data || !data.home || !(data.home[h.key] || []).length) continue;
-      out.push({ id: h.id, after: h.after, name: { en: TEXT.en[h.id], de: TEXT.de[h.id] } });
+  function extraRows(data, hidden) {
+    var shown = homeShown(data, hidden);
+    var ids = shown.map(function (h) { return h.id; });
+    return shown.map(function (h) {
+      return { id: h.id, after: anchorOf(h, ids), name: { en: homeName(data, h, "en"), de: homeName(data, h, "de") } };
+    });
+  }
+
+  function parseHidden(value) {
+    var ids = HOME.filter(hideable).map(function (h) { return h.id; });
+    return String(value || "").split(",").filter(function (id) { return ids.indexOf(id) !== -1; });
+  }
+
+  // The user's own display preferences (server-side, every browser and app of the account); nothing stored = every row on.
+  function loadHidden(api) {
+    if (!api.getDisplayPreferences) return Promise.resolve([]);
+    return api.getDisplayPreferences(PREFS_ID, api.getCurrentUserId(), PREFS_CLIENT)
+      .then(function (p) { return parseHidden(p && p.CustomPrefs && p.CustomPrefs.hiddenRows); }, function () { return []; });
+  }
+
+  function saveHidden(api, hidden) {
+    var uid = api.getCurrentUserId();
+    return api.getDisplayPreferences(PREFS_ID, uid, PREFS_CLIENT)
+      .then(null, function () { return null; })
+      .then(function (p) {
+        p = p || {};
+        p.Id = p.Id || PREFS_ID;
+        var custom = {};
+        for (var k in p.CustomPrefs || {}) custom[k] = p.CustomPrefs[k];
+        custom.hiddenRows = parseHidden(hidden.join(",")).join(",");
+        p.CustomPrefs = custom;
+        return api.updateDisplayPreferences(PREFS_ID, p, uid, PREFS_CLIENT);
+      });
+  }
+
+  // Settings → Home: a box per suggestion row, first in the page; Jellyfin's own section pickers are hidden there (empty-sections.js).
+  function homeSettings(doc, data, lang, hidden, onChange) {
+    var host = doc.querySelector(".homeScreenSettingsContainer");
+    var rows = HOME.filter(function (h) { return hideable(h) && homeRow(data, h); });
+    if (!host || !rows.length) return null;
+    var box = host.querySelector(".hssHomeRowsSettings");
+    var key = (hidden || []).join(",");
+    if (box && box.hssHidden === key) return box;
+    if (!box) {
+      box = el(doc, "div", "verticalSection hssHomeRowsSettings");
+      box.appendChild(el(doc, "h2", "sectionTitle", tr(lang, "settingsTitle")));
+      for (var i = 0; i < rows.length; i++) {
+        // Parsed markup: Jellyfin's custom-elements polyfill upgrades is= on insertion (its createElement fails on an options argument).
+        var label = el(doc, "label", "checkboxContainer");
+        label.innerHTML = '<input type="checkbox" is="emby-checkbox" class="emby-checkbox"><span class="checkboxLabel"></span>';
+        label.firstChild.setAttribute("data-hss-row", rows[i].id);
+        label.lastChild.textContent = homeName(data, rows[i], lang);
+        box.appendChild(label);
+      }
+      box.appendChild(el(doc, "div", "fieldDescription", tr(lang, "settingsHint")));
+      box.addEventListener("change", function () {
+        var off = [];
+        var all = box.querySelectorAll("input[data-hss-row]");
+        for (var j = 0; j < all.length; j++) if (!all[j].checked) off.push(all[j].getAttribute("data-hss-row"));
+        box.hssHidden = off.join(",");
+        onChange(off);
+      });
+      host.insertBefore(box, host.firstChild);
     }
-    return out;
+    var inputs = box.querySelectorAll("input[data-hss-row]");
+    for (var n = 0; n < inputs.length; n++) inputs[n].checked = (hidden || []).indexOf(inputs[n].getAttribute("data-hss-row")) === -1;
+    box.hssHidden = key;
+    return box;
   }
 
   function navKind(kind) {
@@ -448,7 +560,7 @@
     close.innerHTML = '<span class="material-icons close" aria-hidden="true"></span>';
     head.appendChild(close);
     page.appendChild(head);
-    var rows = HOME.filter(function (h) { return h.kind === nav.kind; })
+    var rows = HOME.filter(function (h) { return h.key && h.kind === nav.kind; })
       .map(function (h) { return { id: h.id, name: { en: TEXT.en[h.id], de: TEXT.de[h.id] }, items: ((data && data.home) || {})[h.key] }; })
       .concat(((data && data.rows) || []).filter(function (r) { return !r.kind || r.kind === nav.kind; }));
     for (var i = 0; i < rows.length; i++) {
@@ -615,6 +727,7 @@
     var states = null, statesAt = 0, statesLoading = null;
     var timer = null;
     var fitMemo = null;
+    var hidden = null, hiddenUser = null, hiddenAt = 0, hiddenLoading = false;
 
     function lang() { return doc.documentElement.lang || win.navigator.language || "en"; }
     function tv() { return doc.documentElement.classList.contains("layout-tv"); }
@@ -643,6 +756,50 @@
       return a && a.getCurrentUserId && a.getCurrentUserId() ? a : null;
     }
 
+    // Hidden rows: painted at once from this browser's copy, refreshed from the server every LIB_TTL_MS.
+    function currentHidden(a) {
+      var uid = a.getCurrentUserId();
+      if (hiddenUser !== uid) {
+        hiddenUser = uid;
+        hiddenAt = 0;
+        hidden = null;
+        try { var v = win.localStorage.getItem("hss-rows-hidden:" + uid); if (v !== null) hidden = parseHidden(v); } catch (e) {}
+      }
+      if (!hiddenLoading && Date.now() - hiddenAt > LIB_TTL_MS) {
+        hiddenLoading = true;
+        loadHidden(a).then(function (h) {
+          hiddenLoading = false;
+          hiddenAt = Date.now();
+          if (hiddenUser === uid) setHidden(uid, h);
+        });
+      }
+      return hidden || [];
+    }
+
+    function setHidden(uid, h) {
+      var changed = (hidden || []).join(",") !== h.join(",");
+      hidden = h;
+      try { win.localStorage.setItem("hss-rows-hidden:" + uid, h.join(",")); } catch (e) {}
+      if (changed && !timer) timer = win.setTimeout(tick, 0);
+    }
+
+    function updateExtra(a) {
+      var mine = extraRows(data, currentHidden(a));
+      var others = (win.HssExtraRows || []).filter(function (r) { return HOME.every(function (h) { return h.id !== r.id; }); });
+      var next = others.concat(mine);
+      if (JSON.stringify(next) !== JSON.stringify(win.HssExtraRows || [])) win.HssExtraRows = next;
+    }
+
+    function settings(a) {
+      if (!doc.querySelector(".homeScreenSettingsContainer")) return;
+      var uid = a.getCurrentUserId();
+      homeSettings(doc, data, lang(), currentHidden(a), function (h) {
+        setHidden(uid, h);
+        updateExtra(a);
+        saveHidden(a, h).then(null, function () { hiddenAt = 0; });
+      });
+    }
+
     function paintHome() {
       var a = api();
       if (!a) return;
@@ -652,8 +809,8 @@
       for (var i = 0; i < containers.length; i++) if (!containers[i].closest(".hide") && containers[i].querySelector(".verticalSection[data-page]")) live.push(containers[i]);
       if (!live.length) return;
       loadLib(a).then(function (l) {
-        live.forEach(function (c) { syncHome(c, data, l, lang(), states); });
-        return loadStates(a, false).then(function () { live.forEach(function (c) { if (c.isConnected) syncHome(c, data, l, lang(), states); }); });
+        live.forEach(function (c) { syncHome(c, data, l, lang(), states, currentHidden(a)); });
+        return loadStates(a, false).then(function () { live.forEach(function (c) { if (c.isConnected) syncHome(c, data, l, lang(), states, currentHidden(a)); }); });
       });
     }
 
@@ -822,7 +979,8 @@
     function register() {
       if (data || !win.HssPopular) return !!data;
       data = win.HssPopular;
-      win.HssExtraRows = (win.HssExtraRows || []).filter(function (r) { return HOME.every(function (h) { return h.id !== r.id; }); }).concat(extraRows(data));
+      var a = api();
+      win.HssExtraRows = (win.HssExtraRows || []).filter(function (r) { return HOME.every(function (h) { return h.id !== r.id; }); }).concat(extraRows(data, a ? currentHidden(a) : []));
       return true;
     }
 
@@ -834,10 +992,13 @@
       hideTrending(doc, win.HssTrendingHide);
       if (openedAt && openedAt !== win.location.href) { openedAt = null; closePage(false); }
       if (!register()) return;
+      var a = api();
+      if (a) updateExtra(a);
       observer.disconnect();
       try {
         var open = doc.querySelector(".hssPopularPage");
         navLinks(doc, lang(), open && open.getAttribute("data-hss-kind"));
+        if (a) settings(a);
       } finally {
         watch();
       }
@@ -856,7 +1017,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { CSS: CSS, hideTrending: hideTrending, actionsFor: actionsFor, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
+    module.exports = { CSS: CSS, hideTrending: hideTrending, actionsFor: actionsFor, detailKey: detailKey, fitPoster: fitPoster, fitAll: fitAll, libraryMap: libraryMap, visible: visible, card: card, fillRow: fillRow, rowKey: rowKey, prefit: prefit, posterUrl: posterUrl, syncHome: syncHome, extraRows: extraRows, homeSettings: homeSettings, loadHidden: loadHidden, saveHidden: saveHidden, navLinks: navLinks, buildPage: buildPage, request: request, tvCode: tvCode, start: start };
   } else if (window.MutationObserver && document.body) {
     start(window);
   } else if (window.MutationObserver) {

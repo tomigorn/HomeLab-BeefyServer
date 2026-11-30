@@ -16,6 +16,8 @@ _spec.loader.exec_module(mb)
 LISTS = [
     {"Id": "t1", "Name": "Top 10 Switzerland · Movies", "Count": 10},
     {"Id": "t2", "Name": "Top 10 Switzerland · Shows", "Count": 10},
+    {"Id": "s1", "Name": "Intriguing shows", "Count": 50},
+    {"Id": "s2", "Name": "Horror & thriller series", "Count": 50},
     {"Id": "c1", "Name": "Coming soon", "Count": 4},
     {"Id": "n1", "Name": "Netflix · Movies", "Count": 20},
     {"Id": "n2", "Name": "Netflix · Shows", "Count": 0},
@@ -33,7 +35,8 @@ FOLDERS = [
 ]
 CONFIG = {"SeerrEnabled": False, "RecommendationsProviderEnabled": True, "PushRelayUrl": "https://push.example.com/send", "SeerrWebhookSecret": "s", "DefaultUserSettings": None}
 STUDIOS = "s1,s2,n1"
-WEB_ORDER = ["resume", "nextup", "Coming soon", "favoritemovies", "favoriteseries", "latestmedia", "Top 10 Switzerland · Shows", "studios", "rewatch",
+WEB_ORDER = ["resume", "nextup", "Coming soon", "favoritemovies", "favoriteseries", "latestmedia", "Top 10 Switzerland · Shows",
+             "Intriguing shows", "Horror & thriller series", "studios", "rewatch",
              "Top 10 Switzerland · Movies", "sinceyouwatched1", "Hidden Gems", "genres", "Harry Potter Collection", "The Lord of the Rings Collection"]
 
 
@@ -44,6 +47,16 @@ def rows(sections):
 class SectionsTest(unittest.TestCase):
     def test_web_order(self):
         self.assertEqual(rows(mb.sections(LISTS)), WEB_ORDER)
+
+    def test_suggestion_lists_right_after_top_10_shows(self):
+        names = rows(mb.sections(LISTS))
+        at = names.index("Top 10 Switzerland · Shows")
+        self.assertEqual(names[at + 1:at + 3], ["Intriguing shows", "Horror & thriller series"])
+
+    def test_suggestion_lists_without_top_10_shows_still_after_recently_added(self):
+        names = rows(mb.sections([i for i in LISTS if i["Id"] != "t2"]))
+        at = names.index("latestmedia")
+        self.assertEqual(names[at + 1:at + 3], ["Intriguing shows", "Horror & thriller series"])
 
     def test_service_and_genre_lists_not_on_home(self):
         names = rows(mb.sections(LISTS))

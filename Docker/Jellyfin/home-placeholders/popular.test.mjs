@@ -892,3 +892,130 @@ test("a row repaints once the Play on TV helper is there", () => {
   d.defaultView.HssPlayTv = dt.playTv;
   assert.notEqual(pp.rowKey(entries, "en", null, d), pp.rowKey(entries, "en", null, doc()));
 });
+
+const SUGGEST_A = { k: "tv", id: 501, s: 2, r: 1, y: 2025, t: { en: "Severance", de: "Severance" }, p: { en: "/sev.jpg" }, o: false, f: "1080p", x: "tokSev", a: true, d: "detSEVxxxxxxxxxxxxxxx" };
+const SUGGEST_B = { k: "tv", id: 999, s: 1, r: 1, y: 2024, t: { en: "Owned Horror", de: "Eigener Horror" }, p: { en: "/oh.jpg" }, o: true, f: null, a: true };
+const DATA_S = { ...DATA, rows: [...DATA.rows,
+  { id: "suggest-intriguing-tv", kind: "tv", type: "suggest", name: { en: "Intriguing shows", de: "Spannende Serien" }, logo: null, items: [SUGGEST_A] },
+  { id: "suggest-horror-tv", kind: "tv", type: "suggest", name: { en: "Horror & thriller series", de: "Horror- & Thriller-Serien" }, logo: null, items: [SUGGEST_B, SUGGEST_A] }
+] };
+
+test("suggestion rows: registered for the home right after Top 10 Shows, names from the lists", () => {
+  assert.deepEqual(pp.extraRows(DATA_S).map((r) => [r.id, r.after, r.name.de]), [
+    ["Top10Shows", "RecentlyAddedShows", "Top 10 Serien in der Schweiz"],
+    ["SuggestIntriguing", "Top10Shows", "Spannende Serien"],
+    ["SuggestHorror", "SuggestIntriguing", "Horror- & Thriller-Serien"],
+    ["Top10Movies", "RecentlyWatchedSeries", "Top 10 Filme in der Schweiz"]
+  ]);
+  assert.deepEqual(pp.extraRows(DATA).map((r) => r.id), ["Top10Shows", "Top10Movies"], "no lists published: no slots");
+});
+
+test("suggestion rows: without Top 10 Shows they follow Recently Added Shows; a hidden one leaves no slot and the next takes its place", () => {
+  const noTop = { ...DATA_S, home: { shows: [], movies: [OWNED] } };
+  assert.deepEqual(pp.extraRows(noTop).map((r) => [r.id, r.after]), [["SuggestIntriguing", "RecentlyAddedShows"], ["SuggestHorror", "SuggestIntriguing"], ["Top10Movies", "RecentlyWatchedSeries"]]);
+  assert.deepEqual(pp.extraRows(DATA_S, ["SuggestIntriguing"]).map((r) => [r.id, r.after]), [["Top10Shows", "RecentlyAddedShows"], ["SuggestHorror", "Top10Shows"], ["Top10Movies", "RecentlyWatchedSeries"]]);
+  assert.deepEqual(pp.extraRows(DATA_S, ["SuggestIntriguing", "SuggestHorror"]).map((r) => r.id), ["Top10Shows", "Top10Movies"]);
+  assert.deepEqual(pp.extraRows(DATA_S, ["Top10Shows"]).map((r) => r.id), ["Top10Shows", "SuggestIntriguing", "SuggestHorror", "Top10Movies"], "Top 10 cannot be hidden");
+});
+
+test("suggestion rows on the home: Top 10 cards after Top 10 Shows, missing titles dimmed with 🌙 / ⚡ and the band, owned the real item; hidden = removed", () => {
+  const d = doc('<div class="homeSectionsContainer"><div class="verticalSection RecentlyAddedShows" data-page="1" style="order: 4"></div><div class="verticalSection hssEmptySection" data-hss-placeholder="RecentlyWatchedSeries" style="order: 4"></div></div>');
+  const c = d.querySelector(".homeSectionsContainer");
+  pp.syncHome(c, DATA_S, LIB, "en", null);
+  const ids = [...c.querySelectorAll(".verticalSection")].map((s) => s.classList.contains("hssTopRow") ? [...s.classList].find((k) => /^(Top10|Suggest)/.test(k)) : s.getAttribute("data-hss-placeholder") || "RecentlyAddedShows");
+  assert.deepEqual(ids, ["RecentlyAddedShows", "Top10Shows", "SuggestIntriguing", "SuggestHorror", "RecentlyWatchedSeries", "Top10Movies"]);
+  const intr = c.querySelector(".verticalSection.SuggestIntriguing[data-hss-client]");
+  assert.equal(intr.querySelector("h2").textContent, "Intriguing shows");
+  const card = intr.querySelector(".hssTopCard");
+  assert.ok(card.classList.contains("hssTopDim"));
+  assert.deepEqual([...card.querySelectorAll("button[data-hss-x]")].map((b) => b.getAttribute("data-hss-mode")), ["night", "now"]);
+  assert.ok(card.querySelector(".hssTopBand"));
+  assert.equal(card.querySelector(".hssTopSeason"), null, "whole series: no season badge");
+  const horror = c.querySelector(".verticalSection.SuggestHorror[data-hss-client]");
+  assert.equal(horror.querySelector("h2").textContent, "Horror & thriller series");
+  assert.equal(horror.querySelector("a.hssTopCard").getAttribute("href"), "#/details?id=jf999&serverId=srv");
+  pp.syncHome(c, DATA_S, LIB, "de", null, ["SuggestHorror"]);
+  assert.equal(c.querySelector(".verticalSection.SuggestHorror"), null);
+  assert.equal(c.querySelector(".verticalSection.SuggestIntriguing h2").textContent, "Spannende Serien");
+});
+
+test("suggestion rows stay on the Popular shows page once (not twice through the home list), also when hidden on the home", () => {
+  const d = doc();
+  const page = pp.buildPage(d, DATA_S, LIB, "en", false, null, "tv");
+  assert.deepEqual([...page.querySelectorAll(".hssTopRow")].map((r) => r.getAttribute("data-hss-row")), ["Top10Shows", "service-8-tv", "genre-comedy-tv", "genre-docs-tv", "suggest-intriguing-tv", "suggest-horror-tv"]);
+});
+
+test("Settings → Home: a ticked box per suggestion row (on by default), German labels, built once; unticking reports the hidden rows", () => {
+  const d = doc('<div class="homeScreenSettingsContainer"><div class="selectContainer"></div></div>');
+  const changes = [];
+  pp.homeSettings(d, DATA_S, "en", [], (h) => changes.push(h));
+  pp.homeSettings(d, DATA_S, "en", [], (h) => changes.push(h));
+  const box = d.querySelectorAll(".hssHomeRowsSettings");
+  assert.equal(box.length, 1);
+  assert.equal(box[0].parentNode.firstElementChild, box[0], "first in the home settings");
+  const inputs = [...box[0].querySelectorAll("input[type=checkbox]")];
+  assert.deepEqual(inputs.map((i) => [i.getAttribute("data-hss-row"), i.checked]), [["SuggestIntriguing", true], ["SuggestHorror", true]]);
+  assert.deepEqual([...box[0].querySelectorAll("label")].map((l) => l.textContent), ["Intriguing shows", "Horror & thriller series"]);
+  inputs[1].checked = false;
+  inputs[1].dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+  assert.deepEqual(changes, [["SuggestHorror"]]);
+  const de = doc('<div class="homeScreenSettingsContainer"></div>');
+  pp.homeSettings(de, DATA_S, "de", ["SuggestIntriguing"], () => {});
+  assert.deepEqual([...de.querySelectorAll(".hssHomeRowsSettings input")].map((i) => i.checked), [false, true]);
+  assert.match(de.querySelector(".hssHomeRowsSettings h2").textContent, /Startseite/);
+  assert.equal(pp.homeSettings(doc(), DATA_S, "en", [], () => {}), null, "not on the settings page: nothing");
+});
+
+test("hidden rows are the user's own display preferences (every browser and phone of the account), only known row ids", async () => {
+  const saved = [];
+  const api = {
+    getCurrentUserId: () => "u1",
+    getDisplayPreferences: (id, uid, client) => { saved.push(["get", id, uid, client]); return Promise.resolve({ Id: id, CustomPrefs: { hiddenRows: "SuggestHorror,Top10Shows,<x>", other: "1" } }); },
+    updateDisplayPreferences: (id, obj, uid, client) => { saved.push(["set", id, uid, client, obj.CustomPrefs]); return Promise.resolve(); }
+  };
+  assert.deepEqual(await pp.loadHidden(api), ["SuggestHorror"]);
+  await pp.saveHidden(api, ["SuggestIntriguing", "SuggestHorror"]);
+  assert.deepEqual(saved[0], ["get", "hss-home", "u1", "hss"]);
+  assert.deepEqual(saved.at(-1), ["set", "hss-home", "u1", "hss", { hiddenRows: "SuggestIntriguing,SuggestHorror", other: "1" }]);
+  const failing = { getCurrentUserId: () => "u1", getDisplayPreferences: () => Promise.reject(new Error("404")) };
+  assert.deepEqual(await pp.loadHidden(failing), [], "no preference stored: every row on");
+});
+
+test("started: a row the user hid is not on their home; ticking it again in Settings brings it back", async () => {
+  const dom = new JSDOM('<html lang="en"><body><div class="homeScreenSettingsContainer"></div></body></html>', { url: "https://jellyfin.holy-grail.ch/web/#/mypreferenceshome" });
+  const win = dom.window;
+  let prefs = { hiddenRows: "SuggestHorror" };
+  win.HssPopular = DATA_S;
+  win.ApiClient = {
+    getCurrentUserId: () => "u1", accessToken: () => "tok", getUrl: (p) => p,
+    getJSON: () => Promise.resolve({ Items: [] }),
+    getDisplayPreferences: () => Promise.resolve({ Id: "hss-home", CustomPrefs: { ...prefs } }),
+    updateDisplayPreferences: (id, obj) => { prefs = obj.CustomPrefs; return Promise.resolve(); }
+  };
+  win.fetch = () => Promise.resolve({ status: 200, json: () => Promise.resolve({ entries: {}, left: 5, limit: 5, days: 7 }) });
+  pp.start(win);
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+  try {
+    await tick();
+    await tick();
+    assert.deepEqual(win.HssExtraRows.map((r) => r.id), ["Top10Shows", "SuggestIntriguing", "Top10Movies"]);
+    const horror = win.document.querySelector('.hssHomeRowsSettings input[data-hss-row="SuggestHorror"]');
+    assert.equal(horror.checked, false);
+    horror.checked = true;
+    horror.dispatchEvent(new win.Event("change", { bubbles: true }));
+    await tick();
+    assert.equal(prefs.hiddenRows, "");
+    assert.deepEqual(win.HssExtraRows.map((r) => r.id), ["Top10Shows", "SuggestIntriguing", "SuggestHorror", "Top10Movies"]);
+  } finally {
+    win.close();
+  }
+});
+
+test("Settings → Home: the checkboxes are parsed markup (is=emby-checkbox), not createElement options, which Jellyfin's polyfill breaks on", () => {
+  const d = doc('<div class="homeScreenSettingsContainer"></div>');
+  const create = d.createElement.bind(d);
+  d.createElement = (tag, opts) => { if (opts !== undefined) throw new TypeError("t.toLowerCase is not a function"); return create(tag); };
+  const box = pp.homeSettings(d, DATA_S, "en", [], () => {});
+  assert.deepEqual([...box.querySelectorAll('input[is="emby-checkbox"].emby-checkbox')].map((i) => i.getAttribute("data-hss-row")), ["SuggestIntriguing", "SuggestHorror"]);
+  assert.deepEqual([...box.querySelectorAll(".checkboxLabel")].map((s) => s.textContent), ["Intriguing shows", "Horror & thriller series"]);
+});
