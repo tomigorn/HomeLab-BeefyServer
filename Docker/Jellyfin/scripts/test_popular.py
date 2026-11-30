@@ -162,17 +162,6 @@ class Release(unittest.TestCase):
 
 
 class Lists(unittest.TestCase):
-    def test_ranked_by_popularity_one_kind_deduped(self):
-        found = [{"id": 2, "popularity": 10}, {"id": 1, "popularity": 50}, {"id": 3, "popularity": 30}, {"id": 1, "popularity": 50}]
-        self.assertEqual(pop.ranked("tv", found, 2), [("tv", 1), ("tv", 3)])
-        self.assertEqual(pop.ranked("movie", found, 5), [("movie", 1), ("movie", 3), ("movie", 2)])
-
-    def test_row_ids_split_by_kind(self):
-        genres = [("drama", "Drama", "Drama", "18", "18"), ("horror", "Horror", "Horror", "27", None)]
-        self.assertEqual([(r, k) for r, k, _ in pop.row_ids([(8, "Netflix"), (119, "Prime Video")], genres)],
-                         [("service-8-movie", "movie"), ("service-8-tv", "tv"), ("service-119-movie", "movie"), ("service-119-tv", "tv"),
-                          ("genre-drama-movie", "movie"), ("genre-drama-tv", "tv"), ("genre-horror-movie", "movie")])
-
     def test_refs(self):
         self.assertEqual(pop.ref("movie", 5, None), "movie/5")
         self.assertEqual(pop.ref("tv", 5, 3), "tv/5/s3")
@@ -224,12 +213,35 @@ class OwnedQuery(unittest.TestCase):
         self.assertIn("Path", seen[0])
 
 
+def trow(tab, kind, typ, key, ids, en="Top Switzerland", de=None):
+    de = de or ("Top Schweiz" if en == "Top Switzerland" else en)
+    stage = {"top": "services", "service": "services", "genre": "genres", "region": "regions"}[typ]
+    return {"id": f"tab-{tab}-{kind}-{typ}" + (f"-{key}" if key is not None else ""), "type": typ, "en": en, "de": de, "ranked": typ in ("top", "service"), "ids": list(ids), "stage": stage}
+
+
+def home(data, key):
+    """Items of the Popular tab's Top row of a kind ("movies" / "shows") in window.HssPopular or lists.json rows."""
+    rid = "tab-popular-%s-top" % ("movie" if key == "movies" else "tv")
+    return next((r["items"] for r in data["rows"] if r["id"] == rid), [])
+
+
 class FakeIo:
     def __init__(self):
         self.searches, self.scripts, self.tsv_fetches, self.mdb = [], [], 0, []
         self.injector = {"CustomJavaScripts": []}
         self.keywords = [{"id": 18035, "name": "family"}]
         self.releases = {"movie/101": [rel("Animals.2026.1080p.NF.WEB-DL.x264", 4)], "tv/202/s4": [rel("The.Diplomat.US.S04E01.2160p.NF.WEB-DL.x265", 3)]}
+        self.stages = []
+        self.tabs = {
+            "movie": {"popular": [trow("popular", "movie", "top", None, [104, 101, 106]), trow("popular", "movie", "service", 8, [104, 101], "Netflix"),
+                                  trow("popular", "movie", "genre", "drama", [101, 104, 106, 107, 108, 109, 110, 111], "Drama", "Drama"),
+                                  trow("popular", "movie", "genre", "horror", [112], "Horror", "Horror")],
+                      "classics": [trow("classics", "movie", "top", None, [106, 107], "Top Classics & gems", "Top Klassiker & Geheimtipps"),
+                                   trow("classics", "movie", "service", 8, [107], "Netflix")],
+                      "intriguing": [trow("intriguing", "movie", "top", None, [108], "Top Intriguing", "Top Spannend")]},
+            "tv": {"popular": [trow("popular", "tv", "top", None, [202]), trow("popular", "tv", "service", 8, [202], "Netflix")],
+                   "classics": [trow("classics", "tv", "top", None, [], "Top Classics & gems", "Top Klassiker & Geheimtipps")],
+                   "intriguing": [trow("intriguing", "tv", "top", None, [202], "Top Intriguing", "Top Spannend")]}}
 
     def tsv(self, known):
         self.tsv_fetches += 1
@@ -257,7 +269,7 @@ class FakeIo:
         de = "language=de" in path
         base = {"originalLanguage": "en", "posterPath": f"/{tid}{'de' if de else ''}.jpg", "externalIds": {"imdbId": f"tt{tid}", "tvdbId": int(tid) * 10}}
         if kind == "movie":
-            names = {"101": ("Animals", "Tiere"), "103": ("Nothing Found", "Nichts"), "104": ("Owned Film", "Eigener Film"), "105": ("Fifth Film", "Fünfter Film")}[tid]
+            names = {"101": ("Animals", "Tiere"), "103": ("Nothing Found", "Nichts"), "104": ("Owned Film", "Eigener Film"), "105": ("Fifth Film", "Fünfter Film")}.get(tid, (f"Film {tid}", f"Film {tid} de"))
             return dict(base, title=names[1] if de else names[0], releaseDate="2026-10-01", imdbId=f"tt{tid}")
         ss = seasons("1", "2", "3", "4")
         for x in ss:
@@ -273,6 +285,11 @@ class FakeIo:
 
     def indexers(self):
         return {"NzbPlanet": 2, "NZBgeek": 1, "Knaben": 7}
+
+    def tab_rows(self, stage):
+        """popular_tabs stage rows: {kind: {tab: [row]}}; regions none."""
+        self.stages.append(stage)
+        return {k: {t: [r for r in rows if r["stage"] == stage] for t, rows in tabs.items()} for k, tabs in self.tabs.items()}
 
     def search(self, params):
         self.searches.append(params)
@@ -297,44 +314,54 @@ class FakeIo:
 class Main(unittest.TestCase):
     NOW = datetime.datetime(2026, 10, 21, 4, 39)
 
-    def run_main(self, fake, sf, argv=(), now=None, sleep=None, suggestions=()):
+    def run_main(self, fake, sf, argv=(), now=None, sleep=None):
         out = io.StringIO()
         code = pop.main(list(argv), io_=fake, now=now or self.NOW, state_file=sf, overrides_file=pathlib.Path("/nonexistent"), out=out, sleep=sleep or (lambda s: None),
-                        services=[(8, "Netflix")], genres=[("drama", "Drama", "Drama", "18", "18")], allow_file=sf.with_name("allow.json"), prom_file=sf.with_name("p.prom"),
-                        user_file=sf.with_name("user-lists.json"), lock_file=sf.with_name("popular.lock"), suggestions=list(suggestions))
+                        allow_file=sf.with_name("allow.json"), prom_file=sf.with_name("p.prom"), user_file=sf.with_name("user-lists.json"), lock_file=sf.with_name("popular.lock"),
+                        tabs_build=getattr(fake, "tab_rows", None), tabs_file=sf.with_name("tabs-state.json"))
         return code, out.getvalue()
+
+    def tab(self, sf, kind, tab):
+        """A tab of a Popular page as the backend serves it: rows with their items, rank only on ranked rows."""
+        t = json.loads(sf.with_name(f"tabs-{kind}-{tab}.json").read_text())
+        return [dict(r, items=[dict(t["items"][k], r=n if r["ranked"] else None) for n, k in enumerate(r["keys"], 1)]) for r in t["rows"]]
 
     def data(self, fake):
         src = next(s["Script"] for s in fake.injector["CustomJavaScripts"] if s["Name"] == pop.NAME)
         return json.loads(src[len("window.HssPopular = "):].rstrip().rstrip(";").replace("<\\/", "</"))
 
-    def test_rows_show_only_owned_or_found(self):
+    def test_top_rows_and_tabs_show_every_rank_and_check_releases(self):
         fake = FakeIo()
+        fake.tabs["movie"]["popular"] = fake.tabs["movie"]["popular"][:2]
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
             self.assertEqual(self.run_main(fake, sf)[0], 0)
             data = self.data(fake)
             entry = fake.injector["CustomJavaScripts"][0]
             self.assertTrue(entry["RequiresAuthentication"])
-            # every Netflix rank is listed: no release yet (n, checked date c) and not identified (u) included
-            self.assertEqual([(i["r"], i["id"], i["f"], i.get("n"), i.get("c"), i.get("u")) for i in data["home"]["movies"]],
-                             [(1, 101, "1080p", False, "2026-10-21", None), (2, None, None, True, None, True), (3, 103, None, True, "2026-10-21", None)])
-            self.assertEqual(data["home"]["movies"][1]["t"], {"en": "Ghost", "de": "Ghost"})
-            self.assertNotIn("x", data["home"]["movies"][2])
-            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i["t"]["de"]) for i in data["home"]["shows"]], [(1, 202, 4, "2160p", "Diplomatische Beziehungen")])
-            self.assertEqual([(r["id"], r["kind"], r["type"]) for r in data["rows"]],
-                             [("service-8-movie", "movie", "service"), ("service-8-tv", "tv", "service"), ("genre-drama-movie", "movie", "genre"), ("genre-drama-tv", "tv", "genre")])
-            row, shows = data["rows"][0], data["rows"][1]
-            self.assertEqual((row["name"]["en"], row["logo"], shows["name"]["en"], shows["logo"]), ("Netflix", "/nf.png", "Netflix", "/nf.png"))
-            self.assertEqual([(i["r"], i["k"], i["id"], i["o"], i["f"]) for i in row["items"]], [(1, "movie", 104, True, None), (2, "movie", 101, False, "1080p")])
-            self.assertEqual([(i["r"], i["k"], i["id"], i["o"], i["f"]) for i in shows["items"]], [(1, "tv", 202, False, "2160p")])
-            self.assertEqual(data["rows"][2]["name"], {"en": "Drama", "de": "Drama"})
+            # Top Switzerland: the Netflix Top 10 (matched titles, Netflix season) first, then the cached popularity order without duplicates
+            self.assertEqual([(i["r"], i["id"], i["f"], i.get("n"), i.get("c")) for i in home(data, "movies")],
+                             [(1, 101, "1080p", False, "2026-10-21"), (2, 103, None, True, "2026-10-21"), (3, 104, None, False, None), (4, 106, None, True, "2026-10-21")])
+            self.assertTrue(home(data, "movies")[2]["o"])
+            self.assertNotIn("x", home(data, "movies")[1])
+            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i["t"]["de"]) for i in home(data, "shows")], [(1, 202, 4, "2160p", "Diplomatische Beziehungen")])
+            # the injected data holds the 6 home rows only; the tabs are served by the backend
+            self.assertEqual([(r["id"], r["kind"], r["tab"], r["type"]) for r in data["rows"]],
+                             [("tab-popular-movie-top", "movie", "popular", "top"), ("tab-classics-movie-top", "movie", "classics", "top"), ("tab-intriguing-movie-top", "movie", "intriguing", "top"),
+                              ("tab-popular-tv-top", "tv", "popular", "top"), ("tab-classics-tv-top", "tv", "classics", "top"), ("tab-intriguing-tv-top", "tv", "intriguing", "top")])
+            self.assertEqual([r["name"] for r in data["rows"][:2]], [{"en": "Top Switzerland", "de": "Top Schweiz"}, {"en": "Top Classics & gems", "de": "Top Klassiker & Geheimtipps"}])
+            self.assertEqual([i["id"] for i in data["rows"][1]["items"]], [106, 107])
+            rows = self.tab(sf, "movie", "popular")
+            self.assertEqual([(r["id"], r["type"], r["ranked"]) for r in rows], [("tab-popular-movie-top", "top", True), ("tab-popular-movie-service-8", "service", True)])
+            self.assertEqual((rows[1]["name"], rows[1]["logo"]), ({"en": "Netflix", "de": "Netflix"}, "/nf.png"))
+            self.assertEqual([(i["r"], i["id"], i["o"], i["f"]) for i in rows[1]["items"]], [(1, 104, True, None), (2, 101, False, "1080p")])
+            self.assertEqual([i["id"] for i in rows[0]["items"]], [101, 103, 104, 106])
+            self.assertEqual([i["id"] for i in self.tab(sf, "tv", "intriguing")[0]["items"]], [202])
             allow = json.loads(sf.with_name("allow.json").read_text())
             ids = {i["x"] for r in data["rows"] for i in r["items"] if i.get("x")}
             self.assertEqual(ids, set(allow["entries"]))
-            self.assertNotIn("x", row["items"][0])
             self.assertEqual(sorted((e["kind"], e["tmdb"], e["season"], e["res"]) for e in allow["entries"].values()), [("movie", 101, None, "1080p"), ("tv", 202, 4, "2160p")])
-            self.assertEqual(data["home"]["movies"][0]["x"], row["items"][1]["x"])
+            self.assertEqual(home(data, "movies")[0]["x"], rows[1]["items"][1]["x"])
             self.assertGreaterEqual(len(next(iter(ids))), 16)
             n = len(fake.searches)
             self.assertNotIn("movie/104", json.dumps(fake.searches))
@@ -351,13 +378,99 @@ class Main(unittest.TestCase):
             # a release shows up: the title flips to requestable
             fake.releases["movie/103"] = [rel("Nothing.Found.2026.1080p.WEB.x264", 4)]
             self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=2))
-            nf = self.data(fake)["home"]["movies"][2]
+            nf = home(self.data(fake), "movies")[1]
             self.assertEqual((nf["f"], nf["n"]), ("1080p", False))
             self.assertIn(nf["x"], json.loads(sf.with_name("allow.json").read_text())["entries"])
             # a week later the found ones are checked again
             n = len(fake.searches)
             self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=9))
             self.assertTrue([p for p in fake.searches[n:] if "tt101" in p["query"]])
+
+    def test_weekly_rotation_one_stage_per_run(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            for night in range(4):
+                self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=night))
+            self.assertEqual(fake.stages, ["services", "genres", "regions"])
+            rows = self.tab(sf, "movie", "popular")
+            self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=7, hours=1))
+        self.assertEqual(fake.stages, ["services", "genres", "regions", "services"])
+        # genre rows: shown from 8 titles, no rank numbers
+        self.assertEqual([r["id"] for r in rows], ["tab-popular-movie-top", "tab-popular-movie-service-8", "tab-popular-movie-genre-drama"])
+        self.assertEqual([i["r"] for i in rows[2]["items"]], [None] * 8)
+        self.assertEqual([i["r"] for i in rows[0]["items"]], [1, 2, 3, 4])
+
+    def test_tabs_not_rebuilt_in_dry_and_own_list_runs(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.run_main(fake, sf, ["--dry-run"])
+            self.run_main(fake, sf, ["--user-lists"])
+        self.assertEqual(fake.stages, [])
+
+    def test_a_failed_stage_keeps_the_cached_rows(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.run_main(fake, sf)
+            fake.tab_rows = lambda stage: (_ for _ in ()).throw(urllib.error.URLError("down"))
+            code, out = self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=1))
+            self.assertEqual(code, 0)
+            self.assertIn("tabs: skipped this run", out)
+            self.assertEqual([i["id"] for i in home(self.data(fake), "movies")], [101, 103, 104, 106])
+
+    def test_release_checks_top_rows_first_then_the_first_five_of_every_row(self):
+        fake = FakeIo()
+        fake.tabs["movie"]["popular"] = [trow("popular", "movie", "top", None, []),
+                                         trow("popular", "movie", "service", 8, [120, 121, 122, 123, 124, 125, 126], "Netflix")]
+        fake.tabs["movie"]["classics"] = [trow("classics", "movie", "top", None, [130]), trow("classics", "movie", "service", 8, [131, 132], "Netflix")]
+        fake.tabs["tv"] = {}
+        fake.tsv = lambda known: (iter(tsv(("Switzerland", "CH", "2026-10-18", "Films", 1, "Animals", "N/A", 2))), "lm")
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            old, pop.SEARCH_MAX = pop.SEARCH_MAX, 40
+            try:
+                self.run_main(fake, sf)
+            finally:
+                pop.SEARCH_MAX = old
+        order = list(dict.fromkeys(int(p["query"].split("tt")[1].rstrip("}")) for p in fake.searches if "ImdbId" in p["query"]))
+        self.assertEqual(order, [101, 130, 108, 120, 131, 121, 132, 122, 123, 124, 125, 126])
+
+    def test_details_budget_fetches_in_check_order_and_waits_with_the_rest(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            old, pop.DETAILS_MAX = pop.DETAILS_MAX, 4
+            try:
+                self.run_main(fake, sf)
+                first = [i["id"] for i in home(self.data(fake), "movies")]
+                self.run_main(fake, sf, now=self.NOW + datetime.timedelta(hours=1))
+                second = [i["id"] for i in home(self.data(fake), "movies")]
+            finally:
+                pop.DETAILS_MAX = old
+        self.assertEqual(first, [101, 103, 104])
+        self.assertEqual(second, [101, 103, 104, 106])
+
+    def test_lists_json_for_the_tv_lists(self):
+        fake = FakeIo()
+        with tempfile.TemporaryDirectory() as d:
+            sf = pathlib.Path(d) / "s.json"
+            self.run_main(fake, sf)
+            self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=1))
+            got = json.loads(sf.with_name("lists.json").read_text())
+        # TV (ids as the earlier lists, so their collections stay): Top Switzerland as the home lists; Top of the other two tabs, the Popular tab's service and genre rows (at most 20, shown ones) as collections; no regions, no empty rows
+        self.assertEqual([i["id"] for i in got["home"]["movies"]], [101, 103, 104, 106])
+        self.assertEqual([i["id"] for i in got["home"]["shows"]], [202])
+        self.assertEqual([(r["id"], r["kind"], r["type"], r["ranked"], r["name"]["en"]) for r in got["rows"]],
+                         [("top-classics-movie", "movie", "top", True, "Top Classics & gems"), ("top-intriguing-movie", "movie", "top", True, "Top Intriguing"),
+                          ("top-intriguing-tv", "tv", "top", True, "Top Intriguing"),
+                          ("service-8-movie", "movie", "service", True, "Netflix"), ("service-8-tv", "tv", "service", True, "Netflix"),
+                          ("genre-drama-movie", "movie", "genre", False, "Drama")])
+        self.assertEqual([i["r"] for i in got["rows"][-1]["items"]], list(range(1, 9)))
+        self.assertEqual(got["rows"][4]["logo"], "/nf.png")
+        self.assertEqual(got["user"], [])
+        self.assertEqual(got["updated"], (self.NOW + datetime.timedelta(days=1)).isoformat(timespec="seconds"))
 
     def test_netflix_titles_differing_only_in_accents_are_matched_apart(self):
         class Twins(FakeIo):
@@ -369,7 +482,7 @@ class Main(unittest.TestCase):
                 if path.startswith("/api/v1/search"):
                     q = path.split("query=")[1].split("&")[0]
                     return {"results": {"Am%C3%A9lie": [hit("movie", 301, "Am\u00e9lie", 5)], "Amelie": [hit("movie", 302, "Amelie", 5)]}.get(q, [])}
-                if path.startswith("/api/v1/movie/"):
+                if path.startswith(("/api/v1/movie/301", "/api/v1/movie/302")):
                     tid = path.split("?")[0].split("/")[4]
                     return {"originalLanguage": "fr", "posterPath": None, "externalIds": {"imdbId": f"tt{tid}"}, "title": {"301": "Am\u00e9lie", "302": "Amelie"}[tid],
                             "releaseDate": "2001-04-25", "imdbId": f"tt{tid}"}
@@ -379,22 +492,21 @@ class Main(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
             self.assertEqual(self.run_main(fake, sf)[0], 0)
-            self.assertEqual([(i["r"], i["id"]) for i in self.data(fake)["home"]["movies"]], [(1, 301), (2, 302)])
+            self.assertEqual([(i["r"], i["id"]) for i in home(self.data(fake), "movies")][:2], [(1, 301), (2, 302)])
 
-    def test_writes_lists_json(self):
+    def test_writes_lists_json_and_the_tab_files(self):
         fake = FakeIo()
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
             self.assertEqual(self.run_main(fake, sf)[0], 0)
             lists = sf.with_name("lists.json")
             got = json.loads(lists.read_text())
-            data = self.data(fake)
             self.assertEqual(got["updated"], self.NOW.isoformat(timespec="seconds"))
-            self.assertEqual((got["rows"], got["home"]), (data["rows"], data["home"]))
-            self.assertEqual({k: v for k, v in got.items() if k not in ("updated", "user")}, data)
             self.assertEqual(got["user"], [])
-            self.assertEqual(stat.S_IMODE(lists.stat().st_mode), 0o644)
-            self.assertFalse(lists.with_name("lists.json.tmp").exists())
+            for f in [lists] + [sf.with_name(f"tabs-{k}-{t}.json") for k in ("movie", "tv") for t in ("popular", "classics", "intriguing")]:
+                self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o644)
+                self.assertFalse(f.with_name(f.name + ".tmp").exists())
+            self.assertEqual(json.loads(sf.with_name("tabs-movie-classics.json").read_text())["updated"], self.NOW.isoformat(timespec="seconds"))
 
     def test_lists_json_not_written_on_dry_run_or_failed_share(self):
         fake = FakeIo()
@@ -415,17 +527,18 @@ class Main(unittest.TestCase):
 
     def test_details_sidecar_for_every_listed_title_not_owned(self):
         fake = FakeIo()
+        fake.tabs["movie"]["popular"] = fake.tabs["movie"]["popular"][:2]
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
             self.run_main(fake, sf)
             data = self.data(fake)
             side = json.loads(sf.with_name("details.json").read_text())
-            items = data["home"]["movies"] + data["home"]["shows"] + [i for r in data["rows"] for i in r["items"]]
+            items = home(data, "movies") + home(data, "shows") + [i for r in data["rows"] for i in r["items"]]
             dids = {i["d"] for i in items if i.get("d")}
             self.assertEqual(dids, set(side["entries"]))
-            self.assertEqual(sorted(e["ref"] for e in side["entries"].values()), ["movie/101", "movie/103", "tv/202"])
+            self.assertEqual(sorted(e["ref"] for e in side["entries"].values()), ["movie/101", "movie/103", "movie/106", "movie/107", "movie/108", "tv/202"])
             self.assertEqual([i.get("d") is None for i in items if i["o"] or i.get("u")], [True] * len([i for i in items if i["o"] or i.get("u")]))
-            film = data["home"]["movies"][0]
+            film = home(data, "movies")[0]
             self.assertNotEqual(film["d"], film["x"], "a details id is never a request id")
             self.assertNotIn(film["d"], json.loads(sf.with_name("allow.json").read_text())["entries"])
             info = side["entries"][film["d"]]
@@ -437,7 +550,7 @@ class Main(unittest.TestCase):
             seerr = fake.seerr
             fake.seerr = lambda path: asked.append(path) or seerr(path)
             self.run_main(fake, sf, now=self.NOW + datetime.timedelta(hours=1))
-            self.assertEqual(set(json.loads(sf.with_name("details.json").read_text())["entries"]), dids)
+            self.assertLessEqual(dids, set(json.loads(sf.with_name("details.json").read_text())["entries"]))
             self.assertEqual([a for a in asked if a.startswith(("/api/v1/movie/", "/api/v1/tv/"))], [])
 
     def test_poster_of_cached_details_follows_tmdb_primary_daily(self):
@@ -450,7 +563,7 @@ class Main(unittest.TestCase):
             fake.seerr = lambda path: asked.append(path) or (dict(seerr(path), posterPath="/new101.jpg") if path == "/api/v1/movie/101?language=en" else seerr(path))
             self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=2))
             side = json.loads(sf.with_name("details.json").read_text())
-            film = self.data(fake)["home"]["movies"][0]
+            film = home(self.data(fake), "movies")[0]
         self.assertEqual(film["p"]["en"], "/new101.jpg")
         self.assertEqual(next(e for e in side["entries"].values() if e["ref"] == "movie/101")["p"]["en"], "/new101.jpg")
         self.assertIn("/api/v1/movie/101?language=en", asked)
@@ -474,24 +587,15 @@ class Main(unittest.TestCase):
         self.assertIn("/api/v1/movie/101/ratingscombined", asked)
         self.assertIn("/api/v1/tv/202/ratings", asked)
 
-    def test_rows_list_the_first_ten_whatever_their_state(self):
+    def test_rows_list_every_title_whatever_its_state(self):
         fake = FakeIo()
         fake.releases = {}
         with tempfile.TemporaryDirectory() as d:
-            self.run_main(fake, pathlib.Path(d) / "s.json")
-            rows = self.data(fake)["rows"]
-        self.assertEqual([(i["r"], i["id"], i["o"], i["n"]) for i in rows[0]["items"]], [(1, 104, True, False), (2, 101, False, True)])
-        self.assertEqual([(i["r"], i["id"], i["o"], i["n"]) for i in rows[1]["items"]], [(1, 202, False, True)])
-
-    def test_lists_cached_with_the_old_mixed_ids_are_rebuilt(self):
-        fake = FakeIo()
-        with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
-            sf.write_text(json.dumps({"lists": {"at": self.NOW.isoformat(), "logos": {}, "rows": {"service-8": [["tv", 202]], "genre-drama": [["movie", 101]]}}}))
             self.run_main(fake, sf)
-            rows = json.loads(sf.read_text())["lists"]["rows"]
-        self.assertEqual(sorted(rows), ["genre-drama-movie", "genre-drama-tv", "service-8-movie", "service-8-tv"])
-        self.assertEqual(rows["service-8-movie"], [["movie", 104], ["movie", 101]])
+            rows = self.tab(sf, "movie", "popular") + self.tab(sf, "tv", "popular")
+        self.assertEqual([(i["r"], i["id"], i["o"], i["n"]) for i in rows[1]["items"]], [(1, 104, True, False), (2, 101, False, True)])
+        self.assertEqual([(i["r"], i["id"], i["o"], i["n"]) for i in rows[3]["items"]], [(1, 202, False, True)])
 
     def test_a_title_in_several_rows_is_searched_once(self):
         fake = FakeIo()
@@ -550,13 +654,12 @@ class Main(unittest.TestCase):
             self.assertFalse(sf.with_name("p.prom.tmp").exists())
         self.assertEqual(m["jf_popular_last_run_timestamp_seconds"], self.NOW.timestamp())
         self.assertEqual(m["jf_popular_last_run_success"], 1)
-        self.assertEqual(m['jf_popular_items{list="service-8-movie"}'], 2)
-        self.assertEqual(m['jf_popular_items_available{list="service-8-movie"}'], 2)
-        self.assertEqual(m['jf_popular_items{list="service-8-tv"}'], 1)
-        self.assertEqual(m['jf_popular_items_available{list="home-movies"}'], 1)
-        self.assertIn('jf_popular_items{list="genre-drama-movie"}', m)
-        self.assertIn('jf_popular_items{list="genre-drama-tv"}', m)
-        self.assertNotIn('jf_popular_items{list="service-8"}', m)
+        self.assertEqual(m['jf_popular_items{list="tab-popular-movie-service-8"}'], 2)
+        self.assertEqual(m['jf_popular_items_available{list="tab-popular-movie-service-8"}'], 2)
+        self.assertEqual(m['jf_popular_items{list="tab-popular-tv-service-8"}'], 1)
+        self.assertEqual(m['jf_popular_items{list="home-movies"}'], 4)
+        self.assertEqual(m['jf_popular_items_available{list="home-movies"}'], 2)
+        self.assertEqual(m['jf_popular_items{list="tab-classics-movie-top"}'], 2)
         self.assertIn('jf_popular_items{list="home-shows"}', m)
         self.assertEqual(m["jf_popular_searches_total"], len(fake.searches))
 
@@ -588,7 +691,7 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((m["jf_popular_last_run_success"], m["jf_popular_errors"]), (1, 2))
         self.assertEqual(sorted(e["ref"] for e in allow["entries"].values()), ["movie/101", "tv/202/s4"])
-        self.assertEqual([(i["r"], i["id"], i.get("u")) for i in self.data(fake)["home"]["movies"]], [(1, 101, None), (2, None, True), (3, None, True)])
+        self.assertEqual([(i["r"], i["id"]) for i in home(self.data(fake), "movies")], [(1, 101), (2, 104), (3, 106)])
         self.assertIn("HTTPError", text)
 
     def test_a_title_whose_details_fail_keeps_its_cached_details_and_its_entry(self):
@@ -625,28 +728,6 @@ class Main(unittest.TestCase):
         self.assertEqual((code, m["jf_popular_last_run_success"]), (1, 0))
         self.assertEqual(len(fake.scripts), scripts)
 
-    def test_rows_build_only_the_titles_they_show(self):
-        fake = FakeIo()
-        asked = []
-        seerr = fake.seerr
-
-        def spy(path):
-            asked.append(path.split("?")[0])
-            if path.startswith("/api/v1/discover/movies") and "page=1" in path:
-                return {"results": [{"id": 104, "popularity": 90}, {"id": 101, "popularity": 50}, {"id": 103, "popularity": 40}]}
-            return seerr(path)
-        fake.seerr = spy
-        old, pop.ROW_SIZE = pop.ROW_SIZE, 1
-        try:
-            with tempfile.TemporaryDirectory() as d:
-                fake.tsv = lambda known: (iter(tsv(("Switzerland", "CH", "2026-10-18", "Films", 1, "Ghost", "N/A", 1))), "lm")
-                self.run_main(fake, pathlib.Path(d) / "s.json")
-        finally:
-            pop.ROW_SIZE = old
-        self.assertIn("/api/v1/movie/104", asked)
-        self.assertNotIn("/api/v1/movie/101", asked)
-        self.assertNotIn("/api/v1/movie/103", asked)
-
     def test_a_found_title_keeps_its_check_date_when_the_budget_runs_out(self):
         fake = FakeIo()
         with tempfile.TemporaryDirectory() as d:
@@ -656,10 +737,10 @@ class Main(unittest.TestCase):
             try:
                 self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=8))
                 first = json.loads(sf.read_text())["checks"]["movie/101"]["at"]
-                film = self.data(fake)["home"]["movies"][0]
+                film = home(self.data(fake), "movies")[0]
                 self.assertEqual((film["f"], film["c"]), ("1080p", "2026-10-21"))
                 self.run_main(fake, sf, now=self.NOW + datetime.timedelta(days=15))
-                film = self.data(fake)["home"]["movies"][0]
+                film = home(self.data(fake), "movies")[0]
             finally:
                 pop.SEARCH_MAX = old
         self.assertEqual(first, "2026-10-21T04:39:00")
@@ -671,88 +752,6 @@ class Main(unittest.TestCase):
             self.run_main(FakeIo(), sf, ["--dry-run"])
             self.assertFalse(sf.with_name("p.prom").exists())
 
-
-
-SUGGEST = {"id": "suggest-x-tv", "en": "Intriguing shows", "de": "Spannende Serien", "tmdb": {80}, "genres": {"thriller"}, "rating": 6.4, "votes": 5000}
-
-
-class Suggestions(unittest.TestCase):
-    NOW, run_main, data, prom = Main.NOW, Main.run_main, Main.data, Main.prom
-
-    def test_row_after_the_genres_latest_aired_season_entry_and_metrics(self):
-        fake = FakeIo()
-        with tempfile.TemporaryDirectory() as d:
-            sf = pathlib.Path(d) / "s.json"
-            code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
-            self.assertEqual(code, 0, out)
-            data = self.data(fake)
-            row = data["rows"][-1]
-            self.assertEqual((row["id"], row["kind"], row["type"], row["name"]), ("suggest-x-tv", "tv", "suggest", {"en": "Intriguing shows", "de": "Spannende Serien"}))
-            self.assertEqual([(i["r"], i["id"], i["s"], i["f"], i.get("a")) for i in row["items"]], [(1, 202, 4, "2160p", None)])
-            genre = next(r for r in data["rows"] if r["id"] == "genre-drama-tv")
-            self.assertEqual(genre["items"][0]["x"], row["items"][0]["x"])
-            allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
-            self.assertEqual(allow[row["items"][0]["x"]]["ref"], "tv/202/s4")
-            self.assertNotIn("all", allow[row["items"][0]["x"]])
-            self.assertEqual([c[:2] for c in fake.mdb], [("GET", "/user"), ("POST", "/tmdb/show"), ("GET", "/user")])
-            self.assertEqual(fake.mdb[1][2], {"ids": [202]})
-            m = self.prom(sf)
-            self.assertEqual((m["jf_popular_mdblist_requests"], m["jf_popular_mdblist_limit"]), (6, 1000))
-            self.assertEqual(m['jf_popular_items{list="suggest-x-tv"}'], 1)
-            state = json.loads(sf.read_text())
-            self.assertEqual((state["mdblist"]["n"], state["details"]["tv/202"]["subs"]), (6, ["CH"]))
-            self.assertIn("suggestions: suggest-x-tv 1", out)
-            # the next run within 20 h reuses the lists and the cached ratings
-            self.run_main(fake, sf, suggestions=[SUGGEST], now=self.NOW + datetime.timedelta(hours=10))
-            self.assertEqual([c[1] for c in fake.mdb].count("/tmdb/show"), 1)
-
-    def test_cap_reached_uses_cached_ratings_only(self):
-        fake = FakeIo()
-        old = pop.suggest_lists.DAILY_MAX
-        pop.suggest_lists.DAILY_MAX = 0
-        try:
-            with tempfile.TemporaryDirectory() as d:
-                sf = pathlib.Path(d) / "s.json"
-                code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
-                rows = self.data(fake)["rows"]
-        finally:
-            pop.suggest_lists.DAILY_MAX = old
-        self.assertEqual(code, 0)
-        self.assertNotIn("/tmdb/show", [c[1] for c in fake.mdb])
-        self.assertEqual(rows[-1]["items"], [])
-        self.assertIn("MDBList cap 0 reached", out)
-
-    def test_title_without_subscription_in_the_regions_is_left_out(self):
-        fake = FakeIo()
-        detail = fake.seerr
-
-        def seerr(path):
-            r = detail(path)
-            return dict(r, watchProviders=[{"iso_3166_1": "FR", "flatrate": [{"id": 8}]}]) if path.startswith("/api/v1/tv/") else r
-        fake.seerr = seerr
-        with tempfile.TemporaryDirectory() as d:
-            self.run_main(fake, pathlib.Path(d) / "s.json", suggestions=[SUGGEST])
-        self.assertEqual(self.data(fake)["rows"][-1]["items"], [])
-
-    def test_dry_run_spends_no_mdblist_request(self):
-        fake = FakeIo()
-        with tempfile.TemporaryDirectory() as d:
-            code, _ = self.run_main(fake, pathlib.Path(d) / "s.json", argv=["--dry-run"], suggestions=[SUGGEST])
-        self.assertEqual((code, fake.mdb), (0, []))
-
-    def test_mdblist_down_keeps_the_run(self):
-        fake = FakeIo()
-
-        def down(method, path, body=None):
-            raise urllib.error.URLError("down")
-        fake.mdblist = down
-        with tempfile.TemporaryDirectory() as d:
-            sf = pathlib.Path(d) / "s.json"
-            code, out = self.run_main(fake, sf, suggestions=[SUGGEST])
-            m = self.prom(sf)
-        self.assertEqual(code, 0, out)
-        self.assertIn("suggestions: skipped this run", out)
-        self.assertEqual((m["jf_popular_mdblist_requests"], m["jf_popular_mdblist_limit"]), (1, 1000))
 
 
 def user_lists(*lists):
@@ -964,7 +963,7 @@ class Seasons(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             sf = pathlib.Path(d) / "s.json"
             self.assertEqual(self.run_main(fake, sf)[0], 0)
-            show = self.data(fake)["home"]["shows"][0]
+            show = home(self.data(fake), "shows")[0]
             allow = json.loads(sf.with_name("allow.json").read_text())["entries"]
         self.assertEqual(show["ss"], [[1, 10], [2, 61], [3, 10], [4, 10]])
         e = allow[show["x"]]
@@ -992,4 +991,4 @@ class Seasons(unittest.TestCase):
             state["details"]["tv/202"].pop("anime")
             sf.write_text(json.dumps(state))
             self.run_main(fake, sf, now=self.NOW + datetime.timedelta(hours=1))
-            self.assertEqual(self.data(fake)["home"]["shows"][0]["ss"][1], [2, 61])
+            self.assertEqual(home(self.data(fake), "shows")[0]["ss"][1], [2, 61])

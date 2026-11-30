@@ -364,6 +364,17 @@ class Rotation(unittest.TestCase):
         self.assertEqual(state["tabs"]["services"]["rows"], {"movie": {}})
 
 
+class CheckOrder(unittest.TestCase):
+    def test_tiers_then_position_by_position_each_title_once(self):
+        tops = [["a1", "a2", "a3"], ["b1", "a1"]]
+        rest = [["c1", "c2", "c3", "c4", "c5", "c6", "c7"], ["d1", "b1", "d3"]]
+        self.assertEqual(pt.check_order([tops, [r[:5] for r in rest], rest]),
+                         ["a1", "b1", "a2", "a3", "c1", "d1", "c2", "c3", "d3", "c4", "c5", "c6", "c7"])
+
+    def test_key_function(self):
+        self.assertEqual(pt.check_order([[[{"ref": "x"}, {"ref": "y"}], [{"ref": "x"}]]], key=lambda c: c["ref"]), [{"ref": "x"}, {"ref": "y"}])
+
+
 class Overlap(unittest.TestCase):
     def test_pairs_shared_and_top5(self):
         rows = [{"id": "a", "ids": [1, 2, 3, 4, 5, 6]}, {"id": "b", "ids": [6, 5, 9, 10, 11, 1]}]
