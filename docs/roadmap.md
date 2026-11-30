@@ -8,8 +8,14 @@
 
 ## Open questions
 - Title status in Seerr: keep ⭐ A (band) or switch to B (pill) / C (solid band + banner)? Pick at https://claude-mockups.holy-grail.ch/seerr-title-status/ → [spec](specs/archive/title-status.md)
-- Suggestion lists: genre match, row place, rank numbers, release check of a whole-series request → [spec](specs/suggestion-lists.md) "Open questions"
-- Burnt-in check: what to do with library hits (report only so far), and a hit right after an upgrade → [spec](specs/burnin-check.md)
+- Suggestion lists, 4 questions (built option ⭐) → [spec](specs/suggestion-lists.md) "Open questions":
+  - genre match: ⭐ TMDB or MDBList genre (widest) · MDBList only · keep, but no documentaries/animation in Intriguing shows
+  - rows: ⭐ at the end of Popular shows · right after Top 10 Shows
+  - rank numbers 1–50 on web cards: ⭐ keep · hide on these two rows
+  - release check of a whole-series request: ⭐ latest aired season · season 1 · both
+- Old Popular service and genre rows ask Seerr with `language=en`, so they only show English-original titles (CH: 6,110 of 13,339): ⭐ switch to any language like the suggestion lists · keep → `Docker/Jellyfin/scripts/popular.py`
+- Burnt-in check, library hits (report only so far, first: Rick and Morty S08E07): ⭐ quality Unknown + search per title the owner confirms, file kept until a replacement · leave them → [spec](specs/burnin-check.md)
+- Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
 - Docker engine on beefy (29.10.1 waits): update automatically in the night window with check + rollback ⭐ (fastpi stays by hand, an engine restart there restarts the edge) · keep by hand. Spec: fastpi `docs/working/specs/update-automation.md`.
 
 ## By hand
