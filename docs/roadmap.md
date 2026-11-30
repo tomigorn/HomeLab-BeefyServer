@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Media
-- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30; web verified, Moonfin and owner answers open)
+- 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30; next: rows on the web and Moonfin home, done-list 8–9; Moonfin and 4 owner answers open)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
