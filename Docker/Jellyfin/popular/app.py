@@ -1,5 +1,5 @@
 """Request backend for "Currently popular" (Jellyfin README "Currently popular"): any signed-in Jellyfin user may request a listed title.
-POST /hss-popular/request {"id": <opaque list entry id>, "mode": "night" | "now", "check": bool}, POST /hss-popular/tv-code {} (one-time Seerr facade sign-in code for the caller), GET /hss-popular/state, GET /hss-popular/details?id=<opaque details id>, GET /hss-popular/health, any /hss-popular/download-blocked (always 403, one fixed pop-up to the caller's session on that DeviceId; Jellyfin README "Moonfin converted downloads off"). GET /Items/<id>/Download (Traefik, Original downloads: a phone app on a 4K title gets the phone version; Jellyfin README "Phone versions").
+POST /hss-popular/request {"id": <opaque list entry id>, "mode": "night" | "now", "check": bool}, POST /hss-popular/tv-code {} (one-time Seerr facade sign-in code for the caller), GET /hss-popular/state, GET /hss-popular/details?id=<opaque details id>, GET /hss-popular/tabs?kind=movie|tv&tab=popular|classics|intriguing (one tab of a Popular page), GET /hss-popular/health, any /hss-popular/download-blocked (always 403, one fixed pop-up to the caller's session on that DeviceId; Jellyfin README "Moonfin converted downloads off"). GET /Items/<id>/Download (Traefik, Original downloads: a phone app on a 4K title gets the phone version; Jellyfin README "Phone versions").
 Details: only ids of the sidecars details.json (popular.py) and coming.json (upcoming-popularity.py), never a TMDB id, so it is no open TMDB proxy; those ids are never requestable.
 The caller is checked with Jellyfin (/Users/Me with their own token, disabled = refused); only entries of the current allow-list (scripts/popular.py) with a found release can be requested, nothing free-form.
 The request goes to Seerr with its API key as the caller's linked Seerr user, else as the service user "jellyfin-popular". Every decision of a signed-in caller is written to the audit log (rotated);
@@ -35,6 +35,8 @@ OIDC_PROVIDER = "holy-grail"
 SOURCES = {"moonfin": "moonfin", "tv": "tv"}
 TOKEN_RE = re.compile(r"^[A-Za-z0-9]{16,128}$")
 DETAILS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+TAB_KINDS = ("movie", "tv")
+TAB_NAMES = ("popular", "classics", "intriguing")
 AUTH_RE = re.compile(r'Token="([^"]*)"')
 ALLOWED_KEYS = {"id", "mode", "check", "season", "chunk"}
 CHUNK_OVER = 30  # a season with more episodes is offered only in chunks (owner 2026-11-30)
@@ -754,6 +756,8 @@ class Core:
             return self.state(headers)
         if path == "/hss-popular/details" and method == "GET":
             return self.details(headers, query)
+        if path == "/hss-popular/tabs" and method == "GET":
+            return self.tabs(headers, query)
         if path == "/hss-popular/request" and method == "POST":
             return self.request(headers, body)
         if path == "/hss-popular/tv-code" and method == "POST":
@@ -1212,6 +1216,50 @@ class Core:
             if isinstance(entry, dict):
                 return 200, {"details": {k: v for k, v in entry.items() if k != "ref"}}
         return 404, {"error": "unknown"}
+
+    def tab_page(self, kind, tab):
+        """tabs-<kind>-<tab>.json next to the allow-list (parsed once per change of the file); None when missing, broken or older than the allow-list may be."""
+        path = self.cfg.allow_file.with_name(f"tabs-{kind}-{tab}.json")
+        try:
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+        with self.lock:
+            hit = self.cache.get(("tabs", kind, tab))
+        if hit and hit[0] == sig:
+            page = hit[1]
+        else:
+            try:
+                page = json.loads(path.read_text())
+                at = datetime.datetime.fromisoformat(page["updated"])
+                page = {"at": at if at.tzinfo else at.astimezone(), "body": {"updated": page["updated"], "rows": list(page["rows"]), "items": dict(page["items"])}}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                page = None
+            with self.lock:
+                self.cache[("tabs", kind, tab)] = (sig, page)
+        if page is None or self.clock() - page["at"] > self.cfg.list_max_age:
+            return None
+        return page["body"]
+
+    def tabs(self, headers, query):
+        try:
+            user = self.user(headers)
+        except Unauthorized:
+            self.reject("unauthenticated")
+            return 401, {"error": "sign in to Jellyfin"}
+        if user["disabled"]:
+            return 403, {"error": "account disabled"}
+        if not self.rate_ok(user["id"], "tabs", self.cfg.details_per_min):
+            return 429, {"error": "slow down"}
+        try:
+            q = urllib.parse.parse_qs(query, keep_blank_values=True, strict_parsing=bool(query), max_num_fields=3)
+        except ValueError:
+            return 400, {"error": "only ?kind=&tab="}
+        if set(q) != {"kind", "tab"} or len(q["kind"]) != 1 or len(q["tab"]) != 1 or q["kind"][0] not in TAB_KINDS or q["tab"][0] not in TAB_NAMES:
+            return 400, {"error": "only ?kind=&tab="}
+        page = self.tab_page(q["kind"][0], q["tab"][0])
+        return (200, page) if page is not None else (404, {"error": "not built yet"})
 
     def request(self, headers, body):
         if (headers.get("origin") or "") not in self.cfg.origins:

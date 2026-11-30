@@ -902,6 +902,49 @@ class Details(Base):
         self.assertEqual(self.core.handle("POST", "/hss-popular/details?id=" + POP_D, {"X-Emby-Token": TOKEN}, b"")[0], 404)
 
 
+class Tabs(Base):
+    """GET /hss-popular/tabs?kind=&tab=: one tab of a Popular page (scripts/popular.py tabs-<kind>-<tab>.json)."""
+
+    PAGE = {"updated": "2026-10-28T04:39:00", "kind": "movie", "tab": "classics", "rows": [{"id": "tab-classics-movie-top", "type": "top", "name": {"en": "Top Classics & gems", "de": "Top Klassiker & Geheimtipps"},
+                                                                                          "logo": None, "ranked": True, "keys": ["movie/101"]}],
+            "items": {"movie/101": {"k": "movie", "id": 101, "t": {"en": "Animals", "de": "Tiere"}}}}
+
+    def setUp(self):
+        super().setUp()
+        pathlib.Path(self.tmp.name, "tabs-movie-classics.json").write_text(json.dumps(self.PAGE))
+
+    def get(self, query, token=TOKEN):
+        return self.core.handle("GET", "/hss-popular/tabs" + query, {"X-Emby-Token": token} if token else {}, b"")
+
+    def test_one_tab_with_its_rows_and_titles(self):
+        code, body = self.get("?kind=movie&tab=classics")
+        self.assertEqual(code, 200)
+        self.assertEqual((body["rows"], body["items"], body["updated"]), (self.PAGE["rows"], self.PAGE["items"], self.PAGE["updated"]))
+
+    def test_needs_a_signed_in_enabled_user(self):
+        self.assertEqual(self.get("?kind=movie&tab=classics", token=None)[0], 401)
+        self.assertEqual(self.get("?kind=movie&tab=classics", token="c" * 32)[0], 403)
+
+    def test_only_known_kinds_and_tabs(self):
+        for q in ("", "?kind=movie", "?tab=classics", "?kind=film&tab=classics", "?kind=movie&tab=../allow", "?kind=movie&tab=classics&x=1", "?kind=movie&kind=tv&tab=classics"):
+            self.assertEqual(self.get(q)[0], 400, q)
+        self.assertEqual(self.get("?kind=tv&tab=popular")[0], 404)
+
+    def test_stale_or_broken_files_answer_nothing(self):
+        self.now = NOW + datetime.timedelta(days=10)
+        self.assertEqual(self.get("?kind=movie&tab=classics")[0], 404)
+        self.now = NOW
+        pathlib.Path(self.tmp.name, "tabs-movie-classics.json").write_text("{broken")
+        self.assertEqual(self.get("?kind=movie&tab=classics")[0], 404)
+
+    def test_rate_limited_per_user_on_its_own_budget(self):
+        for _ in range(self.core.cfg.details_per_min):
+            self.assertEqual(self.get("?kind=movie&tab=classics")[0], 200)
+        self.assertEqual(self.get("?kind=movie&tab=classics")[0], 429)
+        self.assertEqual(self.get("?kind=movie&tab=classics", token="b" * 32)[0], 200)
+        self.assertEqual(self.core.handle("GET", "/hss-popular/details?id=" + "d" * 20, {"X-Emby-Token": TOKEN}, b"")[0], 404, "the details budget is its own")
+
+
 class Server(unittest.TestCase):
     def setUp(self):
         self.timeout = app.Handler.timeout
