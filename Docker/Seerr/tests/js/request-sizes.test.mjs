@@ -526,3 +526,18 @@ test("the per-file and per-hour choices in German, and a stored one is kept", as
   assert.deepEqual([...sel.options].map((o) => o.textContent), ["Aus", "Grösste gesamt", "Kleinste gesamt", "Grösste pro Datei", "Kleinste pro Datei", "Grösste pro Stunde", "Kleinste pro Stunde"]);
   assert.equal(sel.value, "file-desc");
 });
+
+const DISCOVER_URL = "/api/v1/request?filter=all&take=10&sort=added&skip=0";
+
+test("the stored size sort only reaches the Requests page's list call: Discover's Recent Requests keeps Seerr's order", async () => {
+  const stored = { "hg-size-sort": "desc" };
+  const home = await requests({ path: "/", storage: stored });
+  home.routes[DISCOVER_URL] = listJson(REQS);
+  seerrList(home, DISCOVER_URL);
+  await settle();
+  assert.equal(home.calls.at(-1), DISCOVER_URL);
+  const page = await requests({ storage: stored });
+  seerrList(page, DISCOVER_URL);
+  await settle();
+  assert.equal(page.calls.at(-1), DISCOVER_URL + "&hg_size=desc");
+});
