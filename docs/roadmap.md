@@ -4,7 +4,7 @@
 - 🔨 Suggestion lists: Intriguing shows, Horror & thriller series → [spec](specs/suggestion-lists.md) (built 2026-11-30; web verified, Moonfin and owner answers open)
 
 ## Server
-- 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → fastpi spec `docs/working/specs/update-automation.md` (fastpi repo, not committed)
+- 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`; bump tool open → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
 
 ## Open questions
 - Title status in Seerr: keep ⭐ A (band) or switch to B (pill) / C (solid band + banner)? Pick at https://claude-mockups.holy-grail.ch/seerr-title-status/ → [spec](specs/archive/title-status.md)
@@ -16,7 +16,7 @@
 - Old Popular service and genre rows ask Seerr with `language=en`, so they only show English-original titles (CH: 6,110 of 13,339): ⭐ switch to any language like the suggestion lists · keep → `Docker/Jellyfin/scripts/popular.py`
 - Burnt-in check, library hits (report only so far, first: Rick and Morty S08E07): ⭐ quality Unknown + search per title the owner confirms, file kept until a replacement · leave them → [spec](specs/burnin-check.md)
 - Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
-- Docker engine on beefy (29.10.1 waits): update automatically in the night window with check + rollback ⭐ (fastpi stays by hand, an engine restart there restarts the edge) · keep by hand. Spec: fastpi `docs/working/specs/update-automation.md`.
+- Docker engine on beefy (29.10.1 waits): update automatically in the night window with check + rollback ⭐ (fastpi stays by hand, an engine restart there restarts the edge) · keep by hand. Spec: [fastpi](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md).
 
 ## By hand
 - ✋ Suggestion lists: check both collections in Moonfin (Collections & Trending) → [spec](specs/suggestion-lists.md)
@@ -25,7 +25,7 @@
 - ✋ Old scratch from November in `/home/buntu/.cache/claude-work` (1.8 GB of disk space, seerr-build etc.): delete when you like
 
 ## Done
-- ✅ Server: Telegram only for what needs the owner, queue-watchdog part (blocked downloads one message per app, disabled indexers digest first) → fastpi spec `docs/working/archive/telegram-owner-only.md`, README `Docker/Movie-Downloads`
+- ✅ Server: Telegram only for what needs the owner, queue-watchdog part (blocked downloads one message per app, disabled indexers digest first) → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/archive/telegram-owner-only.md), README `Docker/Movie-Downloads`
 - ✅ Media: original-audio waits for each file's ClamAV scan, per-file steps → [spec](specs/archive/original-audio-per-file.md)
 - ✅ Media: Seerr Discover "Recent Requests" newest first, size sort only on Requests (833f422)
 - ✅ Media: Jellyfin emptied Continue Watching row shows its heading once (10a270c)
