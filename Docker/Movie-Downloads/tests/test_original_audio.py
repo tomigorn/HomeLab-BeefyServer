@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """scripts/original-audio.py: language name mapping, the decision per file, mkvmerge JSON parsing, the mkvpropedit arguments.
 Usage: python3 tests/test_original_audio.py"""
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import pathlib
+import time
 import tempfile
 import unittest
 
@@ -225,6 +230,111 @@ class HostPath(unittest.TestCase):
             api = lambda path, query=None: {"title": path}
             got = list(oa.queued_files("radarr", api, d))
             self.assertEqual([g[2] for g in got], [str(pathlib.Path(self.dir.name).resolve() / "media" / "B.mkv")])
+
+
+class ClamavQueue(unittest.TestCase):
+    """A pack imported while the clamav-queue worker still scans it: the queue links are no seed, a file is edited once its own scan is checked."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.dir.name)
+        self.saved = (oa.CLAMAV_QUEUE, oa.RESULTS, oa.mkvmerge_info, oa.apply, oa.DATA_HOST)
+        oa.CLAMAV_QUEUE, oa.RESULTS, oa.DATA_HOST = str(root / ".clamav-queue"), str(root / "quality-results.jsonl"), str(root)
+        oa.mkvmerge_info = lambda path: MKV_JSON
+        self.applied = []
+        oa.apply = lambda path, plan: self.applied.append(pathlib.Path(path).name)
+        (root / "media").mkdir()
+        job = root / ".clamav-queue" / "20261130T003351-1"
+        job.mkdir(parents=True)
+        self.queued = int(time.time()) - 600
+        self.files, entries = [], []
+        for n in range(1, 4):
+            f = root / "media" / f"E0{n}.mkv"
+            f.write_bytes(b"x" * n)
+            os.link(f, job / f"000{n}")
+            entries.append({"link": f"000{n}", "path": f"/data/usenet/complete/pack/E0{n}.mkv"})
+            self.files.append(f)
+        (job / "job.json").write_text(json.dumps({"title": "pack", "queued": self.queued, "files": entries}))
+        self.job = job
+        pathlib.Path(oa.RESULTS).write_text("")
+
+    def tearDown(self):
+        oa.CLAMAV_QUEUE, oa.RESULTS, oa.mkvmerge_info, oa.apply, oa.DATA_HOST = self.saved
+        self.dir.cleanup()
+
+    def checked(self, n, at=None):
+        at = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with open(oa.RESULTS, "a") as f:
+            f.write(json.dumps({"at": at, "path": f"/data/usenet/complete/pack/E0{n}.mkv", "verdict": "ok"}) + "\n")
+
+    def run_file(self, n):
+        waiting, changed = [], []
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = oa.handle_file("sonarr", "Show", "Spanish", str(self.files[n - 1]), False, changed, waiting)
+        return rc, [pathlib.Path(w).name for w in waiting], [pathlib.Path(c).name for c in changed]
+
+    def test_scan_still_running_waits_and_is_not_edited(self):
+        self.assertEqual(self.run_file(1), (0, ["E01.mkv"], []))
+        self.assertEqual(self.applied, [])
+
+    def test_first_checked_file_is_processed_while_the_others_are_queued(self):
+        self.checked(1)
+        self.assertEqual(self.run_file(1), (0, [], ["E01.mkv"]))
+        self.assertEqual(self.run_file(2), (0, ["E02.mkv"], []))
+        self.assertEqual(self.run_file(3), (0, ["E03.mkv"], []))
+        self.assertEqual(self.applied, ["E01.mkv"])
+
+    def test_every_checked_file_gets_its_turn(self):
+        for n in (1, 2, 3):
+            self.checked(n)
+        self.assertEqual([self.run_file(n)[2] for n in (1, 2, 3)], [["E01.mkv"], ["E02.mkv"], ["E03.mkv"]])
+
+    def test_old_result_of_an_earlier_download_does_not_count(self):
+        self.checked(1, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.queued - 3600)))
+        self.assertEqual(self.run_file(1)[1], ["E01.mkv"])
+
+    def test_queue_link_gone_is_a_plain_file(self):
+        (self.job / "0001").unlink()
+        self.assertEqual(self.run_file(1), (0, [], ["E01.mkv"]))
+
+    def test_a_real_seed_link_still_skips(self):
+        self.checked(1)
+        os.link(self.files[0], pathlib.Path(self.dir.name) / "seed.mkv")
+        self.assertEqual(self.run_file(1), (0, [], []))
+        self.assertEqual(self.applied, [])
+
+    def test_link_count_not_yet_updated_still_waits(self):
+        real = os.stat
+        def stale(p, *a, **k):
+            r = real(p, *a, **k)
+            return os.stat_result((r.st_mode, r.st_ino, r.st_dev, 1) + tuple(r)[4:]) if str(p) == str(self.files[0]) else r
+        oa.os.stat = stale
+        try:
+            self.assertEqual(self.run_file(1), (0, ["E01.mkv"], []))
+        finally:
+            oa.os.stat = real
+
+    def test_without_waiting_list_nothing_is_collected(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(oa.handle_file("sonarr", "Show", "Spanish", str(self.files[0]), False, []), 0)
+        self.assertEqual(self.applied, [])
+
+    def test_wait_file_roundtrip_and_expiry(self):
+        w = pathlib.Path(self.dir.name) / "original-audio.wait"
+        now = time.time()
+        oa.write_wait(w, [("1", "/data/media/a.mkv", now - 100), ("2", "/data/media/b.mkv", now - 4 * 86400)])
+        got = oa.claim_wait(str(w), now)
+        self.assertEqual([(i, p) for i, p, _ in got], [("1", "/data/media/a.mkv")])
+        self.assertFalse(w.exists())
+
+    def test_queued_files_retries_the_waiting_ones(self):
+        cfg = pathlib.Path(self.dir.name) / "cfg"
+        cfg.mkdir()
+        (cfg / "original-audio.queue").write_text("1\t/data/media/new.mkv\n")
+        oa.write_wait(cfg / "original-audio.wait", [("1", "/data/media/old.mkv", time.time()), ("1", "/data/media/new.mkv", time.time() - 5)])
+        origin = {}
+        got = list(oa.queued_files("sonarr", lambda path, query=None: {"title": "T"}, cfg, origin))
+        self.assertEqual([pathlib.Path(g[2]).name for g in got], ["old.mkv", "new.mkv"])
+        self.assertEqual(origin[got[0][2]][:2], ("1", "/data/media/old.mkv"))
 
 
 class RestoreMtime(unittest.TestCase):

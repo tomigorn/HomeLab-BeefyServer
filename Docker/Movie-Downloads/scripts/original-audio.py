@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 """Original audio as the default track (README "Languages"): for every Radarr movie / Sonarr episode file (.mkv) the audio track in the title's original language gets flag-default and the name "<Language> (Original)", every other audio track loses flag-default.
-Jellyfin plays the preferred language, else the default-flagged track; German DL releases flag the German dub, this fixes the file. Files with more than one hard link (still seeding) are skipped until the seed is gone.
+Jellyfin plays the preferred language, else the default-flagged track; German DL releases flag the German dub, this fixes the file. Files with more than one hard link (still seeding) are skipped until the seed is gone; a link in the ClamAV queue is no seed: once the worker checked the file (quality-results.jsonl) it is edited, before that it waits.
 Usage: scripts/original-audio.py [--dry-run] [--queue]
---queue: only the files Radarr/Sonarr queued on import/upgrade (scripts/original-audio-hook.sh writes <id><TAB><container path> to <appdata>/<app>/original-audio.queue); files still seeding are dropped, the nightly full run gets them."""
+--queue: only the files Radarr/Sonarr queued on import/upgrade (scripts/original-audio-hook.sh writes <id><TAB><container path> to <appdata>/<app>/original-audio.queue); files still seeding are dropped, the nightly full run gets them. Files whose ClamAV scan is still running go to <appdata>/<app>/original-audio.wait and are retried on every new quality result (systemd/original-audio-import.path)."""
+import datetime
 import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 DATA_HOST = os.environ.get("OA_DATA_HOST", "/srv/video")
+CLAMAV_QUEUE = os.environ.get("OA_CLAMAV_QUEUE", str(pathlib.Path(DATA_HOST) / ".clamav-queue"))
+RESULTS = os.environ.get("OA_RESULTS", "/var/lib/clamav-scan/textfile/quality-results.jsonl")
+WAIT_DAYS = 3
 JELLYFIN = os.environ.get("OA_JELLYFIN", "http://127.0.0.1:8096")
 JELLYFIN_KEY = pathlib.Path(os.environ.get("OA_JELLYFIN_KEY", pathlib.Path(__file__).resolve().parent.parent.parent / "Jellyfin" / "secrets" / "api-key"))
 
@@ -262,13 +267,75 @@ def refresh_jellyfin(paths):
     return len(paths) - len(missing)
 
 
-def handle_file(app, label, lang, path, dry, changed):
-    """One file: decide, apply, print. Returns 1 on error, else 0."""
+def queue_links(path, st):
+    """(job dir, link name) of every hard link of the file inside the ClamAV queue (looked up by inode: mergerfs shows a new link in the link count only about a second later)."""
+    found = []
+    try:
+        jobs = [e for e in os.scandir(CLAMAV_QUEUE) if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")]
+    except OSError:
+        return found
+    for job in jobs:
+        try:
+            names = os.listdir(job.path)
+        except OSError:
+            continue
+        for n in names:
+            try:
+                s = os.lstat(os.path.join(job.path, n))
+            except OSError:
+                continue
+            if s.st_ino == st.st_ino and s.st_dev == st.st_dev:
+                found.append((job.path, n))
+    return found
+
+
+def epoch(stamp):
+    try:
+        return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def scan_checked(link):
+    """True once the queue worker's quality check of this queue link is in quality-results.jsonl: the virus scan is over, only the unlink is left."""
+    job_dir, name = link
+    try:
+        job = json.loads(pathlib.Path(job_dir, "job.json").read_text())
+        orig = next(e["path"] for e in job["files"] if e.get("link") == name)
+    except (OSError, ValueError, KeyError, StopIteration, TypeError):
+        return False
+    queued = job.get("queued") or 0
+    for p in (RESULTS + ".1", RESULTS):
+        try:
+            text = pathlib.Path(p).read_text()
+        except OSError:
+            continue
+        for raw in text.splitlines():
+            try:
+                x = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(x, dict) and x.get("path") == orig and (epoch(x.get("at")) or 0) >= queued - 1:
+                return True
+    return False
+
+
+def handle_file(app, label, lang, path, dry, changed, waiting=None):
+    """One file: decide, apply, print. Returns 1 on error, else 0. A file whose ClamAV scan is running is added to waiting (when given) and left alone."""
     name = pathlib.Path(path).name
     try:
         st = os.stat(path)
-        tracks = parse_tracks(mkvmerge_info(path)) if path.lower().endswith(".mkv") and st.st_nlink == 1 and language_codes(lang) else []
-        plan = decide(lang, tracks, st.st_nlink, pathlib.Path(path).suffix)
+        nlink = st.st_nlink
+        links = queue_links(path, st)
+        if links and nlink - len(links) <= 1:
+            if not all(scan_checked(x) for x in links):
+                print(f"{app}: {label}: {name}: waits for its ClamAV scan")
+                if waiting is not None:
+                    waiting.append(path)
+                return 0
+            nlink = 1
+        tracks = parse_tracks(mkvmerge_info(path)) if path.lower().endswith(".mkv") and nlink == 1 and language_codes(lang) else []
+        plan = decide(lang, tracks, nlink, pathlib.Path(path).suffix)
         if plan["action"] == "set" and not dry:
             apply(path, plan)
             changed.append(path)
@@ -279,16 +346,55 @@ def handle_file(app, label, lang, path, dry, changed):
         return 1
 
 
-def queued_files(app, api, config_dir):
-    """(label, language name, host path) per queued import; titles the app no longer knows are dropped."""
-    for ident, app_path in claim_queue(str(pathlib.Path(config_dir) / "original-audio.queue")):
+def claim_wait(path, now=None):
+    """Takes the wait file (files whose ClamAV scan was still running) and returns its (id, path, since epoch) items; older than WAIT_DAYS are dropped."""
+    now = time.time() if now is None else now
+    p = pathlib.Path(path)
+    if not p.exists():
+        return []
+    items = []
+    for line in p.read_text().splitlines():
+        ident, _, rest = line.partition("\t")
+        app_path, _, since = rest.partition("\t")
         try:
-            title = api(("/movie/" if app == "radarr" else "/series/") + ident)
+            since = float(since)
+        except ValueError:
+            since = now
+        if ident.strip() and app_path.strip() and now - since < WAIT_DAYS * 86400:
+            items.append((ident.strip(), app_path.strip(), since))
+    p.unlink()
+    return items
+
+
+def write_wait(path, items):
+    """Appends (id, path, since) lines to the wait file."""
+    if items:
+        with open(path, "a") as f:
+            for ident, app_path, since in items:
+                f.write(f"{ident}\t{app_path}\t{since:.0f}\n")
+
+
+def queued_files(app, api, config_dir, origin=None):
+    """(label, language name, host path) per queued import and per file still waiting for its ClamAV scan; titles the app no longer knows are dropped. origin, when given, maps the host path to (id, app path, since)."""
+    now = time.time()
+    items = [(i, p, now) for i, p in claim_queue(str(pathlib.Path(config_dir) / "original-audio.queue"))]
+    items = claim_wait(str(pathlib.Path(config_dir) / "original-audio.wait"), now) + items
+    seen, titles = set(), {}
+    for ident, app_path, since in items:
+        if (ident, app_path) in seen:
+            continue
+        seen.add((ident, app_path))
+        try:
+            if ident not in titles:
+                titles[ident] = api(("/movie/" if app == "radarr" else "/series/") + ident)
+            title = titles[ident]
         except ToolError as e:
             print(f"{app}: queued {app_path}: {e}", file=sys.stderr)
             continue
         item = checked(app, title["title"], (title.get("originalLanguage") or {}).get("name"), app_path)
         if item:
+            if origin is not None:
+                origin[item[2]] = (ident, app_path, since)
             yield item
 
 
@@ -298,15 +404,20 @@ def main(argv):
     rc, changed = 0, []
     for app in ("radarr", "sonarr"):
         config = os.environ.get(f"OA_{app.upper()}_CONFIG", f"/srv/appdata/{app}/config.xml")
+        origin, waiting = {}, []
         try:
+            if queue and not any(pathlib.Path(config).parent.joinpath(f"original-audio.{k}").exists() for k in ("queue", "queue.work", "wait")):
+                continue
             api = client(config)
-            files = list(queued_files(app, api, pathlib.Path(config).parent) if queue else media_files(app, api))
+            files = list(queued_files(app, api, pathlib.Path(config).parent, origin) if queue else media_files(app, api))
         except (ToolError, OSError) as e:
             print(f"{app}: API error: {e}", file=sys.stderr)
             rc = 1
             continue
         for label, lang, path in files:
-            rc |= handle_file(app, label, lang, path, dry, changed)
+            rc |= handle_file(app, label, lang, path, dry, changed, waiting if queue and not dry else None)
+        if waiting:
+            write_wait(pathlib.Path(config).parent / "original-audio.wait", [origin[w] for w in waiting if w in origin])
     if changed:
         try:
             n = refresh_jellyfin(changed)
