@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Queue watchdog (README "Queue watchdog"): Telegram for what needs a hand, the rest into a morning-digest metrics file.
 Per (app, downloadId, condition), once until the condition clears and returns: blocked (importBlocked/importPending/failedPending state or warning/error status) for QW_BLOCKED_MIN minutes = Telegram (several in one run: one message per app); stalled (downloading/queued, sizeleft not falling) for QW_STALL_HOURS hours and failed (status failed) = digest.
-Guard events: scripts/grab-guard.sh writes <config dir>/guard-events/*.json inside the containers (no bot token there); removed / marked-failed = digest, "check by hand" = Telegram; the file is deleted once handled. scripts/subtitle-check.py writes subtitle_repaired / subtitle_suspect events and scripts/forced-sync.py subtitle_forced_synced / subtitle_forced_unverified to /srv/appdata/bazarr/subtitle-check/events = digest. Sent with _global/scripts/oob-alert.sh. Run by systemd/queue-watchdog.timer.
+Guard events: scripts/grab-guard.sh writes <config dir>/guard-events/*.json inside the containers (no bot token there); removed / marked-failed = digest, "check by hand" = Telegram; the file is deleted once handled. scripts/subtitle-check.py writes subtitle_repaired / subtitle_suspect events and scripts/forced-sync.py subtitle_forced_synced / subtitle_forced_unverified to /srv/appdata/bazarr/subtitle-check/events = digest. scripts/burnin-check.py library run writes burnin_hit to ~/.local/state/movie-downloads/burnin-events = digest. Sent with _global/scripts/oob-alert.sh. Run by systemd/queue-watchdog.timer.
 Indexers: /health of each app; indexers disabled after failures (IndexerStatusCheck / IndexerLongTermStatusCheck) = digest, one Telegram only when still disabled after QW_INDEXER_PAGE_HOURS (24), recovery = digest. Expected backoffs are left out: Treasure Maps grab limit, The Pirate Bay "no results"; any indexer disabled for a request limit (429, "Request Limit", too many requests: lastError or its newest warning in /log) = digest.
 Quiet hours 22:00-07:00 Europe/Zurich: Telegrams are held and sent on the first run from 07:00 if still due.
 Removals (remove from the client, blocklist, search again; digest, Telegram only when the DELETE fails): a download blocked "matched to movie/series by ID" whose release year fails the guard's year rule (scripts/guard-year.jq) = guard_removed; a fake (executable / dangerous / encrypted file message, an output path with such an extension, or a completed folder with such files and no video) = malware_removed.
@@ -42,8 +42,8 @@ EXPECTED = {"treasure maps": re.compile(r"429|limit|quota|too many", re.I), "the
 Alert = namedtuple("Alert", "key condition text title", defaults=("",))
 TZ = "Europe/Zurich"
 GUARD_DIGEST = {"removed", "marked-failed"}
-SUBTITLE_DIGEST = {"subtitle_repaired", "subtitle_suspect", "subtitle_forced_synced", "subtitle_forced_unverified"}
-DEFAULT_EVENTS = "/srv/appdata/radarr/guard-events:/srv/appdata/sonarr/guard-events:/srv/appdata/bazarr/subtitle-check/events"
+SUBTITLE_DIGEST = {"subtitle_repaired", "subtitle_suspect", "subtitle_forced_synced", "subtitle_forced_unverified", "burnin_hit"}
+DEFAULT_EVENTS = "/srv/appdata/radarr/guard-events:/srv/appdata/sonarr/guard-events:/srv/appdata/bazarr/subtitle-check/events:/home/buntu/.local/state/movie-downloads/burnin-events"
 ID_MATCH = re.compile(r"matched to (movie|series) by ID")
 PARTIAL_MSG = "One or more episodes expected in this release were not imported or missing"
 QBIT_DONE = {"uploading", "stalledUP", "queuedUP", "pausedUP", "stoppedUP", "forcedUP"}

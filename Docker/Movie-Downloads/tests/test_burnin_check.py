@@ -318,17 +318,75 @@ class Library(unittest.TestCase):
             seen = []
             check = lambda path: seen.append(path) or (HIT if path.endswith("b.mkv") else CLEAN)
             deps = bc.lc.Deps([os.path.join(d, "ssd-hot"), os.path.join(d, "hdd-cold")], pathlib.Path(d, "lib.json"), check, lambda: [], lambda: NOON, lambda s: None, {})
-            state = bc.library_run(deps)
+            state = bc.library_run(deps, events=pathlib.Path(d, "events"))
             self.assertEqual(seen, ["/data/media/movies/B (2001)/b.mkv", "/data/media/movies/A (2000)/a.mkv"])
             self.assertEqual(state["run"]["state"], "done")
             self.assertEqual(state["files"]["/data/media/movies/B (2001)/b.mkv"]["verdict"], "hit")
-            bc.library_run(deps)
+            bc.library_run(deps, events=pathlib.Path(d, "events"))
             self.assertEqual(len(seen), 2)
             state["files"]["/data/media/movies/A (2000)/a.mkv"]["verdict"] = "error"
             bc.lc.save(deps.state, state)
             deps = deps._replace(check=lambda path: seen.append(path) or CLEAN)
-            self.assertEqual(bc.library_run(deps)["files"]["/data/media/movies/A (2000)/a.mkv"]["verdict"], "clean")
+            self.assertEqual(bc.library_run(deps, events=pathlib.Path(d, "events"))["files"]["/data/media/movies/A (2000)/a.mkv"]["verdict"], "clean")
             self.assertEqual(len(seen), 3)
+
+
+class LibraryEvents(unittest.TestCase):
+    """New hits (never seen as a hit before) go to the digest as event files; the same hit again, clean files and unreadable ones do not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        for name in ("movies/Film A (2001)/a.mkv", "tv/Series (2010)/Season 1/Series (2010) - S01E02 - Pilot.mkv", "movies/Clean (2002)/c.mkv"):
+            p = pathlib.Path(d, "ssd-hot", "media", name)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x")
+        self.events = pathlib.Path(d, "events")
+        self.results = {"a.mkv": {"verdict": "hit", "frames": 40, "logo": None, "subtitles": {"frames": 9}}, "Pilot.mkv": HIT, "c.mkv": CLEAN}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_library(self, results=None):
+        res = results or self.results
+        check = lambda path: next(v for k, v in res.items() if path.endswith(k))
+        deps = bc.lc.Deps([os.path.join(self.tmp.name, "ssd-hot")], pathlib.Path(self.tmp.name, "lib.json"), check, lambda: [], lambda: NOON, lambda s: None, {})
+        return bc.library_run(deps, events=self.events)
+
+    def written(self):
+        return sorted((json.loads(f.read_text()) for f in self.events.glob("*.json")), key=lambda e: e["title"])
+
+    def test_new_hits_write_one_event_each(self):
+        self.run_library()
+        evs = self.written()
+        self.assertEqual([(e["kind"], e["app"], e["title"]) for e in evs],
+                         [("burnin_hit", "burnin-check", "Film A subtitles"), ("burnin_hit", "burnin-check", "Series S01E02 logo")])
+        self.assertEqual(list(self.events.glob("*.tmp")), [])
+
+    def test_the_same_hit_is_not_new_again(self):
+        self.run_library()
+        for f in self.events.glob("*.json"):
+            f.unlink()
+        st = bc.lc.load(pathlib.Path(self.tmp.name, "lib.json"))
+        for e in st["files"].values():
+            e["mtime"] += 1
+        bc.lc.save(pathlib.Path(self.tmp.name, "lib.json"), st)
+        self.run_library()
+        self.assertEqual(self.written(), [])
+
+    def test_a_clean_file_that_turns_into_a_hit_is_new(self):
+        self.run_library({"a.mkv": CLEAN, "Pilot.mkv": CLEAN, "c.mkv": CLEAN})
+        self.assertEqual(self.written(), [])
+        st = bc.lc.load(pathlib.Path(self.tmp.name, "lib.json"))
+        for e in st["files"].values():
+            e["mtime"] += 1
+        bc.lc.save(pathlib.Path(self.tmp.name, "lib.json"), st)
+        self.run_library()
+        self.assertEqual(len(self.written()), 2)
+
+    def test_event_dir_belongs_to_the_state_dir_owner(self):
+        self.run_library()
+        self.assertEqual(self.events.stat().st_uid, self.events.parent.stat().st_uid)
 
 
 @unittest.skipUnless(os.environ.get("BC_REAL"), "real samples: BC_REAL=1 (root, docker)")
