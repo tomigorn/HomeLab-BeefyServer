@@ -26,10 +26,12 @@ MARK_EMOJI = {
     "action": "💥",
     "animation": "🎨",
     "comedy": "😂",
+    "crime": "🕵️",
     "documentary": "🎥",
     "drama": "🎭",
     "family": "🧸",
     "horror": "👻",
+    "mystery": "🔍",
     "romance": "❤️",
     "scifi": "🚀",
     "thriller": "🔪",
@@ -49,10 +51,12 @@ GENRES = {
     "action": ("#ea580c", "#300e03"),
     "animation": ("#16a34a", "#04240f"),
     "comedy": ("#d29a06", "#3a1d04"),
+    "crime": ("#475569", "#0b1220"),
     "documentary": ("#0d9488", "#032826"),
     "drama": ("#9333ea", "#250b52"),
     "family": ("#e0457f", "#430b26"),
     "horror": ("#8b1a1a", "#080000"),
+    "mystery": ("#4338ca", "#0c0a2e"),
     "romance": ("#e11d48", "#380512"),
     "scifi": ("#0891b2", "#062a42"),
     "thriller": ("#55657a", "#0a0f1c"),
@@ -64,7 +68,9 @@ GEMS = ("#059669", "#02241c")
 USER = ("#c026d3", "#2a0533")
 # region rows (region-rows.py)
 REGION = ("#0d9488", "#0b1f3a")
-SUGGEST = {"suggest-horror-tv": ("#991b1b", "#14040a"), "suggest-intriguing-tv": ("#b45309", "#1f1206")}
+# Top of the Classics & gems and Intriguing tabs (top-<tab>-<kind>); mark emoji per tab
+TOPS = {"classics": ("#b45309", "#1f1206"), "intriguing": ("#991b1b", "#14040a")}
+TOP_EMOJI = {"classics": "🏆", "intriguing": "✨"}
 OTHER = ("#6d4bb8", "#140f2a")
 TILE = ("#3b2f8f", "#0a0918")
 
@@ -127,17 +133,15 @@ def palette(key):
         return tuple(map(rgb, USER))
     if (key or "").startswith("region-"):
         return tuple(map(rgb, REGION))
-    if (key or "").startswith("suggest-"):
-        return tuple(map(rgb, SUGGEST.get(key, OTHER)))
+    m = re.match(r"top-([a-z]+)-", key or "")
+    if m:
+        return tuple(map(rgb, TOPS.get(m.group(1), OTHER)))
     return tuple(map(rgb, OTHER))
 
 
 def headline(key, name):
-    """(big, small) text of a collection: "Netflix · Movies" → ("Netflix", "MOVIES"), "Top 10 Switzerland · Shows" → ("Top 10", "SWITZERLAND · SHOWS")."""
+    """(big, small) text of a collection: "Netflix · Movies" → ("Netflix", "MOVIES")."""
     head, _, kind = name.partition(" · ")
-    if (key or "").startswith("home-") and head.startswith("Top 10"):
-        rest = head[len("Top 10"):].strip()
-        return "Top 10", " · ".join(x for x in (rest, kind) if x).upper()
     return head, kind.upper()
 
 
@@ -244,7 +248,7 @@ def fan(im, posters, cx, top, w):
 
 
 def mark(key, logo, size):
-    """The service logo, a Swiss cross for Top 10, a calendar for Coming soon, a gem for Hidden Gems, a clapperboard for own lists; None for genres."""
+    """The service logo, a Swiss cross for Top Switzerland, a calendar for Coming soon, a gem for Hidden Gems, a clapperboard for own lists; None for genres."""
     if logo:
         lg = decode_rgba(logo)
         if lg is not None:
@@ -474,10 +478,14 @@ def letter_tile(letter, colour, size):
 
 
 def mark_icon(key, logo, size):
-    """Icon of a list: the Swiss flag for Top 10, the service logo (its initial on the service colour without one), the genre emoji."""
+    """Icon of a list: the Swiss flag for Top Switzerland, a trophy / sparkles for the Top of Classics & gems / Intriguing, the service logo (its initial on the service colour without one), the genre emoji."""
     key = key or ""
     if key.startswith("home-"):
         return emoji(SWISS, size).copy() if emoji(SWISS, size) else letter_tile("+", FLAG_RED + (255,), size)
+    m = re.match(r"top-([a-z]+)-", key)
+    if m:
+        e = emoji(TOP_EMOJI.get(m.group(1), "⭐"), size)
+        return e.copy() if e else letter_tile(m.group(1)[:1].upper(), rgb(TOPS.get(m.group(1), OTHER)[0]) + (255,), size)
     m = re.match(r"genre-([a-z]+)-", key)
     if m:
         e = emoji(MARK_EMOJI.get(m.group(1), "🎬"), size)

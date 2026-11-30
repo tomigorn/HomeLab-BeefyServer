@@ -100,11 +100,15 @@ class Art(unittest.TestCase):
         im = Image.open(io.BytesIO(ta.collection_poster("user-pat", "Pat produced · by jane", None, [])))
         self.assertEqual(im.size, (600, 900))
 
-    def test_suggestion_lists_have_their_own_colours(self):
+    def test_top_lists_of_the_other_tabs_have_their_own_colours_and_marks(self):
         others = {ta.palette(k) for k in ("home-movies", "coming", "gems", "user-pat", "region-nordic", "service-8-movie", "genre-drama-movie", "genre-horror-movie", "other")}
-        self.assertNotIn(ta.palette("suggest-horror-tv"), others)
-        self.assertNotIn(ta.palette("suggest-intriguing-tv"), others | {ta.palette("suggest-horror-tv")})
-        self.assertEqual(load(ta.collection_poster("suggest-horror-tv", "Horror & thriller series", None, [img()])).size, (600, 900))
+        self.assertNotIn(ta.palette("top-classics-movie"), others)
+        self.assertNotIn(ta.palette("top-intriguing-tv"), others | {ta.palette("top-classics-movie")})
+        self.assertEqual(ta.palette("top-classics-movie"), ta.palette("top-classics-tv"))
+        self.assertEqual(ta.headline("home-movies", "Top Switzerland · Movies"), ("Top Switzerland", "MOVIES"))
+        self.assertEqual(load(ta.collection_poster("top-intriguing-tv", "Top Intriguing · Shows", None, [img()])).size, (600, 900))
+        icons = [ta.mark_icon(k, None, 80).tobytes() for k in ("home-movies", "top-classics-movie", "top-intriguing-movie", "genre-crime-movie", "genre-mystery-tv")]
+        self.assertEqual(len(set(icons)), 5)
 
     def test_region_rows_have_their_own_colour_and_a_globe_mark(self):
         others = {ta.palette(k) for k in ("home-movies", "coming", "gems", "user-pat", "service-8-movie", "genre-drama-movie", "other")}
@@ -195,7 +199,7 @@ class Art(unittest.TestCase):
             self.assertEqual(ic.size, (80, 80), k)
             self.assertGreater(ic.getchannel("A").getextrema()[1], 200, k)
         self.assertEqual(len({ic.tobytes() for ic in icons.values()}), 4)
-        self.assertEqual(set(ta.MARK_EMOJI), {"action", "animation", "comedy", "documentary", "drama", "family", "horror", "romance", "scifi", "thriller"})
+        self.assertEqual(set(ta.MARK_EMOJI), {"action", "animation", "comedy", "crime", "documentary", "drama", "family", "horror", "mystery", "romance", "scifi", "thriller"})
         self.assertEqual(ta.mark_icon("genre-horror-movie", None, 80).tobytes(), ta.mark_icon("genre-horror-tv", None, 80).tobytes())
         comedy = ta.mark_icon("genre-comedy-movie", None, 80).convert("RGB")
         self.assertTrue(any(r > 200 and g > 150 and b < 90 for r, g, b in rgb_pixels(comedy)))

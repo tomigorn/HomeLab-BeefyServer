@@ -45,42 +45,38 @@ def coming(*entries):
     return {"updated": "2026-10-29T04:39:00", "items": [{"ref": f"{k}/{t}", "kind": k, "tmdb": t, "d": d, "date": date, "pop": 10.0} for k, t, d, date in entries]}
 
 
+GENRE_KEYS = ["horror", "documentary", "animation", "family", "thriller", "crime", "mystery", "scifi", "action", "romance", "comedy", "drama"]
+
+
 class CollectionSpecs(unittest.TestCase):
-    def test_collection_specs_37_names_and_order(self):
-        rows = []
-        names = dict(popular.SERVICES)
-        for rid, kind, src in popular.row_ids(popular.SERVICES, popular.GENRES):
-            if rid.startswith("service-"):
-                rows.append(row(rid, kind, names[src], [], logo=f"/logo{src}.png"))
-            else:
-                rows.append(row(rid, kind, src[1], [], typ="genre"))
+    def test_collection_specs_names_and_order(self):
+        rows = [dict(row(f"top-{tab}-{kind}", kind, name, []), type="top", ranked=True) for kind in ("movie", "tv")
+                for tab, name in (("classics", "Top Classics & gems"), ("intriguing", "Top Intriguing"))]
+        rows += [row(f"service-{p}-{kind}", kind, name, [], logo=f"/logo{p}.png") for kind in ("movie", "tv") for p, name in popular.SERVICES]
+        rows += [dict(row(f"genre-{g}-{kind}", kind, g.title(), [], typ="genre"), ranked=False) for kind in ("movie", "tv") for g in GENRE_KEYS]
         specs = tm.collection_specs(lists(rows=rows))
-        self.assertEqual(len(specs), 37)
-        self.assertEqual([s["name"] for s in specs][:4], ["Top 10 Switzerland · Movies", "Top 10 Switzerland · Shows", "Coming soon", "Netflix · Movies"])
-        self.assertEqual(specs[0]["sort"], "01 Top 10 Switzerland · Movies")
-        self.assertEqual([s["key"] for s in specs][:5], ["home-movies", "home-shows", "coming", "service-8-movie", "service-8-tv"])
-        self.assertEqual(specs[4]["name"], "Netflix · Shows")
-        self.assertEqual(specs[3]["logo"], "/logo8.png")
+        self.assertEqual(len(specs), 3 + 4 + 16 + 24)
+        self.assertEqual([s["name"] for s in specs][:5], ["Top Switzerland · Movies", "Top Switzerland · Shows", "Coming soon", "Top Classics & gems · Movies", "Top Intriguing · Movies"])
+        self.assertEqual(specs[0]["sort"], "01 Top Switzerland · Movies")
+        self.assertEqual([s["key"] for s in specs][:8], ["home-movies", "home-shows", "coming", "top-classics-movie", "top-intriguing-movie", "top-classics-tv", "top-intriguing-tv", "service-8-movie"])
+        self.assertEqual(specs[7]["logo"], "/logo8.png")
         self.assertIsNone(specs[0]["logo"])
-        self.assertEqual(specs[-1]["name"], "Romance · Movies")
-        self.assertEqual(specs[-1]["sort"], "36 Romance · Movies")
-        self.assertEqual((specs[2]["sort"], specs[3]["sort"], specs[1]["sort"]), ("90 Coming soon", "03 Netflix · Movies", "02 Top 10 Switzerland · Shows"))
+        self.assertEqual((specs[-1]["name"], specs[-1]["sort"]), ("Drama · Shows", "46 Drama · Shows"))
+        self.assertEqual((specs[2]["sort"], specs[3]["sort"], specs[1]["sort"]), ("90 Coming soon", "03 Top Classics & gems · Movies", "02 Top Switzerland · Shows"))
         self.assertEqual(sorted(specs, key=lambda s: s["sort"])[-1]["name"], "Coming soon")
+        # list order (owned titles at their rank) for the Top lists and Coming soon, by name for the rest
+        self.assertEqual([s["key"] for s in specs if s.get("ordered")], ["home-movies", "home-shows", "coming", "top-classics-movie", "top-intriguing-movie", "top-classics-tv", "top-intriguing-tv"])
 
 
-class SuggestionLists(unittest.TestCase):
-    def test_named_as_on_the_page_after_the_genres_and_no_list_marks(self):
-        rows = [row("genre-drama-tv", "tv", "Drama", [item("tv", 202, 1, "Shared", f="2160p", x="g202", season=4)], typ="genre"),
-                row("suggest-horror-tv", "tv", "Horror & thriller series", [item("tv", 202, 1, "Shared", f="2160p", x="s202", season=4),
-                                                                             item("tv", 203, 2, "Owned", o=True)], typ="suggest")]
+class UnrankedLists(unittest.TestCase):
+    def test_rows_without_rank_numbers_give_no_list_marks(self):
+        rows = [row("service-8-tv", "tv", "Netflix", [item("tv", 202, 1, "Shared", f="2160p", x="g202", season=4)]),
+                dict(row("genre-horror-tv", "tv", "Horror", [item("tv", 202, 1, "Shared", f="2160p", x="s202", season=4), item("tv", 203, 2, "Owned", o=True)], typ="genre"), ranked=False)]
         l = lists(rows=rows)
-        specs = tm.collection_specs(l)
-        self.assertEqual([(s["key"], s["name"], s["sort"]) for s in specs][-2:], [("genre-drama-tv", "Drama · Shows", "03 Drama · Shows"),
-                                                                                 ("suggest-horror-tv", "Horror & thriller series", "04 Horror & thriller series")])
         p = tm.plan(l, coming(), {}, {"tv/203": "jf203"}, {})
         members = dict((s["key"], m) for s, m in p.collections)
-        self.assertEqual(members["suggest-horror-tv"], [("ph", "Shared (2026)"), ("real", "jf203")])
-        self.assertEqual(p.placeholders["Shared (2026)"].marks, [("genre-drama-tv", 1)])
+        self.assertEqual(members["genre-horror-tv"], [("ph", "Shared (2026)"), ("real", "jf203")])
+        self.assertEqual(p.placeholders["Shared (2026)"].marks, [("service-8-tv", 1)])
         self.assertNotIn("jf203", p.real_marks)
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upsert the Popular UI scripts into the JavaScript Injector plugin config: home-placeholders/popular.js ("Popular movies" / "Popular shows" pages, nav entries, Top 10 home rows)
+"""Upsert the Popular UI scripts into the JavaScript Injector plugin config: home-placeholders/popular.js ("Popular movies" / "Popular shows" pages, nav entries, the 6 home rows)
 and home-placeholders/details.js (details overlay of titles not in the library, also used by Coming soon).
 
   popular-ui.py
