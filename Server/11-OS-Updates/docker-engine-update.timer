@@ -1,0 +1,9 @@
+[Unit]
+Description=Docker engine update at 04:44 in the maintenance window (Server/9-Night-Schedule.md)
+
+[Timer]
+OnCalendar=*-*-* 04:44:00 Europe/Zurich
+Persistent=false
+
+[Install]
+WantedBy=timers.target

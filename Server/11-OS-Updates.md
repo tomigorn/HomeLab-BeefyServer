@@ -3,7 +3,7 @@
 | What | Setting | Why |
 |---|---|---|
 | unattended-upgrades | Ubuntu, `-security`, `-updates`, ESM, Docker (client tools), CISOfy (Lynis): drop-in `11-OS-Updates/52unattended-upgrades-local`. Runs with `apt-daily-upgrade.timer` (04:34, maintenance window) | `-updates` are Ubuntu SRUs (staged, tested); security-only left kernel and fixes pending for weeks |
-| Docker engine | `docker-ce`, `docker-ce-rootless-extras`, `containerd.io` blacklisted: update by hand | an engine restart stops every container |
+| Docker engine | `docker-ce`, `docker-ce-rootless-extras`, `containerd.io` blacklisted in unattended-upgrades; `docker-engine-update.timer` 04:44 installs the candidate set (with `docker-ce-cli`) once it is 3 days old (first seen by the script), within the major, only with no playback, no marker or hold other than the window, no window job running (waits up to 10 min) and the previous versions still in Docker's repository. Check: `containerd` and `docker` active, engine reports the new version, every container that ran runs again (started if needed), none newly unhealthy, Jellyfin `/health`. Failure: the previous versions installed again (`--allow-downgrades`), the version is not retried, Telegram (`oob-alert.sh`); rollback failed: Telegram "down", exit 2. Result in `/var/lib/os-updates/docker_engine_update.prom` | an engine restart stops every container: only at night, nobody watching, with a way back |
 | Majors | `homelab-hold-majors.pref` → `/etc/apt/preferences.d/`: Docker, compose, buildx, containerd, Lynis stay in their major; a newer one is reported | majors are applied attended |
 | Services | `needrestart` with `needrestart-homelab.conf`: restarts only stateless host daemons (ssh, cron, journald, udevd, resolved, rsyslog, chrony, thermald, …); Docker, containerd, network, own units and running jobs are reported | a restart of a running window job would cut it off |
 | Report | `os-update-report` (ExecStopPost of `apt-daily-upgrade.service`, also on failure): `dpkg --audit`, Docker client check → on failure downgrade + `apt-mark hold`; writes `/var/lib/os-updates/os_updates.prom`, fastpi's `beefy-idle-pull` copies it. Alerts: fastpi `grafana/prometheus/rules/os-updates.yml` (digest; `OsUpdateFailed` Telegram) | the script is a verbatim copy of fastpi's `Server/4-Security-Monitoring/apt/os-update-report.sh` (change there, test, copy) |
@@ -14,9 +14,11 @@
 | Action | Command |
 |---|---|
 | Install / update | `Server/11-OS-Updates/install.sh` (as buntu; replaced files → `/var/backups/os-updates/<date>/`) |
-| Dry run | `Server/11-OS-Updates/install.sh --check` (u-u dry run + `KR_DRY_RUN=1 kernel-reboot`) |
-| Tests | `bash Server/11-OS-Updates/test_os_update_report.sh`, `bash Server/11-OS-Updates/test-kernel-reboot` |
+| Dry run | `Server/11-OS-Updates/install.sh --check` (u-u dry run + `KR_DRY_RUN=1 kernel-reboot` + `docker-engine-update --check`) |
+| Engine: what would it install | `sudo docker-engine-update --check` (version, rollback version, age, guards; changes nothing) |
+| Tests | `bash Server/11-OS-Updates/test_os_update_report.sh`, `bash Server/11-OS-Updates/test-kernel-reboot`, `bash Server/11-OS-Updates/test-docker-engine-update` |
 | Pause the reboot | `sudo systemctl disable --now kernel-reboot.timer` |
-| Log | `journalctl -u apt-daily-upgrade -u kernel-reboot` |
+| Pause the engine update | `sudo systemctl disable --now docker-engine-update.timer` |
+| Log | `journalctl -u apt-daily-upgrade -u kernel-reboot -u docker-engine-update` |
 
 Verify: `apt-config dump | grep -- -updates`, `sudo unattended-upgrade --dry-run -d`; post-update checks `host.os-updates`, `host.headless`.
