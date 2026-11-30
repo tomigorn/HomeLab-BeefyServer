@@ -519,9 +519,9 @@ bash tests/test_guard_size.sh         # rule
 
 | Message | Where | When |
 |---|---|---|
-| blocked: state `importBlocked` / `importPending` / `failedPending`, or status `warning` / `error` (needs a manual import) | Telegram | after `QW_BLOCKED_MIN` (30 min); 22:00–07:00 held, sent on the first run from 07:00 if still blocked |
+| blocked: state `importBlocked` / `importPending` / `failedPending`, or status `warning` / `error` (needs a manual import) | Telegram | after `QW_BLOCKED_MIN` (30 min); several in one run = one message per app (first 3 titles, count, queue link); 22:00–07:00 held, sent on the first run from 07:00 if still blocked |
 | guard "could not be removed: check by hand" | Telegram | at once; 22:00–07:00 held (event file kept), sent from 07:00 |
-| indexers disabled after failures | Telegram | at once; 22:00–07:00 held, sent from 07:00 if still disabled |
+| indexers disabled after failures | digest `indexers_disabled`, Telegram once when still disabled after `QW_INDEXER_PAGE_HOURS` (24 h) | the apps re-enable an indexer after their backoff (at most 24 h), so shorter outages fix themselves (1337x: ~2 Telegrams a day until 2026-11-30); 22:00–07:00 held |
 | guard removed / marked failed, re-searching (wrong film, dub-only, [undersized](#codec-minimum-size)) | digest `guard_removed` | at once |
 | Radarr/Sonarr "matched to movie/series by ID" imported by the watchdog ([below](#id-matched-imports)) | digest `auto_imported` | at once |
 | finished season pack with fewer episodes than the season: imported, missing ones searched ([below](#partial-season-packs)) | digest `partial_imported` (`<series> Sxx: imported 8 of 10, searching E09, E10`) | next run after the import landed |
@@ -537,7 +537,7 @@ bash tests/test_guard_size.sh         # rule
 
 | | |
 |---|---|
-| Indexers | `/health` of each app: **one** Telegram while indexers are disabled after failures (`IndexerStatusCheck`, `IndexerLongTermStatusCheck`: indexer names, disabled until / last error when `/indexerstatus` answers, fix `System → Status → test all indexers` or `POST /api/v3/indexer/testall`), recovery = digest. Never runs testall itself. State key `indexers/<app>` |
+| Indexers | `/health` of each app: digest at once, **one** Telegram when still disabled after 24 h (`IndexerStatusCheck`, `IndexerLongTermStatusCheck`: indexer names, disabled until / last error when `/indexerstatus` answers, fix `System → Status → test all indexers` or `POST /api/v3/indexer/testall`), recovery = digest. Never runs testall itself. State key `indexers/<app>` |
 | Indexer exceptions | no alert for Treasure Maps backoffs (daily download limit or 429 burst: error empty or 429 / limit) and The Pirate Bay (flaky "no results", [Indexers](#indexers-prowlarr)); any other error on them alerts. Found 2026-10-26: 5 of 6 indexers sat in a 24 h backoff after 401s during a Prowlarr key rotation. Request limits on any indexer (1337x, Knaben: ~8 Telegrams a day until 2026-11-09) go to the digest: the error is `/indexerstatus` `lastError` or, when empty, the newest warning naming the indexer in `/api/v3/log`; a timeout or any other error still alerts |
 | Message | app, title (+year / SxxExx), release, state, status messages, how long, hint `Radarr → Activity → Queue` (Sonarr: `Sonarr → …`) |
 | Once | per app + download id + condition; again only after the condition cleared and came back (or a failed or held Telegram: retried next run) |
@@ -546,7 +546,7 @@ bash tests/test_guard_size.sh         # rule
 | Sends log | `~/.local/state/movie-downloads/watchdog-sends.log`: `<ISO time> <kind> sent\|held\|digest <title>`, last 1000 lines |
 | State | `~/.local/state/movie-downloads/queue-watchdog.json`: first seen per condition, last `sizeleft`; entries of downloads that left the queue are dropped; an unreachable app keeps its entries (exit 1) |
 | Telegram | `../_global/scripts/oob-alert.sh` (direct to api.telegram.org, no edge); the token stays in `_global/secrets/` |
-| Env | `QW_AUTO_IMPORT` (`0` = off), `QW_DATA_ROOT` (`/srv/video`, the host path of `/data`), `QW_BLOCKED_MIN`, `QW_STALL_HOURS`, `QW_STATE`, `QW_EVENTS` (colon-separated dirs; default the two `guard-events` dirs + `/srv/appdata/bazarr/subtitle-check/events`), `QW_ALERT`, `QW_RADARR_CONFIG`, `QW_SONARR_CONFIG`, `QW_QBIT_URL`, `QW_QBIT_PASS`, `QW_SAB_URL`, `QW_SAB_KEY` (download client check for partial packs; defaults `127.0.0.1:8080`, `secrets/qbit-webui.password`, `127.0.0.1:8081`, `secrets/hook/sabnzbd.apikey`) |
+| Env | `QW_AUTO_IMPORT` (`0` = off), `QW_DATA_ROOT` (`/srv/video`, the host path of `/data`), `QW_BLOCKED_MIN`, `QW_STALL_HOURS`, `QW_INDEXER_PAGE_HOURS` (24; `0` = Telegram at once), `QW_STATE`, `QW_EVENTS` (colon-separated dirs; default the two `guard-events` dirs + `/srv/appdata/bazarr/subtitle-check/events`), `QW_ALERT`, `QW_RADARR_CONFIG`, `QW_SONARR_CONFIG`, `QW_QBIT_URL`, `QW_QBIT_PASS`, `QW_SAB_URL`, `QW_SAB_KEY` (download client check for partial packs; defaults `127.0.0.1:8080`, `secrets/qbit-webui.password`, `127.0.0.1:8081`, `secrets/hook/sabnzbd.apikey`) |
 | Tests | `python3 tests/test_queue_watchdog.py` |
 
 ```bash
