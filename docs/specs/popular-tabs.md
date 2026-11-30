@@ -1,6 +1,6 @@
 # Popular pages with 3 tabs, new home rows
 
-Popular movies / Popular shows each get 3 tabs, the home gets 6 rows of 20 (2 replace the Top 10 rows), 2 suggestion rows go. Agreed and pre-approved by the owner 2026-11-30 (daytime batch). Replaces the home part of [suggestion-lists](suggestion-lists.md).
+Popular movies / Popular shows each get 3 tabs, the home gets 6 rows of 20 (2 replace the Top 10 rows), 2 suggestion rows go. Agreed and pre-approved by the owner 2026-11-30 (daytime batch). Replaces [suggestion-lists](archive/suggestion-lists.md). Built 2026-11-30: Jellyfin README "Tabs and home rows".
 
 ## Home (only changes; all other rows stay)
 | Row (EN) | DE | Replaces | Source |
@@ -65,14 +65,22 @@ Open questions (owner):
 - Sonarr numbers episodes by TVDB, the parts by TMDB: a part beyond Sonarr's season fails with the reason (shown on the card).
 
 ## Done-list
-1. Dry run builds all lists without changing anything and writes the full overlap table (every pair of rows per tab: shared total and in top 5).
-2. All 6 pages show 3 tabs with the rows above; rank numbers only on Top and service rows; genre/region rows < 8 titles hidden.
-3. Home: the 6 rows in place of the old Top 10 rows and suggestion rows; 4 hideable; no emoji.
-4. Requests, limits, card states unchanged (a button press makes a normal Seerr request).
-5. Weekly refresh in rotation inside the night window, MDBList cap respected.
-6. Moonfin / TV lists follow the new data.
-7. Tests, README, CUSTOMIZATIONS, wiki (jellyfin-home.md + What's new), spec, roadmap updated.
-8. `verifier` screenshots: one Popular page per tab (desktop), phone, home rows.
+1. [x] Dry run builds all lists without changing anything and writes the full overlap table (every pair of rows per tab: shared total and in top 5).
+2. [x] All 6 pages show 3 tabs with the rows above; rank numbers only on Top and service rows; genre/region rows < 8 titles hidden.
+3. [x] Home: the 6 rows in place of the old Top 10 rows and suggestion rows; 4 hideable; no emoji.
+4. [x] Requests, limits, card states unchanged (a button press makes a normal Seerr request).
+5. [x] Weekly refresh in rotation inside the night window, MDBList cap respected.
+6. [x] Moonfin / TV lists follow the new data.
+7. [x] Tests, README, CUSTOMIZATIONS, wiki (jellyfin-home.md + What's new), spec, roadmap updated.
+8. [ ] `verifier` screenshots: one Popular page per tab (desktop), phone, home rows.
+
+## Build (2026-11-30)
+| Part | Where |
+|---|---|
+| Rows | `popular_tabs.py` (stages), published by `popular.py`: one stage per run (04:39, 22:20), caches `~/.local/state/jellyfin-popular-tabs.json` |
+| Web | `popular.js`: tab bar, a tab's rows from `GET /hss-popular/tabs?kind=&tab=` (backend `popular/app.py`, files `tabs-<kind>-<tab>.json`); `window.HssPopular` = the 6 Top rows (home) |
+| TV / Moonfin | `lists.json` → `trending.py` collections, `moonbase.py` home layout |
+| Checks | `post-update.d/Jellyfin.sh`: `jf.popular-tabs-refusals`, `jf.popular-tabs-files`, `jf.trending-collections` |
 
 ## Open questions
 1. Answered 2026-11-30, see Decisions.
@@ -95,6 +103,14 @@ Open questions (owner):
 - Full report: beefy `~/.cache/claude-work/popular-tabs/dry-run-2.md` (section 2: every pair of rows per tab, shared total and in top 5).
 
 ## Decisions (2026-11-30)
+- Build (builder, best practice, 2026-11-30; owner OK on dry run 2 and the Intriguing film vote minimum unchanged, 17:20):
+  - Release checks (300 searches per run, about 2,900 titles not owned): the 6 Top rows first (position by position), then the first 5 of every other row, then the rest; TMDB details (3 Seerr calls a title) in the same order, at most 1,500 new per run (`POP_DETAILS_MAX`); a title without details yet waits off its row.
+  - A title not checked yet: dimmed, no red "Not able to download" banner, hint "not checked yet" (most of the 2,900 wait for later runs).
+  - Popular Top: the Netflix titles TMDB matched (their Netflix season), then the stage's popularity order without them; a Netflix title without a match is left out (was "Title not identified"). The stage stores popularity only, so a new Netflix week needs no rebuild.
+  - The tabs are served by the backend (`GET /hss-popular/tabs`, signed-in users, 60 per minute), not injected: all tabs ≈ 2.8 MB would load with every page. The injected data holds only the 6 Top rows. Backend memory 64 → 128 MB.
+  - TV / Moonfin lists: Top Switzerland (Movies, Shows), Top Classics & gems and Top Intriguing (Movies, Shows), the Popular tab's service and genre lists (at most 20 each, the genres shown on the web); no region lists (the TV has its own library region rows); ids of the earlier lists kept, so their collections stay; a list gone from lists.json loses its BoxSet (the suggestion lists, Thriller & Crime, a genre below 8 titles).
+  - Hide setting: the 4 Classics & gems / Intriguing home rows; a hidden suggestion row (old id) is dropped.
+  - Suggestion lists removed (rows, collections, code); the MDBList client stays as `scripts/mdblist.py`.
 - Overlap (owner, after the dry run): Intriguing = current or nearly current titles; Classics & gems = the rest, every Intriguing title removed from it. Rules (owner 2026-11-30): Intriguing = IMDb cutoffs as above and released in the last 3 years (films: release date; series: last aired episode, so a running show with a new season counts); ordered by weighted rating. Classics & gems = its cutoffs (7.5+, 10,000+ votes, released 3+ years ago; series by first air date) minus every Intriguing title. Next: new dry run with the overlap table, owner OK, then build.
 - Everything above: owner's agreed spec (daytime batch start).
 - Season picker in this batch; TV / Moonfin latest aired season; giant seasons in chunks of 25 (owner OK 2026-11-30: chunks of 25 above 30 episodes, Sonarr through a beefy-side job).

@@ -1,5 +1,7 @@
 # Suggestion lists: Intriguing shows, Horror & thriller series
 
+**Replaced 2026-11-30 by the Popular tabs ([spec](../popular-tabs.md)): both rows, collections and the code are gone.**
+
 Two more lists in the Popular system (`Docker/Jellyfin/README.md` "Popular movies and shows", "Native TV: Collections & Trending"): suggestions with 🌙 / ⚡ download buttons, nothing downloaded in advance.
 
 | | Intriguing shows / Spannende Serien | Horror & thriller series / Horror- & Thriller-Serien |
