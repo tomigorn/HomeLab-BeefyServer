@@ -15,6 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from jellyfin_api import api, file_lock  # noqa: E402
 from trending_model import COMING, HOME, LIBRARIES  # noqa: E402
+from suggest_lists import LISTS as SUGGEST_LISTS  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("phone_lists", HERE / "phone-lists.py")
 phone_lists = importlib.util.module_from_spec(_spec)
@@ -27,8 +28,9 @@ PLUGIN_ID = "8c5d0e914f2a4b6d9e3f1a7c8d9e0f2b"
 SERVER_URL = "https://jellyfin.holy-grail.ch"
 TOP_MOVIES, TOP_SHOWS = (name for _, _, name in HOME)
 GEMS = "Hidden Gems"
+SUGGEST = tuple(spec["en"] for spec in SUGGEST_LISTS)
 END_ROWS = ("Harry Potter Collection", "The Lord of the Rings Collection")
-ROW_SETS = (COMING[1], TOP_SHOWS, TOP_MOVIES, GEMS, *END_ROWS)
+ROW_SETS = (COMING[1], TOP_SHOWS, *SUGGEST, TOP_MOVIES, GEMS, *END_ROWS)
 INJECTOR = "JavaScript Injector"
 STUDIO_ENTRY = "Home networks"
 PROFILES = ("global", "desktop", "mobile", "tv")
@@ -87,7 +89,7 @@ def collection(item, order=0):
 
 
 def sections(sets):
-    """The web home order; collections missing or empty for a non-admin user left out, the service and genre lists not on home; the region rows (region-rows.py) after Hidden Gems in their order."""
+    """The web home order; collections missing or empty for a non-admin user left out, the service and genre lists not on home; the suggestion lists right after Top 10 Shows; the region rows (region-rows.py) after Hidden Gems in their order."""
     full = {item["Name"]: item for item in sets if item["Count"] > 0 and not item.get("Region")}
     regions = sorted((i for i in sets if i.get("Region") and i["Count"] > 0), key=lambda i: region_rows.rank(i["Region"], i["Count"]))
 
@@ -95,7 +97,7 @@ def sections(sets):
         return [collection(full[n]) for n in names if n in full]
 
     out = [builtin("resume"), builtin("nextup"), *coll(COMING[1]), builtin("favoritemovies"), builtin("favoriteseries"), builtin("latestmedia"),
-           *coll(TOP_SHOWS), builtin("studios"), builtin("rewatch"), *coll(TOP_MOVIES), builtin("sinceyouwatched1"), *coll(GEMS), *(collection(i) for i in regions), builtin("genres"), *coll(*END_ROWS)]
+           *coll(TOP_SHOWS, *SUGGEST), builtin("studios"), builtin("rewatch"), *coll(TOP_MOVIES), builtin("sinceyouwatched1"), *coll(GEMS), *(collection(i) for i in regions), builtin("genres"), *coll(*END_ROWS)]
     for order, section in enumerate(out):
         section["order"] = order
     return out
