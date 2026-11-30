@@ -557,7 +557,7 @@ class Facade:
             self.core.audit(**log, decision="unknown entry")
             return 403, {"message": NOT_LISTED}
         log["title"] = entry["title"]
-        if kind == "tv" and req["seasons"] != "all" and not entry.get("all") and entry["season"] not in req["seasons"]:
+        if kind == "tv" and req["seasons"] != "all" and entry["season"] not in req["seasons"]:
             self.core.audit(**log, decision="refused: other season")
             return 403, {"message": f"Only season {entry['season']} can be requested"}
         user = {"id": jf_id, "name": caller["name"], "admin": caller.get("admin") is True}
