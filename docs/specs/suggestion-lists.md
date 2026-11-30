@@ -14,7 +14,8 @@ Two more lists in the Popular system (`Docker/Jellyfin/README.md` "Popular movie
 | Length | 50 | 50 |
 
 - A title may be in both lists. Owned titles = the real item.
-- Where: web Popular shows page (a row each), Collections & Trending on TV / Moonfin (a collection each); not on the home.
+- Where: web Popular shows page (a row each), Collections & Trending on TV / Moonfin (a collection each), and the home on the web and in Moonfin (a row each, right after Top 10 Shows; 2026-11-30, to build).
+- Home rows: same cards as Top 10 on the home (missing titles dimmed with 🌙 / ⚡, owned titles the real item); on for everyone by default, each person can hide them like other home sections (Home Screen Sections).
 - Requests: everyone, existing Popular limits (10 per user per 7 days, 30 per day), whole series, existing language profiles.
 - MDBList key: `Docker/Jellyfin/secrets/mdblist.apikey` (buntu, 600, gitignored). Free plan: 1,000 requests/day, reset 01:00 CET (00:00 UTC).
 
@@ -37,8 +38,11 @@ Two more lists in the Popular system (`Docker/Jellyfin/README.md` "Popular movie
 5. Nightly refresh, metrics, failure alerts as for the existing lists; release-check budget still holds.
 6. MDBList chip shows the real count; the cap stops lookups (tested with a low cap).
 7. Tests, README, CUSTOMIZATIONS updated.
+8. Home on the web and in Moonfin: both rows right after Top 10 Shows, placeholders with working 🌙 / ⚡, on by default and hideable per person (`verifier` screenshots web desktop + phone; Moonfin by hand if it can not be rendered).
+9. Wiki: What's new entry and Home screen page updated.
 
 ## Decisions (2026-11-30)
+- Home rows (owner, later the same day, replaces "not on the home"): right after Top 10 Shows; placeholders like the Top 10 home rows; on for everyone, hideable; Popular shows and Collections & Trending stay.
 - Lists as part of the Popular system, placeholders for TV / Moonfin; suggestions only, no pre-download.
 - Everyone may request; length 50; overlap allowed; English allowed.
 - List 1: IMDb ≥ 6.4, no upper limit, newest first. List 2: IMDb ≥ 6.0, ≥ 2,000 votes.
