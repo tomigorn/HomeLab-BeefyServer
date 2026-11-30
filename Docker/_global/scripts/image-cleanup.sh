@@ -4,17 +4,17 @@
 # Rollback safety: update-project.sh rolls back by re-tagging the previous image ID, so a superseded image must stay until the update is long verified.
 # First run (no state yet): only images of repositories no container uses are dated by build/pull time; dangling images and older tags of a repository in use (the likely previous versions) start their window now.
 # A plain "image prune --filter until" dates by image build time, not by when it became unused, so this keeps its own first-seen-unused clock per image ID.
-# A rollback tag (update-project.sh tags every old image rollback.invalid/<repo>:<date>-<project>; the older <repo>:rollback-<date>-<project> form too) keeps its image for KEEP_DAYS from the date in the tag (else the tag time), then the tag is cleaned like any other.
-# Only the newest ROLLBACK_KEEP (3, as in update-project.sh) rollback.invalid tags per repo and project keep that window; older ones go at once.
+# Previous version: update-project.sh tags every old image rollback.invalid/<repo>:<date>-<project>. The newest ROLLBACK_KEEP (1) of those per repo and project on an unused image stay whatever their age; older ones go at once.
+# The older <repo>:rollback-<date>-<project> form keeps its image for KEEP_DAYS from the date in the tag (else the tag time), then the tag is cleaned like any other.
 # Any other tag with "rollback" in it (deliberate manual rollback tags) is never removed.
 # Images whose reference appears as a whole word in the repo's compose files or scripts (REPO_DIR) are kept as well: they are something the stack pulls or runs on demand (scanners, parked projects).
 # A repo:${VAR} line or a bare repo name (for :latest) only protects repositories no container uses; for a repository in use those name the tag in use, so its other tags are old tags and go.
 # IMAGE_CLEANUP_KEEP: space-separated repositories to always keep (images another host's scheduled job runs here).
 # Usage: image-cleanup.sh [--dry-run]
-# Env: KEEP_DAYS (14), BUILD_CACHE_MAX (20GB, build cache disk space kept), ROLLBACK_KEEP (3), REPO_DIR (the repo root), IMAGE_CLEANUP_STATE (/var/lib/image-cleanup), IMAGE_CLEANUP_TEXTFILE (/var/lib/node-exporter/textfile), DOCKER (docker command)
+# Env: KEEP_DAYS (14), BUILD_CACHE_MAX (5GB, build cache disk space kept), ROLLBACK_KEEP (1, previous versions kept per repo and project), REPO_DIR (the repo root), IMAGE_CLEANUP_STATE (/var/lib/image-cleanup), IMAGE_CLEANUP_TEXTFILE (/var/lib/node-exporter/textfile), DOCKER (docker command)
 set -uo pipefail
 KEEP_DAYS=${KEEP_DAYS:-14}
-BUILD_CACHE_MAX=${BUILD_CACHE_MAX:-20GB}
+BUILD_CACHE_MAX=${BUILD_CACHE_MAX:-5GB}
 STATE=${IMAGE_CLEANUP_STATE:-/var/lib/image-cleanup}
 TEXTFILE=${IMAGE_CLEANUP_TEXTFILE:-/var/lib/node-exporter/textfile}
 usage() { echo "Usage: image-cleanup.sh [--dry-run]"; }
@@ -53,11 +53,11 @@ if ((${#ids[@]})); then
   mapfile -t rows < <($DOCKER image inspect -f '{{.Id}}|{{.Created}}|{{.Metadata.LastTagTime}}|{{.Size}}|{{join .RepoTags ","}}' "${ids[@]}")
   declare -A usedrepo
   for row in "${rows[@]}"; do IFS='|' read -r id _ _ _ tags <<<"$row"; [[ -n ${used[$id]:-} && -n $tags ]] && for r in ${tags//,/ }; do usedrepo[${r%:*}]=1; done; done
-  # rollback.invalid/<repo>:<date>-<project>: only the newest ROLLBACK_KEEP per repo and project keep their window (update-project.sh keeps the same number)
+  # rollback.invalid/<repo>:<date>-<project> on unused images (a tag on a running image is no previous version): only the newest ROLLBACK_KEEP per repo and project stay (any age), the rest are excess
   declare -A excess
-  while read -r _ r; do excess[$r]=1; done < <(for row in "${rows[@]}"; do IFS='|' read -r _ _ _ _ tags <<<"$row"; for r in ${tags//,/ }; do
+  while read -r _ r; do excess[$r]=1; done < <(for row in "${rows[@]}"; do IFS='|' read -r id _ _ _ tags <<<"$row"; [[ -n ${used[$id]:-} ]] && continue; for r in ${tags//,/ }; do
       [[ $r =~ ^rollback\.invalid/(.+):([0-9]{4}-[0-9]{2}-[0-9]{2})-(.+)$ ]] && echo "${BASH_REMATCH[1]}|${BASH_REMATCH[3]} ${BASH_REMATCH[2]} $r"; done; done \
-    | sort -k1,1 -k2,2r | awk -v n="${ROLLBACK_KEEP:-3}" '{ if (++c[$1] > n) print $1, $3 }')
+    | sort -k1,1 -k2,2r | awk -v n="${ROLLBACK_KEEP:-1}" '{ if (++c[$1] > n) print $1, $3 }')
   for row in "${rows[@]}"; do
     IFS='|' read -r id created tagged size tags <<<"$row"
     [[ -n ${used[$id]:-} ]] && continue
@@ -68,11 +68,12 @@ if ((${#ids[@]})); then
       if isrb "$r"; then
         if [[ ${tg#rollback-} =~ ^([0-9]{4})-?([0-9]{2})-?([0-9]{2}) ]] && at=$(date -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}" +%s 2>/dev/null); then :
         elif ((t > 0)); then at=$t; else at=${first[$id]:-$now}; fi
-        if ((now - at < keep)) && [[ -z ${excess[$r]:-} ]]; then young=1; else expired+=("$r"); fi
+        if [[ $r == rollback.invalid/* ]]; then [[ -z ${excess[$r]:-} ]] && young=1 || expired+=("$r")
+        elif ((now - at < keep)); then young=1; else expired+=("$r"); fi
       else rest+=",$r"; fi
     done
     rest=${rest#,}
-    if ((young)); then log "kept $tags (rollback tag younger than $KEEP_DAYS d)"; echo "$id ${first[$id]:-$now}" >> "$newseen"; pending=$((pending + 1)); continue; fi
+    if ((young)); then log "kept $tags (previous version, rollback tag)"; echo "$id ${first[$id]:-$now}" >> "$newseen"; pending=$((pending + 1)); continue; fi
     if ((${#expired[@]})) && [[ -n $rest ]]; then
       if ((DRY)); then log "would untag ${expired[*]} (rollback tag older than $KEEP_DAYS d)"
       elif $DOCKER image rm "${expired[@]}" >/dev/null 2>&1; then log "untagged ${expired[*]} (rollback tag older than $KEEP_DAYS d)"
@@ -80,7 +81,7 @@ if ((${#ids[@]})); then
       tags=$rest
     fi
     if [[ -n $tags ]] && protected "$tags"; then log "kept $tags (referenced by the repo)"; echo "$id $now" >> "$newseen"; pending=$((pending + 1)); continue; fi
-    if [[ -n ${first[$id]:-} ]]; then since=${first[$id]}; elif ((bootstrap)) && [[ -n $tags && -z ${usedrepo[${tags%%[:,]*}]:-} ]]; then since=$(( c > t ? c : t )); else since=$now; fi
+    if ((${#expired[@]})) && [[ -z $rest ]]; then since=$((now - keep)); elif [[ -n ${first[$id]:-} ]]; then since=${first[$id]}; elif ((bootstrap)) && [[ -n $tags && -z ${usedrepo[${tags%%[:,]*}]:-} ]]; then since=$(( c > t ? c : t )); else since=$now; fi
     ((since > now)) && since=$now
     if ((now - since >= keep)); then
       ref=${tags:-$id}

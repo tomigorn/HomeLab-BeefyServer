@@ -49,7 +49,7 @@ hasnt "image used by a running container kept" 'rm app:1' "$T/log"
 hasnt "image of a stopped container kept" 'jenkins' "$T/log"
 hasnt "recent unused image kept" 'fresh:1' "$T/log"
 has "build cache pruned with threshold" '^builder prune -f --filter until=336h$' "$T/log"
-has "build cache capped by size" '^builder prune -f --max-used-space 20GB$' "$T/log"
+has "build cache capped by size" '^builder prune -f --max-used-space 5GB$' "$T/log"
 has "metric freed counts both cache prunes (tab after Total:)" '^docker_image_cleanup_freed_bytes 3000000000$' "$T/tf/image_cleanup.prom"
 has "metric build cache size" '^docker_image_cleanup_build_cache_bytes 1000000000$' "$T/tf/image_cleanup.prom"
 for w in volume network 'system prune' 'image prune' ' -f image' 'rm -f' 'rmi' 'container rm' 'container prune'; do hasnt "never: $w" "$w" "$T/log"; done
@@ -104,15 +104,16 @@ hasnt "undated rollback tag kept while its tag time is recent" 'cf/x' "$T/log"
 has "undated rollback tag removed once its tag time is old" '^image rm cf/y:rollback-2026.9.1$' "$T/log"
 grep -q 'sha256:rbyoung' "$IMAGE_CLEANUP_STATE/first-seen" && [[ $(awk '$1=="sha256:rbyoung"{print $2}' "$IMAGE_CLEANUP_STATE/first-seen") -lt $((NOW - 80*86400)) ]] && ok "unused clock keeps running under a rollback tag" || bad "unused clock keeps running under a rollback tag"
 echo "rollback.invalid/<repo>:<date>-<project> tags: kept for KEEP_DAYS, then cleaned; manual rollback tags kept"
-printf '%s\n' sha256:used sha256:nsyoung sha256:nsold sha256:nsref sha256:manual | sort > "$T/ids"
+printf '%s\n' sha256:used sha256:nsyoung sha256:nsold sha256:nsref sha256:nsref2 sha256:manual | sort > "$T/ids"
 cat > "$T/inspect" <<EOF2
 sha256:used|$old|0001-01-01T00:00:00Z|100|app:1
 sha256:nsyoung|$old|0001-01-01T00:00:00Z|100|rollback.invalid/lscr.io/x/img:$d3-demo
 sha256:nsold|$old|0001-01-01T00:00:00Z|100|rollback.invalid/lscr.io/x/img:$d40-demo
 sha256:nsref|$old|0001-01-01T00:00:00Z|100|keep/me:3,rollback.invalid/keep/me:$d40-demo
+sha256:nsref2|$old|0001-01-01T00:00:00Z|100|rollback.invalid/keep/me:$d3-demo
 sha256:manual|$old|0001-01-01T00:00:00Z|100|avatar-picker:v1.13.0-rollback,traefik-rollback:v3.7.16-20261027
 EOF2
-printf 'sha256:%s %s\n' nsyoung $((NOW - 90*86400)) nsold $((NOW - 90*86400)) nsref $((NOW - 90*86400)) manual $((NOW - 90*86400)) > "$IMAGE_CLEANUP_STATE/first-seen"
+printf 'sha256:%s %s\n' nsyoung $((NOW - 90*86400)) nsold $((NOW - 90*86400)) nsref $((NOW - 90*86400)) nsref2 $((NOW - 90*86400)) manual $((NOW - 90*86400)) > "$IMAGE_CLEANUP_STATE/first-seen"
 : > "$T/log"; bash "$HERE/image-cleanup.sh" > "$T/out" 2>&1
 hasnt "namespaced rollback tag younger than KEEP_DAYS kept" "img:$d3" "$T/log"
 has "namespaced rollback tag older than KEEP_DAYS removed" "^image rm rollback.invalid/lscr.io/x/img:$d40-demo$" "$T/log"
@@ -174,6 +175,45 @@ hasnt "exact tag named in a comment kept" 'old/t' "$T/log"
 has "rollback tags beyond the newest ROLLBACK_KEEP per repo and project removed while young" "^image rm rollback.invalid/img:$d5-demo$" "$T/log"
 hasnt "newest ROLLBACK_KEEP rollback tags kept" "img:$d1-demo\|img:$d2-demo\|img:$d4-demo" "$T/log"
 hasnt "another project's rollback tag of the same repo kept" "$d5-other" "$T/log"
+
+echo "previous version: the newest rollback.invalid tag per repo and project stays whatever its age, older ones go"
+d60=$(date -d @$((NOW - 60*86400)) +%F); d50=$(date -d @$((NOW - 50*86400)) +%F)
+printf '%s\n' sha256:used sha256:solo sha256:p1 sha256:p2 | sort > "$T/ids"
+cat > "$T/inspect" <<EOF2
+sha256:used|$old|0001-01-01T00:00:00Z|100|app:1
+sha256:solo|$old|0001-01-01T00:00:00Z|100|rollback.invalid/solo:$d60-demo
+sha256:p1|$old|0001-01-01T00:00:00Z|100|rollback.invalid/pair:$d50-demo
+sha256:p2|$old|0001-01-01T00:00:00Z|100|rollback.invalid/pair:$d60-demo
+EOF2
+printf 'sha256:%s %s\n' solo $((NOW - 90*86400)) p1 $((NOW - 90*86400)) p2 $((NOW - 90*86400)) > "$IMAGE_CLEANUP_STATE/first-seen"
+: > "$T/log"; env -u ROLLBACK_KEEP bash "$HERE/image-cleanup.sh" > "$T/out" 2>&1
+hasnt "only rollback tag of a repo kept although older than KEEP_DAYS" '^image rm.*solo' "$T/log"
+hasnt "newest of two rollback tags kept although older than KEEP_DAYS" "pair:$d50" "$T/log"
+has "second newest rollback tag removed (default keeps one previous)" "^image rm rollback.invalid/pair:$d60-demo$" "$T/log"
+
+echo "an older rollback version goes at once, not after its own unused clock"
+printf '%s\n' sha256:used sha256:q1 sha256:q2 | sort > "$T/ids"
+cat > "$T/inspect" <<EOF2
+sha256:used|$old|0001-01-01T00:00:00Z|100|app:1
+sha256:q1|$old|0001-01-01T00:00:00Z|100|rollback.invalid/q:$d2-demo
+sha256:q2|$old|0001-01-01T00:00:00Z|100|rollback.invalid/q:$d5-demo
+EOF2
+printf 'sha256:%s %s\n' q1 $NOW q2 $NOW > "$IMAGE_CLEANUP_STATE/first-seen"
+: > "$T/log"; env -u ROLLBACK_KEEP bash "$HERE/image-cleanup.sh" > "$T/out" 2>&1
+has "older rollback version removed although only just unused" "^image rm rollback.invalid/q:$d5-demo$" "$T/log"
+hasnt "newest rollback version kept" "image rm.*q:$d2-demo" "$T/log"
+
+echo "a rollback tag on an image a container runs is no previous version: the newest tag of an unused image stays"
+printf '%s\n' sha256:used sha256:prev sha256:prev0 | sort > "$T/ids"
+cat > "$T/inspect" <<EOF2
+sha256:used|$old|0001-01-01T00:00:00Z|100|app:1,rollback.invalid/app:$d1-demo
+sha256:prev|$old|0001-01-01T00:00:00Z|100|rollback.invalid/app:$d5-demo
+sha256:prev0|$old|0001-01-01T00:00:00Z|100|rollback.invalid/app:$d40-demo
+EOF2
+printf 'sha256:%s %s\n' prev $NOW prev0 $NOW > "$IMAGE_CLEANUP_STATE/first-seen"
+: > "$T/log"; env -u ROLLBACK_KEEP bash "$HERE/image-cleanup.sh" > "$T/out" 2>&1
+hasnt "previous version kept when the running image carries a newer rollback tag" "image rm.*app:$d5-demo" "$T/log"
+has "version before the previous one removed" "^image rm rollback.invalid/app:$d40-demo$" "$T/log"
 
 echo "--help and unknown options: usage, nothing done"
 for a in --help -h --bogus "--dry-run --bogus" extra; do
