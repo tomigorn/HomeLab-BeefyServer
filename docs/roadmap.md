@@ -2,6 +2,7 @@
 
 ## Media
 - 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; More seasons on owned series live; release checks stay at 300 searches per run; next: owner hand test)
+- 📋 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (spec OK 2026-12-01, build next)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`, `docker-engine-update.timer` 04:44, weekly version bump Sun 04:27 (2026-11-30); Docker engine 29.10.1 installed 2026-12-01; next batch: version-bump and engine-update lines in the digest, skopeo Docker Hub login → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
