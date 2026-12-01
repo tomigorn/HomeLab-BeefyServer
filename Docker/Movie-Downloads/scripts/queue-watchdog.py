@@ -39,7 +39,7 @@ ACTIONS = {
 }
 INDEXER_CHECKS = {"IndexerStatusCheck", "IndexerLongTermStatusCheck"}
 EXPECTED = {"treasure maps": re.compile(r"429|limit|quota|too many", re.I), "the pirate bay": re.compile(r"no results", re.I)}
-Alert = namedtuple("Alert", "key condition text title", defaults=("",))
+Alert = namedtuple("Alert", "key condition text title not_upgrade", defaults=("", False))
 TZ = "Europe/Zurich"
 GUARD_DIGEST = {"removed", "marked-failed"}
 SUBTITLE_DIGEST = {"subtitle_repaired", "subtitle_suspect", "subtitle_forced_synced", "subtitle_forced_unverified", "burnin_hit"}
@@ -59,6 +59,8 @@ DELETE = {"removeFromClient": "true", "blocklist": "true", "skipRedownload": "fa
 YEAR_SLACK = 1
 DIGEST_HOURS, DIGEST_MAX, SENDS_MAX, TITLE_MAX = 48, 40, 1000, 80
 TEST_FILM = {"tmdbId": 653, "title": "Nosferatu", "year": 1922, "tag": "keep-test"}
+NOT_UPGRADE = re.compile(r"not (a custom format )?an? upgrade|not a custom format upgrade|existing (episode|movie) file", re.I)
+MANUAL_PAGE = "https://requests.holy-grail.ch/manual"
 
 
 class ApiError(Exception):
@@ -75,6 +77,7 @@ class Config:
     auto_import: bool = True
     data_root: str = "/srv/video"
     indexer_page_hours: int = 24
+    not_upgrade_hours: int = 24
 
 
 def in_quiet_hours(now, cfg):
@@ -176,7 +179,13 @@ def label(app, rec):
     return name
 
 
-def message(app, rec, condition, since, now):
+def not_upgrade_only(recs):
+    """Every record of the download is held back only as "not an upgrade" over the library file: the manual page's Delete download handles it."""
+    msgs = [m for r in recs for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m]
+    return bool(msgs) and all(NOT_UPGRADE.search(m) for m in msgs)
+
+
+def message(app, rec, condition, since, now, not_upgrade=False):
     msgs = "; ".join(f"{m.get('title')}: {' '.join(m.get('messages') or [])}".strip(": ") for m in rec.get("statusMessages") or [])
     state = f"{rec.get('status')} / {rec.get('trackedDownloadState')} / {rec.get('trackedDownloadStatus')}"
     app_name = app.capitalize()
@@ -187,6 +196,10 @@ def message(app, rec, condition, since, now):
     note = [f"💡 Message: {html.escape(msgs)}"] if msgs else []
     if rec.get("autoImport"):
         note.append(f"🤖 Auto-import: not done ({html.escape(rec['autoImport'])})")
+    if not_upgrade:
+        lines.append("<blockquote expandable>" + "\n".join(note + ["👉 The library already has it: Manual interaction → Delete download"]) + "</blockquote>")
+        lines.append(f"🔗 {MANUAL_PAGE}")
+        return "\n".join(lines)
     lines.append("<blockquote expandable>" + "\n".join(note + [f"{app_name} → Activity → Queue"]) + "</blockquote>")
     lines.append(f"🔗 {link(app, 'activity/queue')}")
     return "\n".join(lines)
@@ -202,6 +215,10 @@ def blocked_group_message(app, alerts):
     lines += [f"• {html.escape(a.title)}" for a in alerts[:3]]
     if len(alerts) > 3:
         lines.append(f"• … {len(alerts)} in total")
+    if all(a.not_upgrade for a in alerts):
+        lines.append("<blockquote expandable>👉 The library already has them: Manual interaction → Delete download</blockquote>")
+        lines.append(f"🔗 {MANUAL_PAGE}")
+        return "\n".join(lines)
     lines.append(f"<blockquote expandable>👉 {app_name} → Activity → Queue: import by hand or remove</blockquote>")
     lines.append(f"🔗 {link(app, 'activity/queue')}")
     return "\n".join(lines)
@@ -210,8 +227,14 @@ def blocked_group_message(app, alerts):
 def evaluate(app, records, state, now, cfg):
     """(alerts, new state) for one app's queue; state entries of its downloads that left the queue are dropped."""
     keep, alerts = {}, []
+    by_dl = {}
     for rec in records:
-        key = f"{app}:{rec.get('downloadId') or 'id' + str(rec.get('id'))}"
+        by_dl.setdefault(rec.get("downloadId") or "id" + str(rec.get("id")), []).append(rec)
+    slow = {dl for dl, recs in by_dl.items() if not_upgrade_only(recs)}
+    for rec in records:
+        dl = rec.get("downloadId") or "id" + str(rec.get("id"))
+        key = f"{app}:{dl}"
+        wait = cfg.not_upgrade_hours * 3600 if dl in slow else cfg.blocked_min * 60
         st = state.get(key) or {"first": {}, "alerted": [], "left": None, "since": now}
         status = rec.get("status")
         left = rec.get("sizeleft")
@@ -235,7 +258,7 @@ def evaluate(app, records, state, now, cfg):
                 if cond in st["alerted"]:
                     st["alerted"].remove(cond)
         due = {
-            "blocked": active["blocked"] and now - st["first"].get("blocked", now) > cfg.blocked_min * 60,
+            "blocked": active["blocked"] and now - st["first"].get("blocked", now) > wait,
             "stalled": active["stalled"] and now - st["since"] > cfg.stall_hours * 3600,
             "failed": active["failed"],
         }
@@ -243,7 +266,8 @@ def evaluate(app, records, state, now, cfg):
         for cond, d in due.items():
             if d and cond not in st["alerted"]:
                 st["alerted"].append(cond)
-                alerts.append(Alert(key, cond, message(app, rec, cond, since[cond], now), label(app, rec)))
+                nu = cond == "blocked" and dl in slow
+                alerts.append(Alert(key, cond, message(app, rec, cond, since[cond], now, nu), label(app, rec), nu))
         keep[key] = st
     return alerts, {k: v for k, v in state.items() if not k.startswith(app + ":")} | keep
 

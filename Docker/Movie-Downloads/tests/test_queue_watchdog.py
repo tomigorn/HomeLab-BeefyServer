@@ -799,6 +799,61 @@ class BlockedGrouping(unittest.TestCase):
         self.assertIn("Sonarr queue: blocked", self.sent[0])
 
 
+NOT_UP = "Not an upgrade for existing episode file(s). Existing quality: WEBDL-2160p. New Quality WEBDL-1080p."
+
+
+class NotUpgrade(unittest.TestCase):
+    """A download held back only as "not an upgrade" waits for the page's Delete download: no 30-min Telegram, one after 24 h with a link to the page (owner 2026-12-01)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.sent = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def go(self, recs, now):
+        return qw.run({"sonarr": fake(recs)}, self.dir / "queue-watchdog.json", [], lambda t: self.sent.append(t) or True, qw.Config(), now)
+
+    def rec(self, i, dl=None, msgs=(NOT_UP,), state="importPending"):
+        return dict(EP, id=100 + i, downloadId=dl or f"n{i}", status="completed", trackedDownloadState=state, trackedDownloadStatus="warning",
+                    episode={"seasonNumber": 2, "episodeNumber": i + 1}, statusMessages=[{"title": "Show.S02", "messages": list(msgs)}])
+
+    def test_one_alert_after_24_hours_naming_delete_download(self):
+        recs = [self.rec(0)]
+        for t in (T0, T0 + 31 * MIN, T0 + 23 * HOUR):
+            self.go(recs, t)
+        self.assertEqual(self.sent, [])
+        self.go(recs, T0 + 24 * HOUR + MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Show (2019) S02E01", self.sent[0])
+        self.assertIn("Delete download", self.sent[0])
+        self.assertIn("https://requests.holy-grail.ch/manual", self.sent[0])
+        self.go(recs, T0 + 30 * HOUR)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_several_in_one_message_per_app_with_the_page_link(self):
+        recs = [self.rec(i) for i in range(3)]
+        self.go(recs, T0)
+        self.go(recs, T0 + 24 * HOUR + MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("3 downloads blocked", self.sent[0])
+        self.assertIn("Delete download", self.sent[0])
+        self.assertIn("https://requests.holy-grail.ch/manual", self.sent[0])
+
+    def test_other_blocked_reasons_keep_the_30_minutes(self):
+        other = self.rec(1, msgs=("Found matching series via grab history, but release was matched to series by ID.",), state="importBlocked")
+        mixed = [self.rec(2, dl="pack"), self.rec(3, dl="pack", msgs=("No files found are eligible for import",))]
+        recs = [self.rec(0), other] + mixed
+        self.go(recs, T0)
+        self.go(recs, T0 + 31 * MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("2 downloads blocked", self.sent[0])
+        self.assertNotIn("S02E01", self.sent[0])
+        self.assertNotIn("Delete download", self.sent[0])
+
+
 class FakeSonarr:
     def __init__(self, queue=None, history=None, proposals=None, parse=None, series=BOYS, fail_on=()):
         self.queue = pack_queue() if queue is None else queue
