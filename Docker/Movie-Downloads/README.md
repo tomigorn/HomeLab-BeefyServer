@@ -520,6 +520,7 @@ bash tests/test_guard_size.sh         # rule
 | Message | Where | When |
 |---|---|---|
 | blocked: state `importBlocked` / `importPending` / `failedPending`, or status `warning` / `error` (needs a manual import) | Telegram | after `QW_BLOCKED_MIN` (30 min); several in one run = one message per app (first 3 titles, count, queue link); 22:00–07:00 held, sent on the first run from 07:00 if still blocked |
+| blocked only as "not an upgrade" (every message of the download: not an upgrade / existing file; owner 2026-12-01) | Telegram, link to the Manual interaction page's **Delete download** ([Seerr README](../Seerr/README.md#manual-interaction)) instead of the queue | after 24 h (`Config.not_upgrade_hours`) instead of 30 min, once; never deleted automatically |
 | guard "could not be removed: check by hand" | Telegram | at once; 22:00–07:00 held (event file kept), sent from 07:00 |
 | indexers disabled after failures | digest `indexers_disabled`, Telegram once when still disabled after `QW_INDEXER_PAGE_HOURS` (24 h) | the apps re-enable an indexer after their backoff (at most 24 h), so shorter outages fix themselves (1337x: ~2 Telegrams a day until 2026-11-30); 22:00–07:00 held |
 | guard removed / marked failed, re-searching (wrong film, dub-only, [undersized](#codec-minimum-size)) | digest `guard_removed` | at once |
