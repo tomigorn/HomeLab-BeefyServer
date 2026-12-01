@@ -337,6 +337,46 @@ class ClamavQueue(unittest.TestCase):
         self.assertEqual(origin[got[0][2]][:2], ("1", "/data/media/old.mkv"))
 
 
+class VanishedFile(unittest.TestCase):
+    """Sonarr/Radarr may replace a file between the listing and its turn: that file is skipped, any other error still fails the run."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.saved = oa.mkvmerge_info
+        self.path = str(pathlib.Path(self.dir.name) / "gone.mkv")
+
+    def tearDown(self):
+        oa.mkvmerge_info = self.saved
+        self.dir.cleanup()
+
+    def handle(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = oa.handle_file("sonarr", "Show", "Spanish", self.path, False, [])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_listed_file_missing_on_disk_is_skipped(self):
+        rc, out, err = self.handle()
+        self.assertEqual(rc, 0)
+        self.assertIn("skipped: file gone (replaced since listing)", out)
+        self.assertNotIn("error", err)
+
+    def test_other_error_still_fails(self):
+        pathlib.Path(self.path).write_bytes(b"x")
+        def boom(path):
+            raise oa.ToolError("mkvmerge broke")
+        oa.mkvmerge_info = boom
+        rc, out, err = self.handle()
+        self.assertEqual(rc, 1)
+        self.assertIn("error: mkvmerge broke", err)
+
+    def test_other_missing_path_still_fails(self):
+        pathlib.Path(self.path).write_bytes(b"x")
+        def boom(path):
+            raise FileNotFoundError(2, "No such file or directory", "/some/other/file")
+        oa.mkvmerge_info = boom
+        self.assertEqual(self.handle()[0], 1)
+
+
 class RestoreMtime(unittest.TestCase):
     def setUp(self):
         self.calls, self.real_utime, self.real_getxattr, self.real_run = [], oa.os.utime, oa.os.getxattr, oa.subprocess.run
