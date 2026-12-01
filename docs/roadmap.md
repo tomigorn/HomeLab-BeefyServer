@@ -22,7 +22,7 @@
 - ✅ Media: original-audio waits for each file's ClamAV scan, per-file steps → [spec](specs/archive/original-audio-per-file.md)
 - ✅ Media: Seerr Discover "Recent Requests" newest first, size sort only on Requests (833f422)
 - ✅ Media: Jellyfin emptied Continue Watching row shows its heading once (10a270c)
-- ✅ Media: Burnt-in check (logos, burnt-in subtitles), Hardcoded subs format, reject re-search → [spec](specs/burnin-check.md)
+- ✅ Media: Burnt-in check (logos, burnt-in subtitles), Hardcoded subs format, reject re-search → [spec](specs/burnin-check.md); `mark` by hand for library hits (2026-12-01)
 - ✅ Media: Title status on Seerr posters, hover cards and title pages → [spec](specs/archive/title-status.md)
 - ✅ Media: My library page in Seerr, one Keep forever / Delete early rule set → [spec](specs/archive/my-library.md)
 - ✅ Media: Recently watched: include unfinished → [spec](specs/archive/watched-unfinished.md)

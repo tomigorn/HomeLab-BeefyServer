@@ -1278,6 +1278,7 @@ Owner 2026-11-30 (`docs/specs/burnin-check.md`): Westworld S01 (CSWEB: Bilibili 
 | New reject | `scripts/reject-replace.py` (`systemd/reject-replace.timer` 04:23, after the 04:15 Recyclarr sync, buntu): a new own reject format (`Bad Group: …`, `Hardcoded subs`) sets every library file it matches to `Unknown` and searches it (≤ 20 titles a night); nothing blocklisted or deleted; state `~/.local/state/movie-downloads/reject-replace.json` |
 | Library | `burnin-check.py library run` (`systemd/burnin-library.service`, not enabled): **report only**, SSDs first, the HDD last in one go, pauses during playback and 03:50-04:50, resumable; `~/.local/state/movie-downloads/burnin-library.json` |
 | Digest | a library file that is a hit for the first time (new file, or clean before) writes `burnin-events/*.json` (state dir, `BC_EVENTS`; kind `burnin_hit`, title `Film A subtitles` / `Series S01E02 logo`) → [Queue watchdog](#queue-watchdog) → fastpi 19:00 digest line `Burnt-in: N new (…)` + `scripts/burnin-check.py library status`; a hit already known is not told again, zero new = no line. Download-path hits are not in the digest |
+| Mark by hand | `scripts/burnin-check.py mark <title\|file> [--dry-run]` (buntu, no root): one library film `Title (Year)`, episode `Show S01E02` or file (path in the app or on the host, or the file name): quality `Unknown` (same `set_unknown`), the import's grab blocklisted, searched again, file kept; entry `marked by hand` in `burnin-check.json` (24 h follow-up as for a download hit). No match, several matches (listed) or the test film: refused, nothing changed. Marked 2026-12-01: Nouvelle Vague (2025), The Magicians S05E12 |
 | Decide only | `BC_ACTION=log` (`sudo systemctl edit burnin-check.service` → `Environment=BC_ACTION=log`): records, changes nothing |
 
 Measured 2026-11-30 (40 frames each): hits Annie Hall 2160p .m2ts (subtitles in 31/40 frames), Westworld S01E01/E02/E05 CSWEB (logo 393-396 px, subtitles 18-20 frames), Rick and Morty S08E07 FWB (German TV capture: `[adult swim]` and Comedy Central logos, 183 px); clean: Nosferatu (intertitles: 0 subtitle frames), Buddy, Black Clover S02E08, Annie Hall 1080p and 75 random library files (clean max: 0 logo px, 2 subtitle frames). Known limits: subtitles drawn dark on light, or only in a few scenes (forced foreign-language parts) are not seen; a logo that fades in and out is seen only when it is there in 60 % of the frames.
@@ -1286,13 +1287,14 @@ Measured 2026-11-30 (40 frames each): hits Annie Hall 2160p .m2ts (subtitles in 
 sudo scripts/burnin-check.py check "<file>"       # one file, report only (exit 1 = hit)
 scripts/burnin-check.py status                    # download hits and their state
 sudo scripts/burnin-check.py run --dry-run        # what the unread results would get, nothing changed
+scripts/burnin-check.py mark "Nouvelle Vague (2025)" --dry-run   # one library title/episode ("Show S01E02") or file: what would be marked; without --dry-run it does it
 scripts/burnin-check.py library status            # library run: progress, every hit
 sudo systemctl start burnin-library               # start or resume the library run; stop: sudo systemctl stop burnin-library
 scripts/reject-replace.py --list                  # library files matching an own reject now
 sudo install -m 0644 systemd/burnin-check.{service,path,timer} systemd/burnin-library.service /etc/systemd/system/ && sudo install -m 0644 systemd/reject-replace.{service,timer} /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now burnin-check.path burnin-check.timer reject-replace.timer
 ```
 
-- Tests: `python3 tests/test_burnin_check.py` (detector on synthetic frames, download path and follow-up against a fake app, library run), `python3 tests/test_reject_replace.py`; real files: `sudo BC_REAL=1 BC_REAL_HITS=<a:b> BC_REAL_CLEAN=<c:d> python3 tests/test_burnin_check.py Real`.
+- Tests: `python3 tests/test_burnin_check.py` (detector on synthetic frames, download path and follow-up against a fake app, library run, `mark`), `python3 tests/test_reject_replace.py`; real files: `sudo BC_REAL=1 BC_REAL_HITS=<a:b> BC_REAL_CLEAN=<c:d> python3 tests/test_burnin_check.py Real`.
 
 #### Phone versions
 
