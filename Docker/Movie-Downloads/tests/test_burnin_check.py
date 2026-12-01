@@ -389,6 +389,162 @@ class LibraryEvents(unittest.TestCase):
         self.assertEqual(self.events.stat().st_uid, self.events.parent.stat().st_uid)
 
 
+class FakeLib(FakeArr):
+    """Library lookups on top of FakeArr: movies or series, episodes, files, import history."""
+
+    def __init__(self, app, titles=(), episodes=(), imports=(), **kw):
+        super().__init__(app, **kw)
+        self.titles, self.episodes, self.import_history = list(titles), list(episodes), list(imports)
+
+    def __call__(self, method, path, query=None, body=None):
+        if method == "GET" and path in ("/movie", "/series"):
+            self.calls.append((method, path, query, body))
+            return self.titles
+        if method == "GET" and path == "/episode":
+            self.calls.append((method, path, query, body))
+            return [e for e in self.episodes if e["seriesId"] == query["seriesId"]]
+        if method == "GET" and path in ("/history/movie", "/history/series") and (query or {}).get("eventType") == "downloadFolderImported":
+            self.calls.append((method, path, query, body))
+            return self.import_history
+        return super().__call__(method, path, query, body)
+
+
+FILM = "/data/media/movies/Nouvelle Vague (2025)/Nouvelle.Vague.2025.mkv"
+EPFILE = "/data/media/tv/The Magicians (2015)/Season 5/The.Magicians.S05E12.mkv"
+
+
+def movie(i, title, year, path=None, tmdb=900):
+    m = {"id": i, "title": title, "year": year, "tmdbId": tmdb + i, "hasFile": bool(path)}
+    if path:
+        m["movieFile"] = {"id": 100 + i, "path": path, "quality": {"quality": {"name": "Bluray-2160p"}}}
+    return m
+
+
+def radarr(*movies, **kw):
+    return FakeLib("radarr", titles=movies, imports=[{"eventType": "downloadFolderImported", "downloadId": "SABnzbd_9", "data": {"importedPath": FILM}}],
+                   grabs=[{"id": 4242, "eventType": "grabbed", "downloadId": "SABnzbd_9"}], **kw)
+
+
+def sonarr(**kw):
+    return FakeLib("sonarr", titles=[{"id": 3, "title": "The Magicians", "year": 2015, "tmdbId": 5}, {"id": 4, "title": "Westworld", "year": 2016, "tmdbId": 6}],
+                   episodes=[{"id": 31, "seriesId": 3, "seasonNumber": 5, "episodeNumber": 12, "episodeFileId": 77}, {"id": 32, "seriesId": 3, "seasonNumber": 5, "episodeNumber": 13, "episodeFileId": 0}],
+                   files=[{"id": 77, "path": EPFILE, "quality": {"quality": {"name": "WEBDL-1080p"}}}],
+                   imports=[{"eventType": "downloadFolderImported", "episodeId": 31, "downloadId": "SABnzbd_8", "data": {"importedPath": EPFILE}}],
+                   grabs=[{"id": 4343, "eventType": "grabbed", "downloadId": "SABnzbd_8"}], **kw)
+
+
+class Mark(unittest.TestCase):
+    def setUp(self):
+        self.state = {"entries": [], "seen": {}, "pending": {}}
+        self.film = movie(7, "Nouvelle Vague", 2025, FILM)
+        self.apis = {"radarr": radarr(self.film, movie(8, "Dune", 1984, "/data/media/movies/Dune (1984)/d.mkv"), movie(9, "Dune", 2021, "/data/media/movies/Dune (2021)/d.mkv")), "sonarr": sonarr()}
+
+    def changed(self):
+        return any(a.did("PUT", "/") or a.did("POST", "/command") or a.did("POST", "/history/failed") for a in self.apis.values())
+
+    def test_film_by_title_is_set_to_unknown_blocklisted_and_searched(self):
+        lines = bc.mark(self.apis, "Nouvelle Vague (2025)", self.state, NOW)
+        radarr_api = self.apis["radarr"]
+        put = radarr_api.did("PUT", "/moviefile/editor")[0][3]
+        self.assertEqual((put["movieFileIds"], put["quality"]["quality"]["name"]), ([107], "Unknown"))
+        self.assertTrue(radarr_api.did("POST", "/history/failed/4242"))
+        self.assertEqual(radarr_api.did("POST", "/command")[0][3], {"name": "MoviesSearch", "movieIds": [7]})
+        self.assertFalse(radarr_api.did("DELETE", "/"))
+        self.assertIn("Nouvelle.Vague.2025.mkv", lines[0])
+        e = self.state["entries"][0]
+        self.assertEqual((e["app"], e["title"], e["state"], e["found"], e["downloadId"], e["acted"]), ("radarr", "Nouvelle Vague", "searching", "marked by hand", "SABnzbd_9", True))
+
+    def test_title_without_year_and_in_any_case(self):
+        bc.mark(self.apis, "nouvelle vague", self.state, NOW)
+        self.assertTrue(self.apis["radarr"].did("PUT", "/moviefile/editor"))
+
+    def test_file_path_in_the_app_the_host_or_by_name(self):
+        for q in (FILM, FILM.replace("/data", "/srv/dlpool"), "Nouvelle.Vague.2025.mkv"):
+            with self.subTest(q=q):
+                self.apis["radarr"].calls.clear()
+                bc.mark(self.apis, q, {"entries": [], "seen": {}, "pending": {}}, NOW)
+                self.assertEqual(self.apis["radarr"].did("PUT", "/moviefile/editor")[0][3]["movieFileIds"], [107])
+
+    def test_episode_by_show_and_number(self):
+        lines = bc.mark(self.apis, "The Magicians S05E12", self.state, NOW)
+        sonarr_api = self.apis["sonarr"]
+        self.assertEqual(sonarr_api.did("PUT", "/episodefile/editor")[0][3]["episodeFileIds"], [77])
+        self.assertEqual(sonarr_api.did("POST", "/command")[0][3], {"name": "EpisodeSearch", "episodeIds": [31]})
+        self.assertTrue(sonarr_api.did("POST", "/history/failed/4343"))
+        self.assertIn("S05E12", lines[0])
+        self.assertEqual(self.state["entries"][0]["episodes"], [31])
+        self.assertFalse(self.apis["radarr"].did("PUT", "/"))
+
+    def test_episode_file_path(self):
+        bc.mark(self.apis, EPFILE, self.state, NOW)
+        self.assertEqual(self.apis["sonarr"].did("PUT", "/episodefile/editor")[0][3]["episodeFileIds"], [77])
+        self.assertEqual(self.apis["sonarr"].did("POST", "/command")[0][3]["episodeIds"], [31])
+
+    def test_no_match_is_a_clear_error_and_changes_nothing(self):
+        for q in ("Nothing Here", "The Magicians S09E01", "The Magicians S05E13", "Dune (1999)"):
+            with self.subTest(q=q), self.assertRaises(bc.MarkError) as c:
+                bc.mark(self.apis, q, self.state, NOW)
+            self.assertIn("no", str(c.exception).lower())
+        self.assertFalse(self.changed())
+        self.assertEqual(self.state["entries"], [])
+
+    def test_several_matches_are_listed_and_refused(self):
+        with self.assertRaises(bc.MarkError) as c:
+            bc.mark(self.apis, "Dune", self.state, NOW)
+        self.assertIn("Dune (1984)", str(c.exception))
+        self.assertIn("Dune (2021)", str(c.exception))
+        self.assertFalse(self.changed())
+        bc.mark(self.apis, "Dune (2021)", self.state, NOW)
+        self.assertEqual(self.apis["radarr"].did("PUT", "/moviefile/editor")[0][3]["movieFileIds"], [109])
+
+    def test_a_series_name_alone_is_not_a_title(self):
+        with self.assertRaises(bc.MarkError) as c:
+            bc.mark(self.apis, "The Magicians", self.state, NOW)
+        self.assertIn("S01E02", str(c.exception))
+        self.assertFalse(self.changed())
+
+    def test_dry_run_names_the_target_and_changes_nothing(self):
+        lines = bc.mark(self.apis, "Nouvelle Vague (2025)", self.state, NOW, dry=True)
+        self.assertIn("Nouvelle.Vague.2025.mkv", lines[0])
+        self.assertIn("dry run", lines[0])
+        self.assertFalse(self.changed())
+        self.assertEqual(self.state["entries"], [])
+
+    def test_the_test_film_is_never_marked(self):
+        self.apis["radarr"].titles.append(dict(movie(5, "Nosferatu", 1922, "/data/media/movies/Nosferatu (1922)/n.mkv"), tmdbId=bc.lb.TEST_FILM))
+        with self.assertRaises(bc.MarkError):
+            bc.mark(self.apis, "Nosferatu", self.state, NOW)
+        self.assertFalse(self.changed())
+
+    def test_no_grab_record_still_marks_and_says_so(self):
+        self.apis["radarr"].import_history = []
+        lines = bc.mark(self.apis, "Nouvelle Vague (2025)", self.state, NOW)
+        self.assertTrue(self.apis["radarr"].did("PUT", "/moviefile/editor"))
+        self.assertFalse(self.apis["radarr"].did("POST", "/history/failed"))
+        self.assertIn("not blocklisted", lines[0])
+
+    def test_command_saves_the_state_only_for_a_real_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, "s.json")
+            self.assertEqual(bc.mark_command(self.apis, ["Nouvelle Vague (2025)", "--dry-run"], p, NOW), 0)
+            self.assertFalse(p.exists())
+            self.assertEqual(bc.mark_command(self.apis, ["Nouvelle Vague (2025)"], p, NOW), 0)
+            self.assertEqual(json.loads(p.read_text())["entries"][0]["title"], "Nouvelle Vague")
+
+    def test_command_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, "s.json")
+            self.assertEqual(bc.mark_command(self.apis, ["Nothing Here"], p, NOW), 1)
+            self.assertEqual(bc.mark_command(self.apis, ["Dune"], p, NOW), 1)
+            self.assertEqual(bc.mark_command(self.apis, [], p, NOW), 2)
+            self.assertEqual(bc.mark_command(self.apis, ["a", "b"], p, NOW), 2)
+            self.assertFalse(p.exists())
+
+    def test_help_and_usage_name_mark_and_need_no_root(self):
+        self.assertIn("mark <title|file>", bc.__doc__)
+        self.assertEqual(bc.main(["mark"]), 2)
+
+
 @unittest.skipUnless(os.environ.get("BC_REAL"), "real samples: BC_REAL=1 (root, docker)")
 class Real(unittest.TestCase):
     def test_real_samples(self):

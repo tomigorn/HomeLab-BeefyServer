@@ -3,6 +3,7 @@
 Frames: N keyframes spread over the film, grey 480x270, from the Jellyfin image's ffmpeg in a throw-away container (Jellyfin's uid, no network, no capabilities, read-only).
 Logo: edges that stay in place in most frames, in a corner, after straight lines (letterbox, pillarbox) are dropped. Subtitles: an outlined bright text line, centred, in the lower part, at the same height in several frames; a frame with as much text higher up (an intertitle card) does not count.
 New downloads (run): the clamav-queue worker's checked files (quality-results.jsonl, like quality-block). Hit still in the queue: removed with blocklist, searched again. Hit already imported: file kept, its quality set to Unknown in Radarr/Sonarr (any clean release is then an upgrade, also a lower resolution), release blocklisted, searched again. No new grab after 24 h: one short Telegram (file kept). The test film and hand imports are never acted on. BC_ACTION=log decides and records only.
+Mark (mark): one library film ('Title (Year)'), episode ('Show S01E02') or file by hand, the same treatment as a download hit that was imported (set_unknown, grab blocklisted, searched again); the test film is refused, several matches are listed and refused.
 Library (library run): report only, one file at a time, pauses during playback and 03:50-04:50, resumable.
 
 Usage: scripts/burnin-check.py check <file>...            report only, prints the verdict (root: docker)
@@ -10,6 +11,7 @@ Usage: scripts/burnin-check.py check <file>...            report only, prints th
        scripts/burnin-check.py status                      last download entries
        scripts/burnin-check.py library run [--limit N]     one-off library run, report only (sudo systemctl start burnin-library)
        scripts/burnin-check.py library status
+       scripts/burnin-check.py mark <title|file> [--dry-run]   one library title or file: quality Unknown, grab blocklisted, searched again (file kept; no root)
        scripts/burnin-check.py -h | --help"""
 import collections
 import fcntl
@@ -607,6 +609,165 @@ def library_status(path):
     return 0
 
 
+class MarkError(Exception):
+    pass
+
+
+EPISODE = re.compile(r"^(.+?)\s+S(\d{1,2})E(\d{1,3})$", re.I)
+TITLE_YEAR = re.compile(r"^(.+?)\s*\((\d{4})\)$")
+VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".m2ts", ".ts", ".mov", ".wmv")
+LIBRARY_MOUNTS = ("/srv/dlpool", "/srv/video")
+
+
+def squash(s):
+    return re.sub(r"[\W_]+", "", str(s).casefold())
+
+
+def as_in_app(path):
+    for host in LIBRARY_MOUNTS:
+        if path.startswith(host + "/"):
+            return "/data" + path[len(host):]
+    return path
+
+
+def title_matches(rows, name, year):
+    key = squash(name)
+    found = [r for r in rows if squash(r.get("title")) == key] or [r for r in rows if key and key in squash(r.get("title"))]
+    return [r for r in found if not year or r.get("year") == year]
+
+
+def movie_items(api, keep):
+    out = []
+    for m in api("GET", "/movie") or []:
+        f = m.get("movieFile") or {}
+        if m.get("hasFile") and f.get("id") and keep(m, f):
+            out.append({"app": "radarr", "api": api, "title": m, "file": f, "episodes": [], "label": f"{m.get('title')} ({m.get('year')})"})
+    return out
+
+
+def episode_items(api, series, keep):
+    """Episodes of the series whose file passes keep(episode, file); a file shared by several episodes is one item."""
+    files = {f["id"]: f for f in api("GET", "/episodefile", {"seriesId": series["id"]}) or [] if f.get("id")}
+    out = {}
+    for e in api("GET", "/episode", {"seriesId": series["id"]}) or []:
+        f = files.get(e.get("episodeFileId"))
+        if f and keep(e, f):
+            item = out.setdefault(f["id"], {"app": "sonarr", "api": api, "title": series, "file": f, "episodes": [], "labels": []})
+            item["episodes"].append(e["id"])
+            item["labels"].append(f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}")
+    return [dict(i, label=f"{series.get('title')} {'+'.join(i['labels'])}") for i in out.values()]
+
+
+def resolve(apis, query):
+    """Library items (app, api, title, file, episode ids, label) for a title ('Film (2025)'), 'Show S01E02' or a file path / file name."""
+    q = query.strip()
+    if "/" in q or q.lower().endswith(VIDEO):
+        path = as_in_app(q)
+        same = (lambda p: p == path) if "/" in q else (lambda p: os.path.basename(p) == q)
+        out = []
+        if "radarr" in apis:
+            out += movie_items(apis["radarr"], lambda m, f: same(f.get("path") or ""))
+        if "sonarr" in apis:
+            for s in apis["sonarr"]("GET", "/series") or []:
+                out += episode_items(apis["sonarr"], s, lambda e, f: same(f.get("path") or ""))
+        return out
+    m = EPISODE.match(q)
+    if m:
+        name, season, number = m.group(1), int(m.group(2)), int(m.group(3))
+        ym = TITLE_YEAR.match(name)
+        name, year = (ym.group(1), int(ym.group(2))) if ym else (name, None)
+        out = []
+        if "sonarr" in apis:
+            for s in title_matches(apis["sonarr"]("GET", "/series") or [], name, year):
+                out += episode_items(apis["sonarr"], s, lambda e, f: (e.get("seasonNumber"), e.get("episodeNumber")) == (season, number))
+        return out
+    ym = TITLE_YEAR.match(q)
+    name, year = (ym.group(1), int(ym.group(2))) if ym else (q, None)
+    if "radarr" not in apis:
+        return []
+    wanted = {m["id"] for m in title_matches(apis["radarr"]("GET", "/movie") or [], name, year)}
+    return movie_items(apis["radarr"], lambda m, f: m["id"] in wanted)
+
+
+def import_download_id(app, api, item):
+    """Download id of the import that put this file in the library, from the app's history; None when there is none (hand import)."""
+    path, key = ("/history/movie", "movieId") if app == "radarr" else ("/history/series", "seriesId")
+    for r in api("GET", path, {key: item["title"]["id"], "eventType": "downloadFolderImported"}) or []:
+        if (r.get("data") or {}).get("importedPath") == item["file"].get("path") and r.get("downloadId"):
+            return r["downloadId"]
+    return None
+
+
+def mark(apis, query, state, now, dry=False):
+    """One library file marked for a clean replacement, the way a burnt-in hit is (set_unknown, grab blocklisted, searched again); the file stays. Returns the printed lines."""
+    items = resolve(apis, query)
+    if not items:
+        raise MarkError(f"no library file matches {query!r} (a film: 'Title (Year)', an episode: 'Show S01E02', or a file path)")
+    if len(items) > 1:
+        raise MarkError(f"{len(items)} library files match {query!r}, narrow it (add the year, the episode or the file name):\n" + "\n".join(f"  {i['label']}: {os.path.basename(i['file'].get('path') or '')}" for i in items))
+    i = items[0]
+    app, api, title, f = i["app"], i["api"], i["title"], i["file"]
+    if app == "radarr" and title.get("tmdbId") == lb.TEST_FILM:
+        raise MarkError(f"{i['label']} is the test film: never marked")
+    name = os.path.basename(f.get("path") or "")
+    old = ((f.get("quality") or {}).get("quality") or {}).get("name")
+    line = f"{app}: {i['label']}: {name}: quality {old} -> Unknown"
+    dl = import_download_id(app, api, i)
+    if dry:
+        return [line + (f", grab {dl} blocklisted" if dl else ", no grab record: not blocklisted") + ", searched (dry run, nothing changed)"]
+    set_unknown(app, api, f["id"])
+    e = entry_for(app, title, {}, {}, now, name, dl, None, i["episodes"])
+    e.update(found="marked by hand", file="kept, quality Unknown", acted=True, state="searching")
+    notes = []
+    grab = lb.find_grab(api, dl) if dl else None
+    if grab is None:
+        notes.append("no grab record: not blocklisted")
+    else:
+        try:
+            api("POST", f"/history/failed/{grab['id']}")
+            e.update(blocked=True, release=(grab.get("sourceTitle") or "")[:200] or None)
+        except lb.ApiError as err:
+            notes.append(f"not blocklisted: {err}")
+    try:
+        search(app, api, title["id"], i["episodes"])
+        e["searched"] = True
+    except lb.ApiError as err:
+        notes.append(f"search failed: {err}")
+    e["note"] = "; ".join(notes)
+    state["entries"].append(e)
+    return [line + (", grab blocklisted" if e["blocked"] else "") + (", searched again" if e["searched"] else "") + ("; " + e["note"] if e["note"] else "")]
+
+
+def mark_args(args):
+    """(query, dry) or None."""
+    rest = [a for a in args if a != "--dry-run"]
+    return (rest[0], "--dry-run" in args) if len(rest) == 1 and not rest[0].startswith("-") and len(args) - len(rest) <= 1 else None
+
+
+def mark_command(apis, args, state_path, now):
+    parsed = mark_args(args)
+    if parsed is None:
+        print("usage: scripts/burnin-check.py mark <title|file> [--dry-run]   (a film 'Title (Year)', an episode 'Show S01E02', or a file path; see -h)", file=sys.stderr)
+        return 2
+    query, dry = parsed
+    fresh = {"entries": [], "seen": {}, "pending": {}}
+    try:
+        lines = mark(apis, query, fresh, now, dry)
+        if fresh["entries"]:
+            state = load_state(state_path)
+            state["entries"] += fresh["entries"]
+            lc.save(state_path, state)
+    except MarkError as err:
+        print(f"burnin-check: {err}\nnext: scripts/burnin-check.py mark <title|file> --dry-run", file=sys.stderr)
+        return 1
+    except (lb.ApiError, OSError, ValueError, KeyError, StopIteration) as err:
+        print(f"burnin-check: {type(err).__name__}: {err}\nnext: check Radarr/Sonarr, then scripts/burnin-check.py mark {query!r} --dry-run", file=sys.stderr)
+        return 1
+    print("\n".join(lines))
+    print("next: scripts/burnin-check.py mark " + repr(query) if dry else "next: scripts/burnin-check.py status   (the new file is grabbed within the day; no clean release: file kept, one Telegram)")
+    return 0
+
+
 def lock_or_exit(path):
     fh = open(path, "w")
     try:
@@ -624,6 +785,10 @@ def main(argv):
         return status(STATE)
     if argv == ["library", "status"]:
         return library_status(LIBRARY_STATE)
+    if argv[0] == "mark":
+        if mark_args(argv[1:]) is None:
+            return mark_command({}, argv[1:], STATE, time.time())
+        return mark_command(lc.real_apis(), argv[1:], STATE, time.time())
     library = argv[:2] == ["library", "run"] and (len(argv) == 2 or len(argv) == 4 and argv[2] == "--limit" and argv[3].isdigit())
     if not (argv[0] == "check" and len(argv) > 1 or argv in (["run"], ["run", "--dry-run"]) or library):
         print("usage: " + __doc__.split("Usage: ", 1)[1].split("\n")[0] + " … (see -h)", file=sys.stderr)
