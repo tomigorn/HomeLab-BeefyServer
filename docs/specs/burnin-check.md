@@ -31,4 +31,4 @@ Westworld S01 (CSWEB, Bilibili logo + burnt-in Chinese subs, grabbed 2026-10-30)
 - Thresholds are engineering: picked, measured, documented.
 - `BILI` (Bilibili web) and other Chinese web tags get no name rule: Black Clover S02E08 BILI was clean; the frame check is the detector.
 - 2026-12-01 owner: library hits are marked Unknown per title the owner confirms: Nouvelle Vague (2025) and The Magicians S05E12 yes; Westworld S02E05 and Rick and Morty no. The question about a hit right after an upgrade is still open.
-- 2026-12-01 owner (D13): a `mark` subcommand does it, no hand-made API calls; the four library hits were marked with it (the two yes only).
+- 2026-12-01 owner (D13): a `mark` subcommand does it, no hand-made API calls; the two confirmed library hits were marked with it (Westworld S02E05 and Rick and Morty not).
