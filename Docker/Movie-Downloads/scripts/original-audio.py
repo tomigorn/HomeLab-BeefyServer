@@ -341,6 +341,12 @@ def handle_file(app, label, lang, path, dry, changed, waiting=None):
             changed.append(path)
         print(f"{app}: {label}: {name}: {describe(plan, lang)}{' (dry run)' if dry and plan['action'] == 'set' else ''}")
         return 0
+    except FileNotFoundError as e:
+        if e.filename != path:
+            print(f"{app}: {label}: {name}: error: {e}", file=sys.stderr)
+            return 1
+        print(f"{app}: {label}: {name}: skipped: file gone (replaced since listing)")
+        return 0
     except (ToolError, OSError, ValueError, subprocess.CalledProcessError) as e:
         print(f"{app}: {label}: {name}: error: {e}", file=sys.stderr)
         return 1
