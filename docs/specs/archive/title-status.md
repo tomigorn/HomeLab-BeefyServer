@@ -19,3 +19,4 @@ Status of a requested or downloaded title on every poster, on hover and on the t
 - 2026-11-30 owner: series in progress shows "3 of 10" (episodes in the library); requests by others show for everyone; Play opens Jellyfin web on a laptop, Moonfin elsewhere; the status shows on every poster, not only on hover.
 - 2026-11-30 batch: option ⭐ A (dark band like Jellyfin's "Not downloaded yet" band) built; B (pill) and C (solid band + banner) on Claude-Mockups `seerr-title-status`, owner may switch.
 - 2026-11-30 batch: Seerr's own Play split button is restyled green, not replaced (keeps its menu with Trailer / 4K).
+- 2026-12-01 owner: keep option A (dark band); B and C not wanted.

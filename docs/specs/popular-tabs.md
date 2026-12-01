@@ -124,3 +124,4 @@ Open questions (owner):
 - Everything above: owner's agreed spec (daytime batch start).
 - Season picker in this batch; TV / Moonfin latest aired season; giant seasons in chunks of 25 (owner OK 2026-11-30: chunks of 25 above 30 episodes, Sonarr through a beefy-side job).
 - 2026-11-30 orchestrator: series monitored, only the part's episodes monitored, new items none; reason: episodes without a release at the first search get picked up by RSS later.
+- Owner 2026-12-01: keep 300 searches per run (`POP_SEARCH_MAX`, indexer API limits); about 2 weeks until every title is checked once.
