@@ -65,11 +65,13 @@ STALE_QUEUE = "removeFromClient=true&blocklist=false&skipRedownload=true"
 PROBLEM_STATES = {"importBlocked", "importFailed", "failedPending", "failed"}
 FAILED_STATES = {"failedPending", "failed"}
 PID = re.compile(r"^[0-9a-f]{12}$")
-ACTIONS = {"unmatched": {"link"}, "import": {"import", "block"}, "wrong-film": {"block"}, "failed": {"block"}, "no-release": {"profile", "grab", "override"}, "removed": {"readd", "delete"},
+ACTIONS = {"unmatched": {"link"}, "import": {"import", "block", "delete-download"}, "wrong-film": {"block"}, "failed": {"block"}, "no-release": {"profile", "grab", "override"}, "removed": {"readd", "delete"},
            "mismatch": {"link", "delete"}, "duplicate": set(), "report": {"dismiss"}}
 LIBRARY_TTL = 600
 DUP_MIN_SIZE = 50 * 2 ** 20
-RESOLVING = {"link", "import", "block", "grab", "override", "readd", "delete"}
+RESOLVING = {"link", "import", "block", "grab", "override", "readd", "delete", "delete-download"}
+# a download the library already has in equal or better quality: removed with its files and blocklisted, no new search
+DELETE_DOWNLOAD = "removeFromClient=true&blocklist=true&skipRedownload=true"
 OLDER = "older versions allowed"
 NAMES_MAX = 6
 # where the title part of a release name ends: its year, an episode tag or the resolution
@@ -139,6 +141,19 @@ def reason_code(message):
         if rx.search(str(message or "")):
             return code
     return "unknown"
+
+
+def record_reason(r):
+    return next((c for c in (reason_code(m) for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m) if c != "unknown"), "unknown")
+
+
+def held_back(r):
+    """Sonarr/Radarr keep a finished download as importPending while it is "not an upgrade" over the library file, for good."""
+    return r.get("status") == "completed" and r.get("trackedDownloadState") == "importPending" and record_reason(r) == "not-upgrade"
+
+
+def in_library(r, kind):
+    return bool((r.get("movie") or {}).get("hasFile")) if kind == "movie" else bool((r.get("episode") or {}).get("hasFile"))
 
 
 def summarise(data, size):
@@ -842,7 +857,7 @@ def scan(dn, deps, known, started=None, own=frozenset()):
         CACHE[("queue", app)] = [r for r in q["records"] if isinstance(r, dict)]
         groups = {}
         for r in q["records"]:
-            if not isinstance(r, dict) or not (r.get("trackedDownloadState") in PROBLEM_STATES or r.get("trackedDownloadStatus") == "error" or r.get("status") == "failed"):
+            if not isinstance(r, dict) or not (r.get("trackedDownloadState") in PROBLEM_STATES or r.get("trackedDownloadStatus") == "error" or r.get("status") == "failed" or held_back(r)):
                 continue
             groups.setdefault(r.get("downloadId") or f"q{r.get('id')}", []).append(r)
         for dl, recs in groups.items():
@@ -869,6 +884,12 @@ def scan(dn, deps, known, started=None, own=frozenset()):
             code = ptype if ptype in ("wrong-film", "failed") else next((c for c in map(reason_code, msgs) if c != "unknown"), "unknown")
             details = {"reason": code, "release": str(recs[0].get("title") or "")[:200], "message": brief(msg), "names": other_names(t), **more}
             details["nameMatch"] = name_match(details["release"], t, details["names"])
+            if ptype == "import":
+                codes = [record_reason(r) for r in recs]
+                if all(c == "not-upgrade" for c in codes):
+                    details["deletable"] = all(in_library(r, kind) for r in recs)
+                elif "not-upgrade" in codes:
+                    details["mixed"] = True
             main_file = biggest_video(deps, recs[0].get("outputPath"))
             if not main_file and recs[0].get("downloadId") and recs[0].get("outputPath"):
                 main_file = own_main_file(deps, arr(app), recs[0]["downloadId"])
@@ -2006,6 +2027,14 @@ def do_block(deps, me, admin, p, req):
     return "release removed and blocked, searching again"
 
 
+def do_delete_download(deps, me, admin, p, req):
+    i = p["_"]
+    if not i.get("queueIds"):
+        raise Refused(400, "bad request")
+    deps.arr(i["app"])(f"/queue/bulk?{DELETE_DOWNLOAD}", "DELETE", {"ids": i["queueIds"]})
+    return "download deleted, library file kept, no new search"
+
+
 def do_profile(deps, me, admin, p, req):
     i, name = p["_"], p["details"].get("older")
     arr = deps.arr(i["app"])
@@ -2169,7 +2198,7 @@ def do_delete(deps, me, admin, p, req):
     return f"{len(ids)} Seerr request(s) deleted, title data and files kept"
 
 
-DO = {"link": do_link, "import": do_import, "block": do_block, "profile": do_profile, "grab": do_grab, "override": do_override, "readd": do_readd, "delete": do_delete}
+DO = {"link": do_link, "import": do_import, "block": do_block, "delete-download": do_delete_download, "profile": do_profile, "grab": do_grab, "override": do_override, "readd": do_readd, "delete": do_delete}
 
 
 def problem(dn, deps, raw, force=False):
@@ -2317,7 +2346,7 @@ def act(dn, deps, me, req):
         if flooding(me):
             raise Refused(429, "slow down")
         return {"ok": True, "result": do_describe(deps, me, p, req), "problem": None}
-    if not isinstance(action, str) or action not in ACTIONS[p["type"]]:
+    if not isinstance(action, str) or action not in type_actions(p, admin=True):
         raise Refused(400, "bad request")
     if action == "delete" and not admin:
         raise Refused(403, "forbidden")
@@ -2333,11 +2362,27 @@ def act(dn, deps, me, req):
     return {"ok": True, "result": result, "problem": rec}
 
 
+def type_actions(r, admin):
+    """An open problem's actions: its type's, delete only for admins; on an import, delete-download only (instead of block) when the whole download is not an upgrade over library files, no block on a matched-by-ID one."""
+    d = r.get("details") or {}
+    out = set(ACTIONS.get(r.get("type"), ()))
+    if not admin:
+        out.discard("delete")
+    if r.get("type") == "import":
+        if d.get("deletable"):
+            out.discard("block")
+        else:
+            out.discard("delete-download")
+        if d.get("reason") == "id-match":
+            out.discard("block")
+    return sorted(out)
+
+
 def offered(r, admin):
     """What the page may offer on a record: its type's actions while open (delete for admins), a block on a running download-anyway download,
     on a Done entry with a known current release: pick another release or block it."""
     if r.get("resolved") is None:
-        return [] if replacing(r) else sorted(a for a in ACTIONS.get(r.get("type"), ()) if admin or a != "delete")
+        return [] if replacing(r) else type_actions(r, admin)
     if blockable_override(r):
         return ["block"]
     return ["reject", "replace"] if release_offers(r) else []

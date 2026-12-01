@@ -33,6 +33,9 @@ R_PROFILES = [{"id": 7, "name": "4K HDR - UHD Bluray + WEB (1080p fallback)"}, {
 S_PROFILES = [{"id": 7, "name": "4K HDR - WEB-2160p (1080p fallback)"}, {"id": 9, "name": "Anime - Bluray + WEB 1080p"}, {"id": 11, "name": "4K preferred · older versions allowed"},
               {"id": 15, "name": "Anime - Bluray + WEB 1080p · older versions allowed"}]
 BY_ID = "Found matching series via grab history, but release was matched to series by ID. Automatic import is not possible. See the FAQ for details."
+NO_FILES = "No files found are eligible for import in /data/usenet/complete/tv/Company.Retreat.2026.S01.2160p.WEB-DL-GRP"
+NOT_UP = "Not an upgrade for existing episode file(s). Existing quality: WEBDL-2160p. New Quality WEBDL-1080p."
+NOT_UP_FILM = "Not an upgrade for existing movie file. Existing quality: Bluray-2160p. New Quality WEBDL-1080p."
 
 
 def iso(t):
@@ -51,13 +54,17 @@ def state(**kw):
     return out
 
 
-def qrec(qid, kind="tv", dl="DL1", tds="importBlocked", status="completed", tid=54, tmdb=4040, year=2026, title="Company.Retreat.2026.S01.2160p.WEB-DL-GRP", msgs=(BY_ID,), ep=None):
+def qrec(qid, kind="tv", dl="DL1", tds="importBlocked", status="completed", tid=54, tmdb=4040, year=2026, title="Company.Retreat.2026.S01.2160p.WEB-DL-GRP", msgs=(BY_ID,), ep=None, has_file=None):
     r = {"id": qid, "downloadId": dl, "trackedDownloadState": tds, "trackedDownloadStatus": "warning", "status": status, "title": title,
          "statusMessages": [{"title": title, "messages": list(msgs)}] if msgs else []}
     if kind == "tv":
         r.update(seriesId=tid, series={"id": tid, "title": "Company Retreat", "year": year, "tmdbId": tmdb, "tvdbId": 9090}, episodeId=ep)
+        if has_file is not None:
+            r["episode"] = {"id": ep, "seasonNumber": 1, "episodeNumber": (ep or 500) - 500, "hasFile": has_file}
     else:
         r.update(movieId=tid, movie={"id": tid, "title": "Some Film", "year": year, "tmdbId": tmdb})
+        if has_file is not None:
+            r["movie"]["hasFile"] = has_file
     return r
 
 
@@ -1931,7 +1938,7 @@ class WrongRelease(unittest.TestCase):
 
     def test_block_is_offered_exactly_where_there_is_a_download(self):
         cases = {
-            "import": World(squeue=[qrec(1, ep=501)]),
+            "import": World(squeue=[qrec(1, ep=501, msgs=(NO_FILES,))]),
             "wrong-film": World(rqueue=[qrec(31, kind="movie", title="Some.Film.1987.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=("matched to movie by ID",))]),
             "failed": World(squeue=[qrec(1, tds="failed", status="failed", ep=501, msgs=("failed",))]),
         }
@@ -1958,7 +1965,7 @@ class WrongRelease(unittest.TestCase):
         self.assertEqual(self.offered(w, "removed"), ["delete", "readd"])
 
     def test_not_importable_release_is_removed_blocklisted_and_searched_again(self):
-        w = World(squeue=[qrec(1, ep=501), qrec(2, ep=502)], requests=[request(13, "tv", 4040, tvdb=9090, seasons=(1,))])
+        w = World(squeue=[qrec(1, ep=501, msgs=(NO_FILES,)), qrec(2, ep=502, msgs=(NO_FILES,))], requests=[request(13, "tv", 4040, tvdb=9090, seasons=(1,))])
         pid = one(w, "import")["id"]
         status, out = post(w, {"id": pid, "action": "block"})
         self.assertEqual(status, 200, out)
@@ -1970,13 +1977,85 @@ class WrongRelease(unittest.TestCase):
         self.assertEqual(json.loads(w.store.read_text())["problems"][pid]["resolved"]["how"], "block")
 
     def test_every_page_user_may_block_but_only_with_origin_and_not_twice_in_a_row(self):
-        w = World(me=OTHER, rqueue=[qrec(31, kind="movie", title="Some.Film.2024.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=(BY_ID,))])
+        w = World(me=OTHER, rqueue=[qrec(31, kind="movie", title="Some.Film.2024.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=(NO_FILES,))])
         pid = one(w, "import")["id"]
         self.assertEqual(post(w, {"id": pid, "action": "block"}, {"Origin": "https://evil.example.com"})[0], 403)
         self.assertEqual(w.writes, [])
         self.assertEqual(post(w, {"id": pid, "action": "block"})[0], 200)
         self.assertEqual(post(w, {"id": pid, "action": "block"})[0], 429)
         self.assertEqual(len(w.writes), 2)
+
+
+class DeleteDownload(unittest.TestCase):
+    """A download Radarr/Sonarr hold back only as "not an upgrade" (the library has it in equal or better quality): removed with its files and blocklisted, no new search (owner 2026-12-01)."""
+
+    def setUp(self):
+        reset()
+
+    def test_offered_instead_of_block_when_every_file_is_not_an_upgrade_and_in_the_library(self):
+        w = World(squeue=[qrec(1, ep=501, msgs=(NOT_UP,), has_file=True), qrec(2, ep=502, msgs=(NOT_UP,), has_file=True)])
+        p = one(w, "import")
+        self.assertEqual((p["details"]["reason"], p["details"]["deletable"]), ("not-upgrade", True))
+        self.assertEqual(p["offers"], ["delete-download", "import"])
+
+    def test_a_held_back_import_pending_download_is_a_problem_too(self):
+        w = World(squeue=[qrec(1, ep=501, tds="importPending", msgs=(NOT_UP,), has_file=True)])
+        self.assertIn("delete-download", one(w, "import")["offers"])
+
+    def test_an_import_pending_download_for_another_reason_is_no_problem_yet(self):
+        w = World(squeue=[qrec(1, ep=501, tds="importPending", msgs=(NO_FILES,), has_file=True), qrec(2, dl="DL2", ep=502, tds="importPending", msgs=(), has_file=True)])
+        self.assertEqual(problems(w)["open"], [])
+
+    def test_a_mixed_pack_offers_no_delete_and_says_import_first(self):
+        w = World(squeue=[qrec(1, ep=501, msgs=(NOT_UP,), has_file=True), qrec(2, ep=502, msgs=(NO_FILES,), has_file=False)])
+        p = one(w, "import")
+        self.assertNotIn("delete-download", p["offers"])
+        self.assertIn("block", p["offers"])
+        self.assertTrue(p["details"]["mixed"])
+        manual.THROTTLE.clear()
+        self.assertEqual(post(w, {"id": p["id"], "action": "delete-download"})[0], 400)
+        self.assertEqual(w.writes, [])
+
+    def test_not_offered_when_an_episode_has_no_library_file(self):
+        w = World(squeue=[qrec(1, ep=501, msgs=(NOT_UP,), has_file=True), qrec(2, ep=502, msgs=(NOT_UP,), has_file=False)])
+        p = one(w, "import")
+        self.assertNotIn("delete-download", p["offers"])
+        self.assertFalse(p["details"].get("deletable"))
+        self.assertEqual(post(w, {"id": p["id"], "action": "delete-download"})[0], 400)
+        self.assertEqual(w.writes, [])
+
+    def test_every_user_deletes_the_whole_download_blocklisted_without_a_new_search(self):
+        w = World(me=OTHER, squeue=[qrec(1, ep=501, msgs=(NOT_UP,), has_file=True), qrec(2, ep=502, msgs=(NOT_UP,), has_file=True)])
+        pid = one(w, "import")["id"]
+        status, out = post(w, {"id": pid, "action": "delete-download"})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(w.writes, [("sonarr", "DELETE", "/queue/bulk?removeFromClient=true&blocklist=true&skipRedownload=true", {"ids": [1, 2]})])
+        rec = out["problem"]
+        self.assertEqual((rec["resolved"]["how"], rec["actions"][-1]["user"], rec["actions"][-1]["action"]), ("delete-download", "joe", "delete-download"))
+
+    def test_a_film_is_deleted_the_same_way(self):
+        w = World(rqueue=[qrec(31, kind="movie", title="Some.Film.2024.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=(NOT_UP_FILM,), has_file=True)])
+        pid = one(w, "import")["id"]
+        self.assertEqual(post(w, {"id": pid, "action": "delete-download"})[0], 200)
+        self.assertEqual(w.writes, [("radarr", "DELETE", "/queue/bulk?removeFromClient=true&blocklist=true&skipRedownload=true", {"ids": [31]})])
+
+    def test_a_film_without_a_library_file_is_not_deletable(self):
+        w = World(rqueue=[qrec(31, kind="movie", title="Some.Film.2024.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=(NOT_UP_FILM,), has_file=False)])
+        self.assertNotIn("delete-download", one(w, "import")["offers"])
+
+
+class MatchedById(unittest.TestCase):
+    """An import held back only because the release was matched by ID: import it; blocking re-grabbed the same release from another indexer (2026-12-01)."""
+
+    def setUp(self):
+        reset()
+
+    def test_import_is_offered_block_is_not(self):
+        w = World(squeue=[qrec(1, ep=501)])
+        p = one(w, "import")
+        self.assertEqual((p["details"]["reason"], p["offers"]), ("id-match", ["import"]))
+        self.assertEqual(post(w, {"id": p["id"], "action": "block"})[0], 400)
+        self.assertEqual(w.writes, [])
 
 
 class OtherNames(unittest.TestCase):
