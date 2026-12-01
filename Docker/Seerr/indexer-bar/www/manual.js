@@ -165,6 +165,10 @@
       block: "Wrong release — block it and search again", blockAgain: "Tap again to block it",
       blockHint: "Blocks this release in Radarr/Sonarr, removes its files from the download client and searches for another one. For a wrong film or episode, a fake or a broken download.",
       blockedBy: function (u) { return "Blocked and searched again by " + (u || "someone"); },
+      delDl: "Delete download", delDlAgain: "Tap again to delete",
+      delDlHint: "The library already has this in equal or better quality. Removes the download and its files, keeps the library file, no new search.",
+      delDlBy: function (u) { return "Download deleted by " + (u || "someone"); },
+      mixed: "Some files are new, others are not an upgrade: import the new files first, then the download can be deleted.",
       aka: "Also known as: ", nameMatch: function (n, original) { return original ? "✅ Release name matches the original title “" + n + "”" : "✅ Release name matches another name of this title: “" + n + "”"; }, profile2: function (p) { return "Allow older versions (" + p + ")"; },
       suggest: "Suggested: an old title, often only out as DVD or SD.", releases: "Show releases", hideReleases: "Hide releases", loading: "Loading…", searching: "Searching the indexers… (up to 2 min)",
       queued: function (title) { return title ? "Waiting for the search for “" + title + "” to finish, then this starts by itself." : "Waiting for other searches to finish, then this starts by itself."; }, season: "Season",
@@ -178,7 +182,7 @@
       files: "Check files to finish importing", hideFiles: "Hide files", "import": "Import", detected: "as detected", noEpisode: "—", needEpisode: "Pick an episode for every checked file.",
       history: "What happened", gone: "Went away by itself", imported: "Imported", found: "Found and downloaded",
       removedBy: function (u) { return "Removed by admin" + (u ? " (" + u + ")" : ""); }, fixedBy: function (u, a) { return "Fixed by " + (u || "someone") + " (" + a + ")"; },
-      actions: { report: "reported", dismiss: "handled", subtitles: "subtitles searched again", "nothing-better": "nothing better found", readd: "added again", "delete": "deleted", block: "blocked, searched again", profile: "older versions allowed", grab: "release picked", link: "matched", "import": "imported", reopened: "back again",
+      actions: { report: "reported", dismiss: "handled", subtitles: "subtitles searched again", "nothing-better": "nothing better found", readd: "added again", "delete": "deleted", block: "blocked, searched again", "delete-download": "download deleted", profile: "older versions allowed", grab: "release picked", link: "matched", "import": "imported", reopened: "back again",
         replace: "other release picked", reject: "release blocked, searching again", "auto-block": "blocked automatically (audio)", replaced: "release replaced", "replace-failed": "replacement failed",
         override: "downloaded anyway", "override-downloading": "downloading", "override-finished": "download finished", "override-replacing": "better version found", "override-replaced": "replaced by a version the profile allows" },
       errors: { 429: "Too many tries — wait a moment and try again.", 403: "Not allowed — an admin can do this.", 400: "That does not fit any more — reload the page.", 404: "Already solved — reload the page.", other: "Radarr/Sonarr not reachable — try again later." },
@@ -298,6 +302,10 @@
       block: "Falsches Release — sperren und neu suchen", blockAgain: "Nochmals tippen zum Sperren",
       blockHint: "Sperrt dieses Release in Radarr/Sonarr, entfernt seine Dateien aus dem Download-Programm und sucht ein anderes. Für einen falschen Film oder eine falsche Folge, eine Fälschung oder einen defekten Download.",
       blockedBy: function (u) { return "Gesperrt und neu gesucht von " + (u || "jemandem"); },
+      delDl: "Download löschen", delDlAgain: "Nochmals tippen zum Löschen",
+      delDlHint: "Die Bibliothek hat das schon in gleicher oder besserer Qualität. Entfernt den Download und seine Dateien, die Datei in der Bibliothek bleibt, keine neue Suche.",
+      delDlBy: function (u) { return "Download gelöscht von " + (u || "jemandem"); },
+      mixed: "Einige Dateien sind neu, andere keine Verbesserung: zuerst die neuen Dateien importieren, danach lässt sich der Download löschen.",
       aka: "Auch bekannt als: ", nameMatch: function (n, original) { return original ? "✅ Release-Name passt zum Originaltitel «" + n + "»" : "✅ Release-Name passt zu einem anderen Namen des Titels: «" + n + "»"; }, profile2: function (p) { return "Ältere Versionen erlauben (" + p + ")"; },
       suggest: "Empfohlen: ein alter Titel, oft nur als DVD oder SD erhältlich.", releases: "Releases zeigen", hideReleases: "Releases ausblenden", loading: "Lädt…", searching: "Sucht in den Indexern… (bis 2 Min.)",
       queued: function (title) { return title ? "Wartet, bis die Suche für «" + title + "» fertig ist, dann startet diese von selbst." : "Wartet, bis andere Suchen fertig sind, dann startet diese von selbst."; }, season: "Staffel",
@@ -311,7 +319,7 @@
       files: "Dateien prüfen und Import abschliessen", hideFiles: "Dateien ausblenden", "import": "Importieren", detected: "wie erkannt", noEpisode: "—", needEpisode: "Für jede gewählte Datei eine Folge wählen.",
       history: "Verlauf", gone: "Hat sich von selbst erledigt", imported: "Importiert", found: "Gefunden und heruntergeladen",
       removedBy: function (u) { return "Von Admin entfernt" + (u ? " (" + u + ")" : ""); }, fixedBy: function (u, a) { return "Behoben von " + (u || "jemandem") + " (" + a + ")"; },
-      actions: { report: "gemeldet", dismiss: "erledigt", subtitles: "Untertitel neu gesucht", "nothing-better": "nichts Besseres gefunden", readd: "wieder hinzugefügt", "delete": "gelöscht", block: "gesperrt, neu gesucht", profile: "ältere Versionen erlaubt", grab: "Release gewählt", link: "zugeordnet", "import": "importiert", reopened: "wieder da",
+      actions: { report: "gemeldet", dismiss: "erledigt", subtitles: "Untertitel neu gesucht", "nothing-better": "nichts Besseres gefunden", readd: "wieder hinzugefügt", "delete": "gelöscht", block: "gesperrt, neu gesucht", "delete-download": "Download gelöscht", profile: "ältere Versionen erlaubt", grab: "Release gewählt", link: "zugeordnet", "import": "importiert", reopened: "wieder da",
         replace: "anderes Release gewählt", reject: "Release gesperrt, neu gesucht", "auto-block": "automatisch gesperrt (Ton)", replaced: "Release ersetzt", "replace-failed": "Ersetzen fehlgeschlagen",
         override: "trotzdem heruntergeladen", "override-downloading": "lädt herunter", "override-finished": "Download fertig", "override-replacing": "bessere Version gefunden", "override-replaced": "ersetzt durch eine vom Profil erlaubte Version" },
       errors: { 429: "Zu viele Versuche — kurz warten und nochmals versuchen.", 403: "Nicht erlaubt — das kann ein Admin.", 400: "Das passt nicht mehr — Seite neu laden.", 404: "Schon gelöst — Seite neu laden.", other: "Radarr/Sonarr nicht erreichbar — später nochmals versuchen." },
@@ -685,6 +693,7 @@
     if (open && !rp) {
       var todo = this.section(t.whatToDo, { "data-todo": true });
       todo.appendChild(el(d, "p", { "class": "hg-m-hint" }, t.hints[p.type] || ""));
+      if (p.type === "import" && x.mixed) todo.appendChild(el(d, "p", { "class": "hg-m-hint", "data-mixed": true }, t.mixed));
       c.appendChild(todo);
       var acts = el(d, "div", { "class": "hg-m-actions" });
       this.actions(p, acts);
@@ -695,7 +704,7 @@
       var by = (p.actions || []).filter(function (a) { return a.action === res.how; }).pop() || {};
       var pick = (p.actions || []).filter(function (a) { return a.action === "replace" || a.action === "reject"; }).pop() || {};
       var how = res.how === "auto-block" ? t.autoBlocked : res.how === "quality-note" ? t.qualityNoted : res.how === "playback-note" ? t.playbackNoted : res.how === "gone" || res.how === "imported" || res.how === "found" ? t[res.how] : res.how === "delete" ? t.removedBy(by.user ? String(by.user) : null)
-        : res.how === "override" ? t.overriddenBy(by.user ? String(by.user) : null) : res.how === "block" ? t.blockedBy(by.user ? String(by.user) : null)
+        : res.how === "override" ? t.overriddenBy(by.user ? String(by.user) : null) : res.how === "block" ? t.blockedBy(by.user ? String(by.user) : null) : res.how === "delete-download" ? t.delDlBy(by.user ? String(by.user) : null)
         : res.how === "replaced" ? (pick.action === "reject" ? t.replacedAfterBlock : t.replacedBy)(pick.user ? String(pick.user) : null) : res.how === "replace-failed" ? t.replaceFailed
         : t.fixedBy(by.user ? String(by.user) : null, t.actions[res.how] || String(res.how));
       c.appendChild(el(d, "p", { "class": "hg-m-resolved", "data-resolved": true }, how + " · " + when(t, res.at)));
@@ -892,9 +901,15 @@
       }
       box.appendChild(el(d, "div", { "data-list": true }));
     } else if (p.type === "import") {
-      var fl = this.button("files", t.files);
+      var fl = this.button("files", t.files, x.reason === "id-match" ? "hg-m-primary" : "");
       this.toggle(fl, t.files, t.hideFiles, box, function () { return self.files(card(), p); });
       box.appendChild(fl);
+      if (offers(p, "delete-download")) {
+        var dd = this.button("delete-download", t.delDl, "hg-m-primary");
+        tip(dd, { title: t.delDl, rows: [t.delDlHint] });
+        this.twice(dd, t.delDlAgain, null, box, function () { self.act(card(), p, { action: "delete-download" }); });
+        box.appendChild(dd);
+      }
       if (blocks(p)) box.appendChild(this.blockButton(p, box));
       box.appendChild(el(d, "div", { "data-list": true }));
     }

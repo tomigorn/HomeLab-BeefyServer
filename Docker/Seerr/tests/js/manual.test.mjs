@@ -1167,3 +1167,55 @@ test("open tab: a problem report shows reporter, reason, note and file check; ad
   assert.match(de.$("[data-problem] [data-report]").textContent, /Gemeldet von jane · Bildfehler/);
   assert.equal(de.$('[data-act="dismiss"]'), null);
 });
+
+test("not an upgrade: Delete download instead of block, second tap, hint box, EN and DE", async () => {
+  const p = problem({ type: "import", key: "tv/4040", offers: ["delete-download", "import"], details: { reason: "not-upgrade", deletable: true, release: "Black.Clover.S02E08.1080p-GRP" } });
+  for (const [body, label, again, hint] of [[PAGE, "Delete download", "Tap again to delete", /The library already has this in equal or better quality\. Removes the download and its files, keeps the library file, no new search\./],
+    [PAGE.replace(">Series<", ">Serien<"), "Download löschen", "Nochmals tippen zum Löschen", /Die Bibliothek hat das schon in gleicher oder besserer Qualität\. Entfernt den Download und seine Dateien, die Datei in der Bibliothek bleibt, keine neue Suche\./]]) {
+    const { w, $, calls } = await page({ "/_download-now/manual/problems": { status: 200, body: { open: [p], done: [], admin: false } },
+      "/_download-now/manual/action": { status: 200, body: { ok: true, result: "download deleted" } } }, undefined, body);
+    assert.equal($('[data-act="block"]'), null);
+    const btn = $('[data-act="delete-download"]');
+    assert.equal(btn.textContent, label);
+    assert.match(w.hgTip.text(w.hgTip.get(btn)), hint);
+    btn.click();
+    await settle();
+    assert.equal(posts(calls).length, 0);
+    assert.equal(btn.textContent, again);
+    btn.click();
+    await settle();
+    assert.deepEqual(posts(calls)[0].body, { id: "aaaaaaaaaaaa", action: "delete-download" });
+  }
+});
+
+test("mixed pack: no Delete download, a note to import the new files first, EN and DE", async () => {
+  const p = problem({ type: "import", key: "tv/4040", offers: ["block", "import"], details: { reason: "not-upgrade", mixed: true, release: "Show.S03.1080p-GRP" } });
+  for (const [body, note] of [[PAGE, /Some files are new, others are not an upgrade: import the new files first, then the download can be deleted\./],
+    [PAGE.replace(">Series<", ">Serien<"), /Einige Dateien sind neu, andere keine Verbesserung: zuerst die neuen Dateien importieren, danach lässt sich der Download löschen\./]]) {
+    const { $ } = await page({ "/_download-now/manual/problems": { status: 200, body: { open: [p], done: [], admin: false } } }, undefined, body);
+    assert.equal($('[data-act="delete-download"]'), null);
+    assert.match($("[data-mixed]").textContent, note);
+  }
+  const plain = problem({ type: "import", offers: ["block", "import"], details: { reason: "sample", release: "X" } });
+  const { $ } = await page({ "/_download-now/manual/problems": { status: 200, body: { open: [plain], done: [], admin: false } } });
+  assert.equal($("[data-mixed]"), null);
+});
+
+test("done: who deleted a download, EN and DE", async () => {
+  const d = problem({ type: "import", key: "tv/4040", resolved: { at: "2026-12-01T08:00:00Z", how: "delete-download" },
+    actions: [{ at: "2026-12-01T08:00:00Z", user: "jane", action: "delete-download", result: "download deleted, library file kept, no new search" }] });
+  for (const [body, by] of [[PAGE, "Download deleted by jane"], [PAGE.replace(">Series<", ">Serien<"), "Download gelöscht von jane"]]) {
+    const { $ } = await page({ "/_download-now/manual/problems": { status: 200, body: { open: [], done: [d], admin: false } } }, undefined, body);
+    $('[data-tab="done"]').click();
+    await settle();
+    assert.match($("[data-problem]").textContent, new RegExp(by));
+  }
+});
+
+test("matched by ID: Check files first, no block when the backend offers none", async () => {
+  const p = problem({ type: "import", offers: ["import"], details: { reason: "id-match", release: "Back.Street.Girls.S01E06-GRP" } });
+  const { $, $$ } = await page({ "/_download-now/manual/problems": { status: 200, body: { open: [p], done: [], admin: false } } });
+  assert.equal($('[data-act="block"]'), null);
+  assert.equal($$(".hg-m-actions button")[0].getAttribute("data-act"), "files");
+  assert.match($('[data-act="files"]').className, /hg-m-primary/);
+});
