@@ -3,9 +3,14 @@
 A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
 Every removed PGS track is kept as .sup under BACKUP (with the original mkvmerge -J in tracks.json) before the remux; the remux is verified before it replaces the file.
 Skips: not mkv, still seeding (hard links), playing right now, the test film Nosferatu. VobSub tracks are left alone.
-Usage: scripts/pgs-subtitles.py [--dry-run] FILE...   (root: docker, file owners; host paths under /srv/video/media; run under the media lock:
-       sudo flock -w 1800 /run/lock/beefy-media.lock scripts/pgs-subtitles.py FILE)
+Usage: scripts/pgs-subtitles.py [--dry-run] FILE...            one or more files (root: docker, file owners; host paths under /srv/video/media), under the media lock:
+         flock -w 1800 /run/lock/beefy-media.lock sudo scripts/pgs-subtitles.py FILE
+       scripts/pgs-subtitles.py library [--dry-run] [--until HH:MM] [--limit N]
+                                                               every film/episode with PGS, one at a time (takes the media lock per file); --dry-run lists file, tracks to OCR/drop, est. minutes and backup size, then totals
+       scripts/pgs-subtitles.py restore FILE...                puts the backed-up PGS tracks back (mtime kept) and removes the SRTs written for them
 Image: sudo docker build --network host -t pgs-ocr:local Docker/Movie-Downloads/scripts/pgs-ocr"""
+import datetime
+import fcntl
 import json
 import os
 import pathlib
@@ -34,6 +39,13 @@ MIN_LINES = 0.95    # picture events that gave text
 MIN_COVER = 0.95    # display time of the events that gave text
 MAX_GARBAGE = 0.005 # characters no subtitle uses
 LAST_EVENT = 5.0    # display time of a last event that is never cleared
+OCR_SEC_PER_EVENT = 0.025          # test run 2026-12-04: 694 events in 14-16 s
+IO_BYTES_PER_SEC = 250_000_000     # extract (read) + remux (read + write) = 3 passes over the file
+TRACK_BYTES = 11_500_000           # test run average per PGS track, for tracks without statistics
+TRACK_EVENTS = 700
+STATE = pathlib.Path(os.environ.get("PS_STATE", "/srv/appdata/pgs-subtitles/state.json"))
+MEDIA_LOCK = "/run/lock/beefy-media.lock"
+SSD_BRANCHES = ("/srv/.disks/ssd-hot/", "/srv/.disks/ssd-hot2/")
 
 NORM = {"ger": "deu", "fre": "fra", "dut": "nld", "cze": "ces", "slo": "slk", "rum": "ron", "gre": "ell", "chi": "zho", "per": "fas", "mac": "mkd",
         "alb": "sqi", "ice": "isl", "baq": "eus", "geo": "kat", "arm": "hye", "may": "msa", "wel": "cym", "bur": "mya", "tib": "bod"}
@@ -335,7 +347,7 @@ def ocr(images, lang, work):
     for p in work.iterdir():
         p.chmod(0o644)
     cmd = ["docker", "run", "--rm", "--network", "none", "--user", OCR_USER, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
-           "--security-opt", "no-new-privileges", "-e", "OMP_THREAD_LIMIT=1", "-v", f"{work}:/w:ro", OCR_IMAGE, "/w/list.txt", "stdout", "-l", lang, "--psm", "6", "tsv"]
+           "--security-opt", "no-new-privileges", "--cpu-shares", "2", "-e", "OMP_THREAD_LIMIT=1", "-v", f"{work}:/w:ro", OCR_IMAGE, "/w/list.txt", "stdout", "-l", lang, "--psm", "6", "tsv"]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
     if r.returncode != 0:
         raise ToolError(f"tesseract: {r.stderr.strip()[-400:]}")
@@ -523,14 +535,121 @@ def remux(path, info, remove, srts):
             os.unlink(name)
         tmp.unlink(missing_ok=True)
         raise
-    same_owner(tmp, st)
-    os.chmod(tmp, st.st_mode & 0o7777)
-    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
-    os.replace(tmp, real)
+    replace_file(tmp, real, st)
     problems = verify(info, mkv_info(path), remove)
     if problems:
         raise RemuxError(f"replaced file {path} not verified (restore from the backup): {'; '.join(problems)}")
     return os.stat(path).st_size
+
+
+def replace_file(tmp, real, st):
+    """tmp takes the place of real with the original's owner, mode and mtime."""
+    same_owner(tmp, st)
+    os.chmod(tmp, st.st_mode & 0o7777)
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(tmp, real)
+
+
+def restore_args(current, out, original, removed, bdir):
+    """mkvmerge: the converted file plus the backed-up .sup tracks, in the original track order with their language, name and flags."""
+    by_id = {t["id"]: t for t in original["tracks"]}
+    gone = {r["id"]: n for n, r in enumerate(removed, 1)}
+    args = ["mkvmerge", "-q", "-o", str(out), str(current)]
+    for r in removed:
+        p = by_id[r["id"]]["properties"]
+        args += ["--language", f"0:{p.get('language') or 'und'}"]
+        if p.get("track_name"):
+            args += ["--track-name", f"0:{p['track_name']}"]
+        args += ["--forced-display-flag", f"0:{'yes' if p.get('forced_track') else 'no'}", "--default-track-flag", f"0:{'yes' if p.get('default_track') else 'no'}",
+                 str(pathlib.Path(bdir) / r["sup"])]
+    order, kept = [], 0
+    for t in original["tracks"]:
+        if t["id"] in gone:
+            order.append(f"{gone[t['id']]}:0")
+        else:
+            order.append(f"0:{kept}")
+            kept += 1
+    return args + ["--track-order", ",".join(order)]
+
+
+def verify_restore(original, restored):
+    """Problems of a restored file: every track back in its place; subtitle uids are new, audio and video keep theirs."""
+    a, b = original.get("tracks", []), restored.get("tracks", [])
+    problems = [] if len(a) == len(b) else [f"{len(b)} tracks, expected {len(a)}"]
+    for x, y in zip(a, b):
+        keys = [k for k in KEYS if not (k == "uid" and x.get("type") == "subtitles")]
+        px, py = props(x), props(y)
+        diff = [k for k in keys if px[k] != py[k]]
+        if diff:
+            problems.append(f"track {x['id']} differs: {', '.join(diff)}")
+    da = original.get("container", {}).get("properties", {}).get("duration") or 0
+    db = restored.get("container", {}).get("properties", {}).get("duration") or 0
+    if abs(da - db) > 1_000_000_000:
+        problems.append(f"duration {db / 1e9:.1f} s, expected {da / 1e9:.1f} s")
+    return problems
+
+
+def is_restored(original, current):
+    pgs_count = lambda i: sum(1 for t in i.get("tracks", []) if t.get("properties", {}).get("codec_id") == "S_HDMV/PGS")
+    return len(original.get("tracks", [])) == len(current.get("tracks", [])) and pgs_count(original) == pgs_count(current)
+
+
+def restore(path):
+    """Puts the backed-up PGS tracks back into the file (owner, mode, mtime kept) and removes the SRTs this script wrote for them."""
+    path = str(path)
+    bdir = backup_dir(path)
+    meta = json.loads((bdir / "tracks.json").read_text())
+    original, current = meta["mkvmerge"], mkv_info(path)
+    if is_restored(original, current):
+        return {"path": path, "result": "already restored"}
+    for r in meta["removed"]:
+        if not (bdir / r["sup"]).is_file():
+            raise ToolError(f"backup missing: {bdir / r['sup']}")
+    item = jellyfin_item(path)
+    if playing(item["Id"]):
+        return {"path": path, "skip": "playing right now, later"}
+    st = os.stat(path)
+    real = branch_path(path)
+    tmp = real.with_name(f".{real.name}.pgs-tmp")
+    r = subprocess.run(restore_args(real, tmp, original, meta["removed"], bdir), capture_output=True, text=True)
+    if r.returncode > 1:
+        tmp.unlink(missing_ok=True)
+        raise RemuxError(f"mkvmerge restore {path}: {r.stdout.strip()[-300:]} {r.stderr.strip()}")
+    problems = verify_restore(original, mkv_info(tmp))
+    if problems:
+        tmp.unlink(missing_ok=True)
+        raise RemuxError(f"restore of {path} not verified, file kept as it was: {'; '.join(problems)}")
+    replace_file(tmp, real, st)
+    removed_srts = []
+    for x in meta["removed"]:
+        if x.get("srt") and os.path.exists(x["srt"]):
+            os.unlink(x["srt"])
+            removed_srts.append(pathlib.Path(x["srt"]).name)
+    refresh(item["Id"])
+    return {"path": path, "result": "restored", "tracks": [x["sup"] for x in meta["removed"]], "srt_removed": removed_srts}
+
+
+def estimate(info, tracks, size):
+    """Minutes and backup bytes of one file from mkvmerge's track statistics (events = frames / 2: show and clear); without them the test run average."""
+    by_id = {t["id"]: t.get("properties", {}) for t in info.get("tracks", [])}
+    events, backup = 0, 0
+    for t in tracks:
+        p = by_id.get(t["id"], {})
+        backup += int(p.get("tag_number_of_bytes") or TRACK_BYTES)
+        if t["op"] == "ocr":
+            events += int(p["tag_number_of_frames"]) // 2 if p.get("tag_number_of_frames") else TRACK_EVENTS
+    sec = events * OCR_SEC_PER_EVENT + 3 * size / IO_BYTES_PER_SEC
+    return {"ocr": sum(1 for t in tracks if t["op"] == "ocr"), "drop": sum(1 for t in tracks if t["op"] == "drop"), "events": events, "backup_bytes": backup, "minutes": sec / 60}
+
+
+def deadline(start, until):
+    h, m = map(int, until.split(":"))
+    d = start.replace(hour=h, minute=m, second=0, microsecond=0)
+    return d if d > start else d + datetime.timedelta(days=1)
+
+
+def done_before(entry, st):
+    return bool(entry) and entry.get("size") == st.st_size and entry.get("mtime_ns") == st.st_mtime_ns
 
 
 def refresh(item_id):
@@ -589,8 +708,110 @@ def handle(path, dry):
         work.rmdir()
 
 
+def library_files():
+    """Host paths of every film and episode Jellyfin lists with a PGS track."""
+    admin = next(u["Id"] for u in jellyfin("GET", "/Users") if u["Policy"]["IsAdministrator"])
+    q = urllib.parse.urlencode({"userId": admin, "Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path,MediaStreams"})
+    out = []
+    for it in jellyfin("GET", f"/Items?{q}")["Items"]:
+        if it.get("Path", "").startswith("/media/") and any((s.get("Codec") or "").lower() == "pgssub" for s in it.get("MediaStreams", [])):
+            out.append(DATA_HOST + it["Path"])
+    return sorted(out)
+
+
+def on_ssd(path):
+    return str(branch_path(path)).startswith(SSD_BRANCHES)
+
+
+def media_lock():
+    try:
+        fd = os.open(MEDIA_LOCK, os.O_RDONLY)
+    except FileNotFoundError:
+        fd = os.open(MEDIA_LOCK, os.O_RDONLY | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def library(dry, until, limit):
+    """One file at a time, SSD files only (HDD files would spin the disks), none whose estimate ends after until; files whose check failed are read again only once changed."""
+    stop = deadline(datetime.datetime.now(), until) if until else None
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    totals = {"files": 0, "ocr": 0, "drop": 0, "minutes": 0.0, "backup_bytes": 0, "hdd": 0, "skipped": 0}
+    done = 0
+    for path in library_files():
+        try:
+            st = os.stat(path)
+            if done_before(state.get(path), st):
+                totals["skipped"] += 1
+                continue
+            if not on_ssd(path):
+                totals["hdd"] += 1
+                print(json.dumps({"path": path, "skip": "on the HDD, not in this run"}, ensure_ascii=False), flush=True)
+                continue
+            info = mkv_info(path)
+            folder = pathlib.Path(path).parent
+            p = plan(path, parse_tracks(info), [str(folder / n) for n in os.listdir(folder)], None, st.st_nlink, False)
+            if p["action"] == "skip":
+                totals["skipped"] += 1
+                print(json.dumps({"path": path, "skip": p["reason"]}, ensure_ascii=False), flush=True)
+                continue
+            est = estimate(info, p["tracks"], st.st_size)
+            if dry:
+                for k in ("ocr", "drop", "minutes", "backup_bytes"):
+                    totals[k] += est[k]
+                totals["files"] += 1
+                print(json.dumps({"path": path, "ocr": [f"{t['lang']}{' forced' if t['forced'] else ''}" for t in p["tracks"] if t["op"] == "ocr"],
+                                  "drop": [f"{t['lang']}{' forced' if t['forced'] else ''}" for t in p["tracks"] if t["op"] == "drop"],
+                                  "minutes": round(est["minutes"], 1), "backup_mb": round(est["backup_bytes"] / 1e6, 1)}, ensure_ascii=False), flush=True)
+                continue
+            if stop and datetime.datetime.now() + datetime.timedelta(minutes=est["minutes"]) > stop:
+                print(json.dumps({"path": path, "skip": f"estimate {est['minutes']:.0f} min ends after {until}"}, ensure_ascii=False), flush=True)
+                continue
+            fd = media_lock()
+            try:
+                res = handle(path, False)
+            finally:
+                os.close(fd)
+            print(json.dumps(res, ensure_ascii=False), flush=True)
+            if res.get("result"):
+                st = os.stat(path)
+                state[path] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": res["result"]}
+                tmp = STATE.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state, indent=1))
+                os.replace(tmp, STATE)
+                done += 1
+            if limit and done >= limit:
+                break
+        except RemuxError:
+            raise
+        except (ToolError, OSError, subprocess.SubprocessError) as e:
+            print(json.dumps({"path": path, "error": str(e)}, ensure_ascii=False), flush=True)
+    if dry:
+        print(json.dumps({"totals": dict(totals, minutes=round(totals["minutes"]), backup_gb=round(totals["backup_bytes"] / 1e9, 2))}), flush=True)
+
+
+def option(argv, name):
+    return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else None
+
+
 def main(argv):
     dry = "--dry-run" in argv
+    if argv[:1] == ["library"]:
+        try:
+            library(dry, option(argv, "--until"), int(option(argv, "--limit") or 0))
+        except RemuxError as e:
+            print(json.dumps({"error": str(e), "stopped": True}), flush=True)
+            return 1
+        return 0
+    if argv[:1] == ["restore"]:
+        rc = 0
+        for f in argv[1:]:
+            try:
+                print(json.dumps(restore(f), ensure_ascii=False), flush=True)
+            except (ToolError, OSError, subprocess.SubprocessError, KeyError, ValueError) as e:
+                print(json.dumps({"path": f, "error": str(e)}), flush=True)
+                rc = 1
+        return rc
     files = [a for a in argv if not a.startswith("--")]
     if not files:
         print(__doc__, file=sys.stderr)

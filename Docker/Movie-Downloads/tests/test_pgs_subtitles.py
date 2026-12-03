@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/pgs-subtitles.py: track selection (text twin, OCR, forced, skips), SRT naming, the automatic SRT check, PGS decoding, Tesseract TSV, SRT output, the remux verification.
 Usage: python3 tests/test_pgs_subtitles.py"""
+import datetime
 import importlib.util
 import pathlib
 import struct
@@ -307,6 +308,78 @@ class Backup(unittest.TestCase):
     def test_backup_place_mirrors_the_library(self):
         self.assertEqual(pgs.backup_dir(MKV), pgs.BACKUP / "movies/Film (2020) [tmdbid-1]/Film (2020) [tmdbid-1] - [Bluray-1080p].mkv")
         self.assertEqual(pgs.sup_name({"id": 4, "lang": "deu", "forced": True}), "track4.deu.forced.sup")
+
+
+def uid(tr, n):
+    tr["properties"]["uid"] = n
+    return tr
+
+
+ORIG = info(uid(sub(2, "ger", name="Full"), 10), uid(sub(3, "eng", "SubRip/SRT"), 11), uid(sub(4, "eng", forced=True), 12))
+REMOVED = [{"id": 2, "lang": "deu", "forced": False, "name": "Full", "sup": "track2.deu.sup", "srt": STEM + ".de.srt"},
+           {"id": 4, "lang": "eng", "forced": True, "name": "", "sup": "track4.eng.forced.sup", "srt": None}]
+CONVERTED = info(dict(uid(sub(3, "eng", "SubRip/SRT"), 11), id=2))
+
+
+class Restore(unittest.TestCase):
+    def test_mkvmerge_puts_the_tracks_back_in_their_place(self):
+        args = pgs.restore_args("/m/cur.mkv", "/m/out.mkv", ORIG, REMOVED, pathlib.Path("/b"))
+        self.assertEqual(args, ["mkvmerge", "-q", "-o", "/m/out.mkv", "/m/cur.mkv",
+                                "--language", "0:ger", "--track-name", "0:Full", "--forced-display-flag", "0:no", "--default-track-flag", "0:no", "/b/track2.deu.sup",
+                                "--language", "0:eng", "--forced-display-flag", "0:yes", "--default-track-flag", "0:no", "/b/track4.eng.forced.sup",
+                                "--track-order", "0:0,0:1,1:0,0:2,2:0"])
+
+    def test_restored_file_matches_the_original(self):
+        restored = info(uid(sub(2, "ger", name="Full"), 99), uid(sub(3, "eng", "SubRip/SRT"), 11), uid(sub(4, "eng", forced=True), 98))
+        self.assertEqual(pgs.verify_restore(ORIG, restored), [])
+
+    def test_restore_finds_a_missing_or_moved_track(self):
+        moved = info(uid(sub(3, "eng", "SubRip/SRT"), 11), uid(sub(2, "ger", name="Full"), 99), uid(sub(4, "eng", forced=True), 98))
+        self.assertTrue(pgs.verify_restore(ORIG, moved))
+        self.assertTrue(pgs.verify_restore(ORIG, CONVERTED))
+
+    def test_restore_finds_changed_audio(self):
+        restored = info(uid(sub(2, "ger", name="Full"), 99), uid(sub(3, "eng", "SubRip/SRT"), 11), uid(sub(4, "eng", forced=True), 98))
+        restored["tracks"][1]["properties"]["uid"] = 7
+        self.assertTrue(pgs.verify_restore(ORIG, restored))
+
+    def test_already_restored(self):
+        self.assertTrue(pgs.is_restored(ORIG, ORIG))
+        self.assertFalse(pgs.is_restored(ORIG, CONVERTED))
+
+
+def frames(tr, n, size):
+    tr["properties"].update(tag_number_of_frames=str(n), tag_number_of_bytes=str(size))
+    return tr
+
+
+class Library(unittest.TestCase):
+    def test_estimate_from_the_track_statistics(self):
+        mk = info(frames(sub(2, "ger"), 1000, 20_000_000), frames(sub(3, "eng"), 800, 15_000_000), sub(4, "fre", "SubRip/SRT"), frames(sub(5, "fre"), 600, 9_000_000))
+        p = pgs.plan(MKV, pgs.parse_tracks(mk), [], "1", 1, False)
+        e = pgs.estimate(mk, p["tracks"], 10_000_000_000)
+        self.assertEqual(e["ocr"], 2)
+        self.assertEqual(e["drop"], 1)
+        self.assertEqual(e["backup_bytes"], 44_000_000)
+        expected = (500 + 400) * pgs.OCR_SEC_PER_EVENT + 3 * 10_000_000_000 / pgs.IO_BYTES_PER_SEC
+        self.assertAlmostEqual(e["minutes"], expected / 60, places=3)
+
+    def test_estimate_without_statistics_uses_the_test_run_average(self):
+        mk = info(sub(2, "ger"))
+        p = pgs.plan(MKV, pgs.parse_tracks(mk), [], "1", 1, False)
+        e = pgs.estimate(mk, p["tracks"], 1_000_000_000)
+        self.assertEqual((e["backup_bytes"], e["events"]), (pgs.TRACK_BYTES, pgs.TRACK_EVENTS))
+
+    def test_deadline_after_midnight(self):
+        start = datetime.datetime(2026, 12, 4, 22, 15)
+        self.assertEqual(pgs.deadline(start, "01:45"), datetime.datetime(2026, 12, 5, 1, 45))
+        self.assertEqual(pgs.deadline(datetime.datetime(2026, 12, 5, 0, 30), "01:45"), datetime.datetime(2026, 12, 5, 1, 45))
+
+    def test_unchanged_file_with_a_failed_check_is_not_read_again(self):
+        st = type("St", (), {"st_size": 5, "st_mtime_ns": 9})()
+        self.assertTrue(pgs.done_before({"size": 5, "mtime_ns": 9, "result": "nothing removed"}, st))
+        self.assertFalse(pgs.done_before({"size": 5, "mtime_ns": 8, "result": "nothing removed"}, st))
+        self.assertFalse(pgs.done_before(None, st))
 
 
 if __name__ == "__main__":
