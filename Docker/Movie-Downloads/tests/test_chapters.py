@@ -55,6 +55,100 @@ class Breaks(unittest.TestCase):
         self.assertEqual(ch.select_breaks(1320, segs, []), [0, 60, 1200, 1260])
 
 
+def cut(t, score=20.0):
+    return (t, score)
+
+
+class GapFill(unittest.TestCase):
+    OUTRO = [seg("Outro", 1400, 1500)]
+
+    def test_long_gap_gets_the_strongest_cut_with_silence(self):
+        # gap 0..1400, window 350..1050; 760 is stronger but has no silence
+        cuts = [cut(700, 30), cut(760, 50), cut(800, 40)]
+        silences = [(699.5, 700.6), (799.0, 801.0)]
+        self.assertEqual(ch.select_breaks(1500, self.OUTRO, [], cuts, silences), [0, 800, 1400])
+
+    def test_without_silence_the_strongest_cut_wins(self):
+        self.assertEqual(ch.select_breaks(1500, self.OUTRO, [], [cut(650, 15), cut(820, 45)], []), [0, 820, 1400])
+
+    def test_cut_too_close_to_a_chapter_is_ignored(self):
+        self.assertEqual(ch.select_breaks(1500, self.OUTRO, [], [cut(200, 90), cut(900, 12)], []), [0, 900, 1400])
+
+    def test_repeated_until_no_gap_over_ten_minutes(self):
+        starts = ch.select_breaks(3600, [], [], [cut(t) for t in range(30, 3600, 30)], [])
+        gaps = [b - a for a, b in zip(starts, starts[1:] + [3600])]
+        self.assertLessEqual(max(gaps), 600)
+        self.assertGreaterEqual(min(gaps), 240)
+
+    def test_equal_cuts_pick_the_one_nearest_the_middle(self):
+        self.assertEqual(ch.select_breaks(1300, [seg("Outro", 1150, 1300)], [], [cut(300), cut(570), cut(850)], []), [0, 570, 1150])
+
+    def test_no_cut_in_the_window_keeps_the_gap(self):
+        self.assertEqual(ch.select_breaks(1500, self.OUTRO, [], [cut(100, 80)], []), [0, 1400])
+
+    def test_gap_of_ten_minutes_is_kept(self):
+        self.assertEqual(ch.select_breaks(1300, [seg("Outro", 600, 1300)], [], [cut(300, 80)], []), [0, 600])
+
+    def test_tail_after_the_last_chapter_is_filled(self):
+        self.assertEqual(ch.select_breaks(1500, [seg("Intro", 0, 60)], [], [cut(780, 30)], []), [0, 60, 780])
+
+
+class DenseRuns(unittest.TestCase):
+    CREDITS = [(t, t + 0.5) for t in range(4600, 5000, 6)]
+    BLACKS = [(1000, 1001), (2000, 2001), (3000, 3001), (4100, 4101), *CREDITS]
+
+    def test_credits_run_gives_no_chapters(self):
+        self.assertEqual(ch.select_breaks(5010, [], self.BLACKS), [0, 1000.5, 2000.5, 3000.5, 4100.5])
+
+    def test_content_ends_where_the_credits_start(self):
+        # without the credits as the end, the tail 4100.5..5010 would take the cut at 4555
+        self.assertEqual(ch.select_breaks(5010, [], self.BLACKS, [cut(4555, 90)], []), [0, 1000.5, 2000.5, 3000.5, 4100.5])
+
+    def test_cut_inside_a_dense_run_is_ignored(self):
+        run = [(t, t + 0.5) for t in range(600, 680, 8)]
+        self.assertEqual(ch.select_breaks(1500, GapFill.OUTRO, run, [cut(640, 90), cut(800, 15)], []), [0, 800, 1400])
+
+    def test_short_cluster_still_counts(self):
+        self.assertEqual(ch.select_breaks(1500, [], [(900, 900.5), (905, 905.5), (912, 914)]), [0, 913])
+
+    def test_dense_run(self):
+        self.assertEqual(ch.dense_runs([(m, m) for m in (10, 20, 30, 40, 50, 60, 200, 210)]), [(10, 60)])
+
+    def test_credit_cards_up_to_20_s_apart_stay_one_run(self):
+        # The Dictator: credit cards 5-6 s apart with steps of 15.9 s and 15.2 s inside the run
+        mids = [4611.0, 4616.3, 4632.2, 4647.4, 4651.6, 4657.2, 4662.4, 4667.7]
+        self.assertEqual(ch.dense_runs([(m, m) for m in mids]), [(4611.0, 4667.7)])
+
+    def test_steps_over_20_s_split_runs(self):
+        mids = [100, 105, 110, 115, 120, 125, 146, 150]
+        self.assertEqual(ch.dense_runs([(m, m) for m in mids]), [(100, 125)])
+
+    def test_five_close_blacks_are_no_run(self):
+        self.assertEqual(ch.dense_runs([(m, m) for m in (10, 20, 30, 40, 50)]), [])
+
+
+class Detect(unittest.TestCase):
+    def test_parse_scdet(self):
+        err = ("[Parsed_scdet_5 @ 0x7b47] lavfi.scd.score: 60.105, lavfi.scd.time: 0.04\n"
+               "[Parsed_blackdetect_3 @ 0x1] black_start:1 black_end:2 black_duration:1\n"
+               "[Parsed_scdet_5 @ 0x7b47] lavfi.scd.score: 40.407, lavfi.scd.time: 1321.32\n")
+        self.assertEqual(ch.parse_scdet(err), [(0.04, 60.105), (1321.32, 40.407)])
+
+    def test_parse_silence(self):
+        err = ("[Parsed_silencedetect_0 @ 0x7f] silence_start: 3.081792\n"
+               "[Parsed_silencedetect_0 @ 0x7f] silence_end: 5.183813 | silence_duration: 2.102021\n"
+               "[Parsed_silencedetect_0 @ 0x7f] silence_start: -0.01\n"
+               "[Parsed_silencedetect_0 @ 0x7f] silence_end: 0.5 | silence_duration: 0.51\n"
+               "[Parsed_silencedetect_0 @ 0x7f] silence_start: 1400.5\n")
+        self.assertEqual(ch.parse_silence(err), [(3.081792, 5.183813), (-0.01, 0.5)])
+
+    def test_one_pass_runs_all_three_detectors(self):
+        for qsv in (True, False):
+            args = " ".join(ch.ffmpeg_args("a.mkv", qsv))
+            for part in ("blackdetect", "scdet", "silencedetect", "0:a:0?"):
+                self.assertIn(part, args)
+
+
 class Skip(unittest.TestCase):
     def test_existing_chapters_skipped(self):
         self.assertEqual(ch.decide("/m/a.mkv", chapters=2, tmdb=None, nlink=1)["action"], "skip")

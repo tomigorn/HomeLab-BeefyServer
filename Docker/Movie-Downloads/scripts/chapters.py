@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chapters for films and episodes without them (docs/specs/chapters.md): Intro Skipper segments from Jellyfin + fade-to-black breaks (ffmpeg blackdetect) become unnamed chapters in the mkv header (mkvpropedit), then Jellyfin re-probes the item.
+"""Chapters for films and episodes without them (docs/specs/chapters.md): Intro Skipper segments from Jellyfin + fade-to-black breaks (ffmpeg blackdetect), then gaps over 10 min split at the strongest scene cut with a short silence (scdet + silencedetect, same pass), become unnamed chapters in the mkv header (mkvpropedit), then Jellyfin re-probes the item.
 Skips: not mkv, 2+ chapters, still seeding (hard links), the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed.
 Usage: scripts/chapters.py [--dry-run] [--no-qsv] FILE...   (host paths under /srv/video/media; library-wide mode follows after the test run)"""
 import json
@@ -28,7 +28,13 @@ MIN_GAP = 240        # a black break at least this far from every other chapter
 MERGE = 5            # segment points closer than this are one chapter
 SEGMENT_END = 30     # segment points this close to the end are dropped
 BLACK_END = 120      # black breaks this close to the end are dropped
+MAX_GAP = 600       # longer gaps get a chapter at a scene cut
+SILENCE_NEAR = 1.0  # a cut this close to a silence counts as "with silence"
+DENSE_SPACING = 20  # fades this close to each other chain into a run
+DENSE_COUNT = 6     # a run this long is credits or a montage: no chapters from it
 BLACKDETECT = "blackdetect=d=0.4:pix_th=0.10:pic_th=0.98"
+SCDET = "scdet=threshold=10"
+SILENCEDETECT = "silencedetect=n=-40dB:d=0.3"
 
 
 class ToolError(Exception):
@@ -56,19 +62,63 @@ def segment_points(segments):
     return pts
 
 
-def select_breaks(duration, segments, blacks):
-    """Chapter starts in seconds: 0, the segment edges, then fade-to-black breaks (longest first) that keep MIN_GAP to every chapter. Fewer than 2 = nothing to write."""
+def dense_runs(blacks):
+    """(first, last) black midpoints of each run of at least DENSE_COUNT fades, each within DENSE_SPACING of the next."""
+    mids, runs, run = sorted((a + b) / 2 for a, b in blacks), [], []
+    for m in mids:
+        if run and m - run[-1] > DENSE_SPACING:
+            if len(run) >= DENSE_COUNT:
+                runs.append((run[0], run[-1]))
+            run = []
+        run.append(m)
+    if len(run) >= DENSE_COUNT:
+        runs.append((run[0], run[-1]))
+    return runs
+
+
+def inside(t, runs):
+    return any(a <= t <= b for a, b in runs)
+
+
+def best_cut(lo, hi, cuts, silences, runs):
+    mid = (lo + hi) / 2
+    pool = [(t, score) for t, score in cuts if lo <= t <= hi and not inside(t, runs)]
+    if not pool:
+        return None
+    silent = lambda t: any(s - SILENCE_NEAR <= t <= e + SILENCE_NEAR for s, e in silences)
+    return max(pool, key=lambda c: (silent(c[0]), c[1], -abs(c[0] - mid)))[0]
+
+
+def fill_gaps(chosen, content_end, cuts, silences, runs):
+    """Split every gap over MAX_GAP at the strongest silent scene cut in its middle half (at least MIN_GAP from both ends), until none is left or no cut fits."""
+    todo, out = list(zip(chosen, chosen[1:] + [content_end])), list(chosen)
+    while todo:
+        a, b = todo.pop()
+        if b - a <= MAX_GAP:
+            continue
+        margin = max(MIN_GAP, (b - a) / 4)
+        t = best_cut(a + margin, b - margin, cuts, silences, runs)
+        if t is not None:
+            out.append(t)
+            todo += [(a, t), (t, b)]
+    return sorted(out)
+
+
+def select_breaks(duration, segments, blacks, cuts=(), silences=()):
+    """Chapter starts in seconds: 0, the segment edges, fade-to-black breaks outside dense runs (longest first) that keep MIN_GAP to every chapter, then scene cuts in long gaps. Fewer than 2 = nothing to write."""
     if duration < MIN_FILE:
         return []
+    runs = dense_runs(blacks)
     chosen = []
     for p in sorted([0.0, *segment_points(segments)]):
         if p < duration - SEGMENT_END and all(abs(p - c) >= MERGE for c in chosen):
             chosen.append(p)
     for start, end in sorted(blacks, key=lambda b: (-(b[1] - b[0]), b[0])):
         mid = (start + end) / 2
-        if mid <= duration - BLACK_END and all(abs(mid - c) >= MIN_GAP for c in chosen):
+        if mid <= duration - BLACK_END and not inside(mid, runs) and all(abs(mid - c) >= MIN_GAP for c in chosen):
             chosen.append(mid)
-    chosen.sort()
+    content_end = min([duration, *(s["start"] for s in segments if s["type"] == "Outro"), *(a for a, b in runs if b >= duration - BLACK_END)])
+    chosen = fill_gaps(sorted(chosen), content_end, cuts, silences, runs)
     return chosen if len(chosen) >= 2 else []
 
 
@@ -77,6 +127,25 @@ BLACK_LINE = re.compile(r"black_start:\s*([0-9.]+)\s+black_end:\s*([0-9.]+)")
 
 def parse_blackdetect(stderr):
     return [(float(a), float(b)) for a, b in BLACK_LINE.findall(stderr)]
+
+
+SCDET_LINE = re.compile(r"lavfi\.scd\.score:\s*([0-9.]+),\s*lavfi\.scd\.time:\s*([0-9.]+)")
+SILENCE_LINE = re.compile(r"silence_(start|end):\s*(-?[0-9.]+)")
+
+
+def parse_scdet(stderr):
+    return [(float(t), float(s)) for s, t in SCDET_LINE.findall(stderr)]
+
+
+def parse_silence(stderr):
+    out, start = [], None
+    for kind, v in SILENCE_LINE.findall(stderr):
+        if kind == "start":
+            start = float(v)
+        elif start is not None:
+            out.append((start, float(v)))
+            start = None
+    return out
 
 
 def parse_segments(api):
@@ -149,16 +218,17 @@ def render_gid():
 
 
 def ffmpeg_args(name, qsv):
+    audio = ["-map", "0:a:0?", "-af", SILENCEDETECT, "-f", "null", "-"]
     if qsv:
         return ["-hide_banner", "-nostats", "-benchmark", "-hwaccel", "qsv", "-hwaccel_output_format", "qsv", "-i", f"/in/{name}",
-                "-map", "0:v:0", "-vf", f"vpp_qsv=w=480:h=270:format=nv12,hwdownload,format=nv12,{BLACKDETECT}", "-f", "null", "-"]
-    return ["-hide_banner", "-nostats", "-benchmark", "-i", f"/in/{name}", "-map", "0:v:0", "-vf", f"scale=480:-2,{BLACKDETECT}", "-f", "null", "-"]
+                "-map", "0:v:0", "-vf", f"vpp_qsv=w=480:h=270:format=nv12,hwdownload,format=nv12,{BLACKDETECT},format=yuv420p,{SCDET}", *audio]
+    return ["-hide_banner", "-nostats", "-benchmark", "-i", f"/in/{name}", "-map", "0:v:0", "-vf", f"scale=480:-2,{BLACKDETECT},{SCDET}", *audio]
 
 
 BENCH = re.compile(r"bench: utime=([0-9.]+)s stime=([0-9.]+)s rtime=([0-9.]+)s")
 
 
-def detect_black(path, qsv, image):
+def detect(path, qsv, image):
     p = pathlib.Path(path)
     cmd = ["docker", "run", "--rm", "--network", "none", "--user", FFMPEG_USER, "--group-add", str(render_gid()), "--device", "/dev/dri",
            "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "-v", f"{p.parent}:/in:ro", "--entrypoint", FFMPEG, image, *ffmpeg_args(p.name, qsv)]
@@ -169,7 +239,7 @@ def detect_black(path, qsv, image):
         raise ToolError(f"ffmpeg {path}: {r.stderr.strip()[-400:]}")
     b = BENCH.search(r.stderr)
     cpu = float(b.group(1)) + float(b.group(2)) if b else None
-    return parse_blackdetect(r.stderr), {"wall": round(wall, 1), "cpu": None if cpu is None else round(cpu, 1)}
+    return {"blacks": parse_blackdetect(r.stderr), "cuts": parse_scdet(r.stderr), "silences": parse_silence(r.stderr)}, {"wall": round(wall, 1), "cpu": None if cpu is None else round(cpu, 1)}
 
 
 def backup_path(path):
@@ -224,9 +294,11 @@ def handle(path, dry, qsv, image):
     if playing(item["Id"]):
         return {"path": path, "skip": "playing right now, later"}
     segments = parse_segments(jellyfin("GET", f"/MediaSegments/{item['Id']}"))
-    blacks, timing = detect_black(path, qsv, image)
-    starts = select_breaks(duration, segments, blacks)
-    out = {"path": path, "item": item["Id"], "duration": round(duration, 1), "segments": segments, "blacks": [round((a + b) / 2, 1) for a, b in blacks], "starts": [round(s, 2) for s in starts], "timing": timing, "qsv": qsv}
+    found, timing = detect(path, qsv, image)
+    blacks = found["blacks"]
+    starts = select_breaks(duration, segments, blacks, found["cuts"], found["silences"])
+    out = {"path": path, "item": item["Id"], "duration": round(duration, 1), "segments": segments, "blacks": [round((a + b) / 2, 1) for a, b in blacks],
+           "dense": [[round(a, 1), round(b, 1)] for a, b in dense_runs(blacks)], "cuts": len(found["cuts"]), "silences": len(found["silences"]), "starts": [round(s, 2) for s in starts], "timing": timing, "qsv": qsv}
     if not starts:
         out["skip"] = "no breaks found"
         return out
