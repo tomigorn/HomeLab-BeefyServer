@@ -1077,12 +1077,14 @@ Heist (Spanish, tag `lang-es`) → `English + German + Spanish`; Frieren (Japane
 unmonitored, nothing was grabbed.
 
 ### Chapters
-Films and episodes without chapters get unnamed ones at real breaks (Intro Skipper markers + fade-to-black, then scene cuts with a short silence in gaps over 10 min), written into the mkv header; spec [docs/specs/chapters.md](../../docs/specs/chapters.md). Library run built 2026-12-03; **timer off until the owner arms it** after the dry-run list.
+Films and episodes without chapters get unnamed ones at real breaks (Intro Skipper markers + fade-to-black, then scene cuts with a short silence in gaps over 10 min), written into the mkv header; spec [docs/specs/chapters.md](../../docs/specs/chapters.md). Library run armed 2026-12-03 (owner): low tariff windows only, lowest priority.
 
 | | |
 |---|---|
-| Night run | `systemd/chapters.timer` 04:47 → `chapters.service` → `scripts/chapters.py --library`: SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it), at most `CH_MAX_FILES=30` written files, no file whose estimate ends after `CH_STOP_AT=05:50`; holds beefy awake while it runs; one log line per file (`journalctl -u chapters`) |
-| Dry run | `sudo scripts/chapters.py --library --dry-run`: each file with SSD/HDD and est. minutes, then totals (files, hours, nights); from Jellyfin and the SSD branches only, touches no file |
+| Runs | `systemd/chapters.timer` 01:55 and 04:47 → `chapters.service` → `scripts/chapters.py --library`; the start time picks the window: 01:55–03:55 (fastpi wakes beefy 01:50), 04:47–05:50, Sunday 04:47–22:00; started elsewhere it does nothing. No file starts whose estimate ends after its window; no file cap |
+| Order and waits | SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it); no new file while `upscale.service` runs (GPU) or, on Sunday, while Jellyfin has a playing session (checked every minute); holds beefy awake while it runs; one log line per file (`journalctl -u chapters`) |
+| Priority | unit `Nice=19`, `IOSchedulingClass=idle`; the detection container `--cpu-shares 2` (outside the unit's nice) |
+| Dry run | `sudo scripts/chapters.py --library --dry-run`: each file with SSD/HDD and est. minutes, then totals (files, hours, nights filling the coming windows); from Jellyfin and the SSD branches only, touches no file |
 | Count | `sudo scripts/chapters.py --count`: real files without chapters |
 | Single files | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
 | Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
@@ -1091,7 +1093,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |
 | Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none), written once, before the first change |
 | Lock | the shared media lock (`/run/lock/beefy-media.lock`) only around the header edit |
-| Install | `sudo install -m 0644 systemd/chapters.service systemd/chapters.timer /etc/systemd/system/ && sudo systemctl daemon-reload` (done 2026-12-03); arm: `sudo systemctl enable --now chapters.timer` |
+| Install | `sudo install -m 0644 systemd/chapters.service systemd/chapters.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now chapters.timer` (armed 2026-12-03); off: `sudo systemctl disable --now chapters.timer` + fastpi `beefy-chapters-wake.timer` |
 | Tests | `python3 tests/test_chapters.py` |
 
 ### Per-request audio and subtitles

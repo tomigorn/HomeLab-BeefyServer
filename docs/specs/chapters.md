@@ -1,6 +1,6 @@
 # Chapters for series and films
 
-Status: 🔨 done-list 1–3 done 2026-12-03 (gap fix rerun, owner OK); 4, 5 and the docs of 8 built 2026-12-03, timer installed but off; ⏸️ waits for the owner to look at the dry-run list and arm the timer; 6 is the owner's, 7 after the run
+Status: 🔨 done-list 1–3 done 2026-12-03 (gap fix rerun, owner OK); 4, 5 and the docs of 8 built 2026-12-03; library run armed 2026-12-03 (first run 2026-12-04 01:55); 6 is the owner's, 7 after the run, wiki when 6 is done
 
 ## Goal
 Films and episodes without chapters get coarse, disc-like chapters at real breaks in the video: the Intro Skipper markers (recap, intro, credits) plus a few fade-to-black breaks. They are written into the mkv header, so every Jellyfin app shows them.
@@ -12,13 +12,13 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 - Gap fix: a gap > 10 min (also the last chapter → end of content) gets the strongest scene cut (`scdet` ≥ 10) with an audio silence (−40 dB, ≥ 0.3 s) within 1 s, in the middle half of the gap and ≥ 4 min from both ends; no silent cut: the strongest cut; repeated until no gap > 10 min or no cut fits. Same ffmpeg pass as `blackdetect`.
 - Unnamed chapters ("Chapter 1, 2…"); written with `mkvpropedit --chapters` (header edit), then a Jellyfin metadata refresh of that item so the DB picks them up.
 - Runs like `original-audio`: media lock (only around the header edit), never on a file in use (playing), seeding (hard links) or just imported (changed < 1 h), per-file chapter backup (old chapter XML, or "none") so a file can be restored; Movie-Downloads `scripts/`.
-- Library run: `chapters.timer` 04:47 → `chapters.py --library`: list from Jellyfin (mkv, ≤ 1 chapter, not Nosferatu), SSD titles first (looked up on the SSD branches only), HDD titles only while the HDD already spins (`smartctl -n standby`), ≤ 30 written files, no file whose estimate ends after 05:50; one log line per file. `--dry-run` lists file, SSD/HDD, est. minutes and totals; `--count` the files without chapters; `--restore FILE` puts the backup back.
+- Library run: `chapters.timer` 01:55 and 04:47 → `chapters.py --library`: list from Jellyfin (mkv, ≤ 1 chapter, not Nosferatu), SSD titles first (looked up on the SSD branches only), HDD titles only while the HDD already spins (`smartctl -n standby`); windows 01:55–03:55 (fastpi wakes beefy 01:50), 04:47–05:50, Sunday 04:47–22:00, no file whose estimate ends after its window, no file cap; waits while upscale runs and, on Sunday, while someone watches; lowest priority (Nice 19, idle I/O, container `--cpu-shares 2`); one log line per file. `--dry-run` lists file, SSD/HDD, est. minutes and totals; `--count` the files without chapters; `--restore FILE` puts the backup back.
 
 ## Done-list
 1. 🔨 (run 2026-12-03, owner OK open) Test run on 3–5 files (one network TV episode, one streaming-original episode, one film; Nosferatu excluded) on the SSD: the chapter list per file goes to the owner (times + screenshot of the chapter view in the web player and on a phone) **before any library-wide run**. Owner OK recorded here.
 2. ✅ Per test file: CPU time and wall time of the detection measured (with and without Intel QSV decode); written here.
 3. ✅ Tests first: break selection (segments + black intervals → chapters, minimum gap, edge cases: no segments, no black frames, very short file, existing chapters skipped, Nosferatu skipped) and the chapter XML writer.
-4. 🔨 (built 2026-12-03, timer off until the owner arms it) Library run (after OK of item 1): only in the night window, SSD titles first, the pool not woken outside it; a per-night cap; log line per file; a `--dry-run` that lists what would change.
+4. 🔨 (built and armed 2026-12-03, first run 2026-12-04 01:55) Library run (after OK of item 1): only in the night window, SSD titles first, the pool not woken outside it; a per-night cap; log line per file; a `--dry-run` that lists what would change.
 5. ✅ (2026-12-03, Curb S01E04: restore → file and Jellyfin 0 chapters, mtime kept → written again → same 6 chapters as the gap fix rerun) Restore: one command puts a file's old chapters back (or removes added ones); tried on a test file.
 6. Jellyfin shows the new chapters after the refresh: checked in the web player and the Android TV app for one episode and one film (screenshots).
 7. Measure after: count of real files without chapters (before 614 of 1,346; `chapters.py --count` 2026-12-03 before the library run: 607 of 1,339, films 45 of 189, episodes 562 of 1,150).
@@ -32,7 +32,8 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 - 2026-12-03: no fixed-interval chapters; real breaks = Intro Skipper markers + black-frame breaks, unnamed, written into the mkv; test on 3–5 files first, owner looks before library-wide.
 - 2026-12-03 (owner OK): library run in the night window, SSD titles first, the pool only when it is up anyway; chapter images stay off.
 - 2026-12-03 (owner): ignore black breaks inside a dense run (credits); keep it coarse; one huge chapter in the middle is not OK: any gap > ~10 min gets a chapter at the strongest scene cut with a short silence near the gap middle, repeated (scdet + silencedetect in the same pass).
-- 2026-12-03: slot 04:47–05:50 after the maintenance window (like subtitle-translate), not inside it: the window has no free 45 min for a QSV/CPU job (Intro Skipper 04:13, trickplay 04:24, backup 04:26 and the mover share it) and is capped at 04:45. Cap 30 written files a night plus the stop time 05:50 (nothing recurring after 06:00): 30 episodes × ~1.8 min ≈ 54 min, or 3–4 4K films. Proposed, the owner arms the timer.
+- 2026-12-03: not inside the maintenance window: it has no free 45 min for a QSV/CPU job (Intro Skipper 04:13, trickplay 04:24, backup 04:26 and the mover share it).
+- 2026-12-03 ~00:00 (owner): (1) low tariff only (22:00–06:00, all Sunday), lowest priority (Nice 19, idle I/O); (2) night start 01:55 with a fastpi wake 01:50 (not 02:00–03:00, DST), beefy stays up into the window; (3) pause for the window: no file ending after 03:55, resume 04:47 until 05:50; (4) Sunday on until 22:00, no new file while Jellyfin plays something; (5) no file cap, only the windows; (6) no file while upscale runs (GPU), subtitle-translate alongside is fine. Built as one service with two timer times, the start time picks the window. Armed the same night.
 - 2026-12-01 research: no live chapter database (ChapterDB offline, Plex mirror frozen; TheIntroDB/introdb.app hold only intro/credits markers); Sonarr/Radarr can't see chapters.
 
 ## Test run 2026-12-03 (done-list 1–3; chapters replaced by the gap fix rerun below)
@@ -74,7 +75,7 @@ Tests 38 OK (18 new: gap fill, dense runs, scdet/silence parsing, one pass). The
 Detection with QSV, one pass (before: blackdetect only): Ted Lasso 293 s (177), Office 100 s (57), Curb 94 s (53), Dictator 215 s (123), Leviticus 813 s (417): about 1.7–2× longer, CPU 67–652 s. Library estimate: ~1.5–2 min per 1080p episode, ~5–14 min per 4K file.
 
 ## Library dry run 2026-12-03
-`sudo scripts/chapters.py --library --dry-run` (full list in the session): 601 files, all on the SSD (HDD 0), est. 46.5 h, 50 nights at 30 files / 63 min. Restore test on Curb S01E04: file and Jellyfin 0 chapters after `--restore`, mtime unchanged; written again: 0:00 · 5:53 · 11:59 · 16:01 · 21:39 · 26:24 (= gap fix rerun), detection 91 s. Tests 60 OK (22 new: library selection, cap, stop time, HDD only while spinning, dry run, count, restore, import age).
+`sudo scripts/chapters.py --library --dry-run` (full list in the session): 601 files, all on the SSD (HDD 0), est. 46.5 h; first try (04:47–05:50, cap 30): 50 nights; with the owner's windows: 10 nights, last 2026-12-13 (~1.6 weeks, if upscale never blocks and nobody watches on Sunday). Restore test on Curb S01E04: file and Jellyfin 0 chapters after `--restore`, mtime unchanged; written again: 0:00 · 5:53 · 11:59 · 16:01 · 21:39 · 26:24 (= gap fix rerun), detection 91 s. Tests 72 OK (library selection, windows, stop time, waits for upscale and Sunday viewers, HDD only while spinning, dry run, count, restore, import age, unit priority).
 
 ## Measured 2026-12-01
 614 of 1,346 real files without chapters (49 of 193 films, 565 of 1,153 episodes; 569 WEB-DL). Intro Skipper segments on 1,309 items. Details: see Findings below.
