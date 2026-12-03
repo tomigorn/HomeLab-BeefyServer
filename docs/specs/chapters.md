@@ -34,7 +34,7 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 - 2026-12-01 research: no live chapter database (ChapterDB offline, Plex mirror frozen; TheIntroDB/introdb.app hold only intro/credits markers); Sonarr/Radarr can't see chapters.
 
 ## Test run 2026-12-03 (done-list 1–3; chapters replaced by the gap fix rerun below)
-Tests: `python3 tests/test_chapters.py` 18 OK. Written into 5 SSD files with `scripts/chapters.py FILE…` (QSV); old chapters ("none") saved in `/srv/appdata/chapters/backup/`; Jellyfin shows the same count after the refresh (file = Jellyfin for all 5). Owner OK for the library run: ⏳ open.
+Tests: `python3 tests/test_chapters.py` 18 OK. Written into 5 SSD files with `scripts/chapters.py FILE…` (QSV); old chapters ("none") saved in `/srv/appdata/chapters/backup/`; Jellyfin shows the same count after the refresh (file = Jellyfin for all 5). Owner OK for the library run: ✅ 2026-12-03 (after the gap fix rerun).
 
 | File | Source | Chapters (start) | Where they come from |
 |---|---|---|---|
@@ -59,7 +59,7 @@ Seen in Jellyfin web: chapter ticks on the seek bar, hover bubble "Chapter 3 · 
 QSV: 2–2.5× faster on 4K, ~10–25× less CPU everywhere; it is the default (`--no-qsv` only for timing). Rough library estimate with QSV: ~1 min per 1080p episode, ~3–7 min per 4K file; 614 files fit in about 4–6 nights' worth of hours, so with a per-night cap in the 45-min window roughly 3–5 weeks.
 
 ## Gap fix rerun 2026-12-03 evening
-Tests 38 OK (18 new: gap fill, dense runs, scdet/silence parsing, one pass). The 5 files put back to their backup ("none", mtime kept), then written again; file = Jellyfin for all 5. Owner OK for the library run: ⏳ open.
+Tests 38 OK (18 new: gap fill, dense runs, scdet/silence parsing, one pass). The 5 files put back to their backup ("none", mtime kept), then written again; file = Jellyfin for all 5. Owner OK for the library run: ✅ 2026-12-03 (after the gap fix rerun).
 
 | File | Chapters (start) | Max gap (before) |
 |---|---|---|

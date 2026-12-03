@@ -1,6 +1,6 @@
 # Subtitles: picture subtitles (PGS) to text, then out of the files
 
-Status: 📋 spec waits for the owner's OK (2026-12-03); step 0 done 2026-12-03
+Status: 📋 spec OK by the owner 2026-12-03, build next; step 0 done 2026-12-03
 
 ## Goal
 Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in in the web and TV apps. Each picture track becomes a checked text subtitle (SRT) once; then the mkv is remuxed without the picture tracks, so no player can pick one.
