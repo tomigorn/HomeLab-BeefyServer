@@ -1081,8 +1081,9 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 
 | | |
 |---|---|
-| Runs | `systemd/chapters.timer` 01:55 and 04:47 → `chapters.service` → `scripts/chapters.py --library`; the start time picks the window: 01:55–03:55 (fastpi wakes beefy 01:50), 04:47–05:50, Sunday 04:47–22:00; started elsewhere it does nothing. No file starts whose estimate ends after its window; no file cap |
-| Order and waits | SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it); no new file while `upscale.service` runs (GPU) or, on Sunday, while Jellyfin has a playing session (checked every minute); holds beefy awake while it runs; one log line per file (`journalctl -u chapters`) |
+| Runs | `systemd/chapters.timer` 01:55 and 04:47 → `chapters.service` → `scripts/chapters.py --library`; the start time picks the window (Europe/Zurich, real elapsed time, so a DST night is 1 h or 3 h): 01:55–03:55 (fastpi wakes beefy 01:50), 04:47–05:50, Sunday 04:47–22:00; started elsewhere it does nothing. No file cap. The stop time is checked against the estimate, so a slow file can overrun by a few minutes |
+| Jellyfin | after the wake it waits up to 5 min for Jellyfin to answer (never past the window end); no answer: one log line, nothing done, the next window tries again |
+| Order and waits | SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it); no new file while `upscale.service` runs (GPU) or, on Sunday, while Jellyfin has a playing session (checked every minute); holds beefy awake while files run; when the run ends early (list done, HDD parked, Jellyfin down), beefy may go to sleep and the 03:55 wake wakes it again; one log line per file (`journalctl -u chapters`) |
 | Priority | unit `Nice=19`, `IOSchedulingClass=idle`; the detection container `--cpu-shares 2` (outside the unit's nice) |
 | Dry run | `sudo scripts/chapters.py --library --dry-run`: each file with SSD/HDD and est. minutes, then totals (files, hours, nights filling the coming windows); from Jellyfin and the SSD branches only, touches no file |
 | Count | `sudo scripts/chapters.py --count`: real files without chapters |
