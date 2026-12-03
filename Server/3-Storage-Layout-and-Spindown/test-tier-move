@@ -237,6 +237,36 @@ run demote media/movies/Dune >/dev/null
 [ -e "$COLD/.tier-staging/media/movies/Tenet/Tenet.mkv" ] && ok "dry run left staging alone" || bad "dry run touched staging"
 teardown
 
+echo "18. promote of a demoted season: its sidecars already on an SSD stay as they are, only the cold videos move"
+setup
+HOT2="$TMP/hot2"; S="media/tv/Show/Season 02"
+mkdir -p "$HOT2/$S" "$COLD/$S"
+head -c 3000 /dev/urandom > "$COLD/$S/Show S02E01.mkv"
+head -c 3000 /dev/urandom > "$COLD/$S/Show S02E02.mkv"
+echo subtitle > "$HOT2/$S/Show S02E01.en.srt"; echo nfo > "$HOT2/$S/Show S02E01.nfo"
+srt=$(md5sum < "$HOT2/$S/Show S02E01.en.srt")
+out=$(HOT="$HOT $HOT2" run promote "$S" --apply); rc=$?
+check "$rc" "0" "promote exits 0"
+[ -f "$HOT/$S/Show S02E01.mkv" ] && [ -f "$HOT/$S/Show S02E02.mkv" ] && ok "both videos on a hot branch" || bad "videos not promoted"
+[ -z "$(find "$COLD/$S" -type f 2>/dev/null)" ] && ok "nothing left on the cold branch" || bad "cold files left"
+check "$(md5sum < "$HOT2/$S/Show S02E01.en.srt")" "$srt" "hot sidecar untouched"
+[ -f "$HOT2/$S/Show S02E01.nfo" ] && [ ! -e "$HOT/$S/Show S02E01.en.srt" ] && ok "sidecars neither moved nor copied" || bad "sidecars touched"
+teardown
+
+echo "19. promote leaves own phone versions on the HDD (Movie-Downloads README \"Phone versions\"), demote still takes them"
+setup
+S="media/tv/Show/Season 03"; mkdir -p "$COLD/$S"
+head -c 3000 /dev/urandom > "$COLD/$S/Show S03E01.mkv"
+head -c 3000 /dev/urandom > "$COLD/$S/Show (2026) - S03E01 - Phone 1080p.mkv"
+out=$(run promote "$S" --apply); rc=$?
+check "$rc" "0" "promote exits 0"
+[ -f "$HOT/$S/Show S03E01.mkv" ] && ok "episode promoted" || bad "episode not promoted"
+[ -f "$COLD/$S/Show (2026) - S03E01 - Phone 1080p.mkv" ] && [ ! -e "$HOT/$S/Show (2026) - S03E01 - Phone 1080p.mkv" ] && ok "phone version stayed on the HDD" || bad "phone version moved"
+mkdir -p "$COLD/media/tv/Only/Season 01"; head -c 300 /dev/urandom > "$COLD/media/tv/Only/Season 01/Only - S01E01 - Phone 720p.mkv"
+out=$(run promote "media/tv/Only/Season 01" --apply); rc=$?
+check "$rc" "1" "a folder with only phone versions on the HDD has nothing to promote"
+teardown
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
