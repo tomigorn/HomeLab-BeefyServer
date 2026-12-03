@@ -2,6 +2,7 @@
 
 ## Media
 - 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; More seasons on owned series live; release checks stay at 300 searches per run; next: owner hand test)
+- 🔨 Chapters for series and films: Intro Skipper markers + black-frame breaks written into the mkv → [spec](specs/chapters.md) (spec OK 2026-12-03; test run on 3–5 files, library run after the owner looks)
 - 🔨 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (built, documented and deployed 2026-12-01; next: live check on a natural "not an upgrade" download)
 
 ## Server
