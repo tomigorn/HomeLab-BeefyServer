@@ -2,7 +2,7 @@
 """Chapters for films and episodes without them (docs/specs/chapters.md): Intro Skipper segments from Jellyfin + fade-to-black breaks (ffmpeg blackdetect), then gaps over 10 min split at the strongest scene cut with a short silence (scdet + silencedetect, same pass), become unnamed chapters in the mkv header (mkvpropedit), then Jellyfin re-probes the item.
 Skips: not mkv, 2+ chapters, still seeding (hard links), imported under an hour ago, playing now, the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed; --restore puts them back.
 Usage:
-  scripts/chapters.py --library [--dry-run]   the night run: SSD titles first, HDD titles only while the HDD spins; at most CH_MAX_FILES files, none that would end after CH_STOP_AT (dry run: the list with SSD/HDD and est. minutes, plus totals; touches no file)
+  scripts/chapters.py --library [--dry-run]   the run in the low tariff windows (01:55-03:55, 04:47-05:50, Sunday 04:47-22:00): SSD titles first, HDD titles only while the HDD spins, no file that would end after its window, none while upscale runs or (Sunday) someone watches (dry run: the list with SSD/HDD and est. minutes, plus totals; touches no file)
   scripts/chapters.py --count                 real files without chapters (Jellyfin)
   scripts/chapters.py --restore FILE...       the file's old chapters back (or none), mtime kept
   scripts/chapters.py [--dry-run] [--no-qsv] FILE...   single files (host paths under /srv/video/media; one JSON line per file)"""
@@ -31,8 +31,10 @@ TEST_FILM_TMDB = "653"
 SSD_BRANCHES = os.environ.get("CH_SSD_BRANCHES", "/srv/.disks/ssd-hot /srv/.disks/ssd-hot2").split()
 HDD_DISK = os.environ.get("CH_HDD_DISK", "/dev/disk/by-id/ata-ST30000NM004K-3RM133_K1S05Y9M")
 MEDIA_LOCK = os.environ.get("CH_MEDIA_LOCK", "/run/lock/beefy-media.lock")
-STOP_AT = os.environ.get("CH_STOP_AT", "05:50")
-MAX_FILES = int(os.environ.get("CH_MAX_FILES", "30"))
+# low tariff only (22:00-06:00, all Sunday), around the maintenance window 03:55-04:47, never 02:00-03:00 starts (DST)
+WINDOWS = [("01:55", "03:55"), ("04:47", "05:50")]
+SUNDAY_END = "22:00"
+BUSY_WAIT = 60
 IMPORT_AGE = 3600    # a file changed this recently may still be imported
 RATE_HD = 3.0        # detection seconds per minute of video up to 1920 wide (QSV, measured 2026-12-03)
 RATE_UHD = 9.5       # wider than 1920
@@ -272,20 +274,61 @@ def hdd_spinning():
     return hdd_spinning_from(r.stdout + r.stderr)
 
 
-def run_library(files, handle, clock, deadline, max_files, hdd_up):
-    """Handles files in order until the cap of written files, the stop time (no file starts whose estimate ends after deadline) or a spun-down HDD. Returns (results, why it stopped)."""
-    results, written = [], 0
+def hhmm(day, text):
+    h, m = map(int, text.split(":"))
+    return datetime.datetime.combine(day, datetime.time(h, m))
+
+
+def windows(day):
+    out = [(hhmm(day, a), hhmm(day, b)) for a, b in WINDOWS]
+    if day.weekday() == 6:
+        out[-1] = (out[-1][0], hhmm(day, SUNDAY_END))
+    return out
+
+
+def window_end(now):
+    """End of the window now is in, None outside every window."""
+    return next((b for a, b in windows(now.date()) if a <= now < b), None)
+
+
+def busy_reason(now, upscale, watching):
+    if upscale:
+        return "upscale running"
+    if watching and now.weekday() == 6:
+        return "Sunday: someone is watching"
+    return None
+
+
+def finish(files, now):
+    """(nights, last day) when the files fill the coming windows in order, as the run does; a window already started is skipped."""
+    i, days, day = 0, set(), now.date()
+    while i < len(files) and day < now.date() + datetime.timedelta(days=3650):
+        for a, b in windows(day):
+            if a < now:
+                continue
+            t = a
+            while i < len(files) and t + datetime.timedelta(seconds=files[i]["est"]) <= b:
+                t += datetime.timedelta(seconds=files[i]["est"])
+                i += 1
+                days.add(day)
+        day += datetime.timedelta(days=1)
+    return len(days), max(days, default=None)
+
+
+def run_library(files, handle, clock, deadline, busy, hdd_up, sleep=time.sleep):
+    """Handles files in order until the stop time (no file starts whose estimate ends after deadline) or a spun-down HDD; waits while busy. Returns (results, why it stopped)."""
+    results = []
     for f in files:
-        if written >= max_files:
-            return results, f"cap of {max_files} files reached"
-        if clock() + f["est"] > deadline:
-            return results, "stop time: next file would end after it"
+        while True:
+            if clock() + f["est"] > deadline:
+                return results, "stop time: next file would end after it"
+            why = busy()
+            if not why:
+                break
+            sleep(BUSY_WAIT)
         if f["tier"] == "HDD" and not hdd_up():
             return results, "HDD spun down, its titles wait"
-        r = handle(f)
-        results.append(r)
-        if r.get("starts") and not r.get("skip") and not r.get("error"):
-            written += 1
+        results.append(handle(f))
     return results, "list done"
 
 
@@ -303,24 +346,23 @@ def log_line(r):
     return f"done {r['path']}: {len(r['starts'])} chapters {' '.join(clock_time(t) for t in r['starts'])}" + (f" ({wall:.0f} s)" if wall is not None else "")
 
 
-def nights(files, slot, max_files):
-    n, used, k = 0, None, 0
-    for f in files:
-        if used is None or k >= max_files or used + f["est"] > slot:
-            n, used, k = n + 1, 0, 0
-        used, k = used + f["est"], k + 1
-    return n
-
-
-def dry_run_report(files, slot, max_files):
+def dry_run_report(files, now):
     lines = [f"{f['tier']}  {f['est'] / 60:4.1f} min  {f['path']}" for f in files]
     ssd = [f for f in files if f["tier"] == "SSD"]
     hdd = [f for f in files if f["tier"] == "HDD"]
     hours = lambda xs: sum(f["est"] for f in xs) / 3600
     lines += ["", f"files: {len(files)} (SSD {len(ssd)}, HDD {len(hdd)})",
               f"est. time: {hours(files):.1f} h (SSD {hours(ssd):.1f} h, HDD {hours(hdd):.1f} h)",
-              f"nights: {nights(files, slot, max_files)} (SSD {nights(ssd, slot, max_files)}) at {max_files} files and {slot / 60:.0f} min per night; HDD titles only on nights the HDD spins"]
+              nights_line(finish(files, now), now)]
     return lines
+
+
+def nights_line(done, now):
+    nights, last = done
+    if not nights:
+        return "nights: 0"
+    weeks = ((last - now.date()).days + 1) / 7
+    return f"nights: {nights}, last {last} (~{weeks:.1f} weeks if upscale never blocks, nobody watches on Sundays and the HDD titles find it spinning)"
 
 
 def playing(item_id):
@@ -360,10 +402,15 @@ def ffmpeg_args(name, qsv):
 BENCH = re.compile(r"bench: utime=([0-9.]+)s stime=([0-9.]+)s rtime=([0-9.]+)s")
 
 
-def detect(path, qsv, image):
+def docker_cmd(path, qsv, image):
+    """Lowest CPU weight (--cpu-shares 2): the container is outside the unit's Nice, streams win."""
     p = pathlib.Path(path)
-    cmd = ["docker", "run", "--rm", "--network", "none", "--user", FFMPEG_USER, "--group-add", str(render_gid()), "--device", "/dev/dri",
-           "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "-v", f"{p.parent}:/in:ro", "--entrypoint", FFMPEG, image, *ffmpeg_args(p.name, qsv)]
+    return ["docker", "run", "--rm", "--network", "none", "--cpu-shares", "2", "--user", FFMPEG_USER, "--group-add", str(render_gid()), "--device", "/dev/dri",
+            "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "-v", f"{p.parent}:/in:ro", "--entrypoint", FFMPEG, image, *ffmpeg_args(p.name, qsv)]
+
+
+def detect(path, qsv, image):
+    cmd = docker_cmd(path, qsv, image)
     t0 = time.monotonic()
     r = subprocess.run(cmd, capture_output=True, text=True)
     wall = time.monotonic() - t0
@@ -495,23 +542,31 @@ def restore(path):
     return {"path": path, "restored": chapters}
 
 
-def deadline_today(hhmm, now=None):
-    now = now or datetime.datetime.now()
-    h, m = map(int, hhmm.split(":"))
-    end = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    return time.time() + (end - now).total_seconds()
+def upscale_running():
+    return subprocess.run(["systemctl", "is-active", "--quiet", "upscale.service"]).returncode == 0
+
+
+def watching():
+    """Jellyfin unreachable counts as watching: no new file then."""
+    try:
+        return any(s.get("NowPlayingItem") for s in jellyfin("GET", "/Sessions?ActiveWithinSeconds=600"))
+    except ToolError:
+        return True
 
 
 def library(dry, qsv):
     files = ordered(library_candidates(library_items()))
-    deadline = deadline_today(STOP_AT)
+    now = datetime.datetime.now()
     if dry:
-        start = datetime.datetime.now().replace(hour=4, minute=47, second=0, microsecond=0)
-        slot = (deadline_today(STOP_AT, start) - deadline_today("04:47", start))
-        for line in dry_run_report(files, slot, MAX_FILES):
+        for line in dry_run_report(files, now):
             print(line)
-        print("next: sudo systemctl enable --now chapters.timer   (the night run from 04:47; log: journalctl -u chapters)")
+        print("next: systemctl list-timers chapters.timer   (runs 01:55 and 04:47; log: journalctl -u chapters)")
         return 0
+    end = window_end(now)
+    if end is None:
+        print("outside the chapter windows (01:55-03:55, 04:47-05:50, Sunday 04:47-22:00): nothing to do")
+        return 0
+    deadline = time.time() + (end - now).total_seconds()
     image = jellyfin_image()
 
     def one(f):
@@ -521,7 +576,8 @@ def library(dry, qsv):
             r = {"path": f["path"], "error": str(e)}
         print(log_line(r), flush=True)
         return r
-    results, why = run_library(files, one, time.time, deadline, MAX_FILES, hdd_spinning)
+    busy = lambda: busy_reason(datetime.datetime.now(), upscale_running(), datetime.datetime.now().weekday() == 6 and watching())
+    results, why = run_library(files, one, time.time, deadline, busy, hdd_spinning)
     done = sum(1 for r in results if r.get("starts") and not r.get("skip") and not r.get("error"))
     print(f"stopped: {why}; {done} written, {len(results) - done} skipped or failed, {len(files) - len(results)} left", flush=True)
     return 1 if any(r.get("error") for r in results) else 0
