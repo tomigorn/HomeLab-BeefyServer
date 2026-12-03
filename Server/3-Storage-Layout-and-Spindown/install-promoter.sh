@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Install/refresh the beefy promoter. Run with sudo on beefy.
 #
-# NOTE: the detail-view TRIGGER is not built (see the module docstring). This
-# installs the engine; nothing will call it until Jellyfin exists and a webhook is
-# pointed at POST /promote. Until then it is useful by hand:
+# NOTE: the detail-view TRIGGER is not built (see the module docstring). The nightly
+# retention-delete run (04:31) calls it for series seasons; by hand:
 #   curl -XPOST localhost:9002/promote -d '{"path":"media/movies/Some Film"}'
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)
@@ -13,6 +12,6 @@ install -m 0644 "$D/beefy-promoter.service" /etc/systemd/system/beefy-promoter.s
 systemctl daemon-reload
 systemctl enable beefy-promoter.service
 systemctl restart beefy-promoter.service
-echo "installed. NOTE: DRY_RUN=1 by default in /etc/beefy-promoter.conf"
+echo "installed. DRY_RUN in /etc/beefy-promoter.conf (installed only when missing; repo: 0, armed 2026-12-03)"
 echo "  follow:  journalctl -u beefy-promoter -f"
 echo "  status:  curl -s localhost:9002/status | python3 -m json.tool"
