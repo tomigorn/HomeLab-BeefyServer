@@ -1077,14 +1077,21 @@ Heist (Spanish, tag `lang-es`) → `English + German + Spanish`; Frieren (Japane
 unmonitored, nothing was grabbed.
 
 ### Chapters
-Films and episodes without chapters get unnamed ones at real breaks (Intro Skipper markers + fade-to-black, then scene cuts with a short silence in gaps over 10 min), written into the mkv header; spec [docs/specs/chapters.md](../../docs/specs/chapters.md). Test runs only (5 files, 2026-12-03, gap fix the same evening); the library run waits for the owner.
+Films and episodes without chapters get unnamed ones at real breaks (Intro Skipper markers + fade-to-black, then scene cuts with a short silence in gaps over 10 min), written into the mkv header; spec [docs/specs/chapters.md](../../docs/specs/chapters.md). Library run built 2026-12-03; **timer off until the owner arms it** after the dry-run list.
 
 | | |
 |---|---|
-| Run | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
-| Skips | not mkv, 2+ chapters, hard links (seeding), playing now, Nosferatu |
+| Night run | `systemd/chapters.timer` 04:47 → `chapters.service` → `scripts/chapters.py --library`: SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it), at most `CH_MAX_FILES=30` written files, no file whose estimate ends after `CH_STOP_AT=05:50`; holds beefy awake while it runs; one log line per file (`journalctl -u chapters`) |
+| Dry run | `sudo scripts/chapters.py --library --dry-run`: each file with SSD/HDD and est. minutes, then totals (files, hours, nights); from Jellyfin and the SSD branches only, touches no file |
+| Count | `sudo scripts/chapters.py --count`: real files without chapters |
+| Single files | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
+| Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
+| Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import), playing now, Nosferatu; file changed during detection |
+| Estimate | 15 s + 3.0 s per video minute (≤ 1920 wide) or 9.5 s (wider), QSV measured 2026-12-03 |
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |
-| Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none); undo: `mkvpropedit FILE --chapters ""` |
+| Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none), written once, before the first change |
+| Lock | the shared media lock (`/run/lock/beefy-media.lock`) only around the header edit |
+| Install | `sudo install -m 0644 systemd/chapters.service systemd/chapters.timer /etc/systemd/system/ && sudo systemctl daemon-reload` (done 2026-12-03); arm: `sudo systemctl enable --now chapters.timer` |
 | Tests | `python3 tests/test_chapters.py` |
 
 ### Per-request audio and subtitles
