@@ -1074,6 +1074,16 @@ Heist (Spanish, tag `lang-es`) → `English + German + Spanish`; Frieren (Japane
 `lang-ja`) → `English + German + Japanese`. Money Heist and Frieren are in Sonarr
 unmonitored, nothing was grabbed.
 
+### Chapters
+Films and episodes without chapters get unnamed ones at real breaks (Intro Skipper markers + fade-to-black), written into the mkv header; spec [docs/specs/chapters.md](../../docs/specs/chapters.md). Test run only (5 files, 2026-12-03); the library run waits for the owner.
+
+| | |
+|---|---|
+| Run | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
+| Skips | not mkv, 2+ chapters, hard links (seeding), playing now, Nosferatu |
+| Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none); undo: `mkvpropedit FILE --chapters ""` |
+| Tests | `python3 tests/test_chapters.py` |
+
 ### Per-request audio and subtitles
 
 Tags picked in Seerr (request -> Advanced -> Tags) or set in Radarr/Sonarr. Defined in `scripts/languages.tsv`, created by `scripts/language-policy.sh`. Tags of a request for a title that is already in Radarr/Sonarr are copied over by `scripts/request-tags.sh` (below).
