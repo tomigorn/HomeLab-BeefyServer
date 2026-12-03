@@ -361,11 +361,40 @@ def override_for(overrides, key, entry):
     return True if True in found else False if found else None
 
 
-def classify(titles, overrides, collections, progress, hot, hdd, today, pending=0, plays=None):
-    """The clock of a title starts at its import or the last play by anyone, whichever is later (owner 2026-11-16: watching resets it). pending: HDD bytes of our own deletions still in the 7-day recycle bin (counted as free)."""
+def today_reasons(t, today):
+    return rr.reasons(t.kind, t.year, today.year, t.niche_votes, t.rating, t.votes, t.tags, t.profile)
+
+
+def record_kept(titles, kept, today):
+    """The kept store with every title whose default reasons are non-empty today added once (first day, reasons); unmapped series are left out (their key is not sure)."""
+    out = dict(kept)
+    for t in titles:
+        why = today_reasons(t, today)
+        if why and not t.unmapped and t.key not in out:
+            out[t.key] = {"since": today.isoformat(), "reasons": why}
+    return out
+
+
+def read_kept(path):
+    """({key: {since, reasons}}, problem or None): Keep forever by default once reached (owner 2026-12-03). Missing = empty; there but unreadable = a problem (deletion refused)."""
+    p = pathlib.Path(path)
+    try:
+        data = read_json(p)
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, ValueError) as e:
+        return {}, f"{p.name} unreadable ({type(e).__name__})"
+    if not isinstance(data, dict) or not isinstance(data.get("titles"), dict):
+        return {}, f"{p.name} malformed"
+    return {k: v for k, v in data["titles"].items() if rr.parse_key(k) and isinstance(v, dict) and isinstance(v.get("since"), str)
+            and isinstance(v.get("reasons"), list) and v["reasons"]}, None
+
+
+def classify(titles, overrides, collections, progress, hot, hdd, today, pending=0, plays=None, kept=None):
+    """The clock of a title starts at its import or the last play by anyone, whichever is later (owner 2026-11-16: watching resets it). pending: HDD bytes of our own deletions still in the 7-day recycle bin (counted as free). kept: read_kept, a stored title keeps its stored reasons when today's are empty."""
     entries, anchors = {}, {}
     for t in titles:
-        why = rr.reasons(t.kind, t.year, today.year, t.niche_votes, t.rating, t.votes, t.tags, t.profile)
+        why = today_reasons(t, today) or list(((kept or {}).get(t.key) or {}).get("reasons") or [])
         played = (plays or {}).get(t.key)
         played_on = played.astimezone(TZ).date() if played else None
         anchor = max(t.imported, played_on) if played_on else t.imported
@@ -854,7 +883,11 @@ def main(argv=None):
     if not ok:
         problems.append("Collections store unreadable")
     gone = read_gone(state / "retention-gone.json")
-    entries = classify(lib.titles, overrides, collections, progress, hot, hdd, now.date(), recycle_pending(gone, now.date()), played)
+    kept_file = state / "retention-kept.json"
+    kept, kept_problem = read_kept(kept_file)
+    if kept_problem:
+        problems.append(kept_problem)
+    entries = classify(lib.titles, overrides, collections, progress, hot, hdd, now.date(), recycle_pending(gone, now.date()), played, kept)
     promote = promotions(lib.titles, plays, hot)
     switch = Switch.from_env(env)
     doc = document(entries, promote, now, switch, hdd, lib.skipped, summary(entries, overrides, now.date(), switch.since), problems)
@@ -877,6 +910,11 @@ def main(argv=None):
     write_atomic(env.get("RT_OUT", "/srv/appdata/indexer-bar/retention.json"), doc)
     if not keep_problem and not lost:
         write_atomic(count_file, {"records": keep_records(overrides)})
+    if not kept_problem:
+        new = record_kept(lib.titles, kept, now.date())
+        if new != kept:
+            write_atomic(kept_file, {"titles": new})
+            say(f"retention: {len(new) - len(kept)} titles newly stored as Keep forever ({len(new)} stored)")
     soon = update_soon(entries, overrides, now.date(), switch.since, read_state(state / "retention-soon.json"))
     write_atomic(state / "retention-soon.json", soon)
     night_file = state / "retention-night.json"

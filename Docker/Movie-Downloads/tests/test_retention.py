@@ -434,6 +434,94 @@ class KeepStore(unittest.TestCase):
             self.assertIsNotNone(rt.read_overrides(self.p)[1], bad)
 
 
+class KeptStore(unittest.TestCase):
+    """Keep forever by default, once reached, is stored (owner 2026-12-03): a title stays kept when its reasons vanish later (e.g. its IMDb rating drops)."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.p = pathlib.Path(self.tmp.name, "retention-kept.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_stored_key_stays_keep_when_its_reasons_vanish(self):
+        lib = library()
+        kept = {"movie/1001": {"since": "2026-11-20", "reasons": ["goated"]}}
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), TODAY, kept=kept)
+        self.assertEqual((e["movie/1001"]["default"], e["movie/1001"]["reasons"]), (True, ["goated"]))
+        self.assertTrue(rt.rr.effective(e["movie/1001"], None, TODAY)["keep"])
+        self.assertEqual(e["tv/2001"]["default"], False)
+
+    def test_new_keep_forever_titles_are_stored_once_with_date_and_reasons(self):
+        lib = library()
+        old = {"movie/1002": {"since": "2026-11-20", "reasons": ["old"]}}
+        got = rt.record_kept(lib.titles, old, TODAY)
+        self.assertEqual(got["movie/1002"], {"since": "2026-11-20", "reasons": ["old"]})
+        self.assertEqual(got["movie/1003"], {"since": "2026-12-20", "reasons": ["goated"]})
+        self.assertEqual(set(got), {"movie/1002", "movie/1003", "movie/653", "movie/1005", "movie/1006"})
+
+    def test_unmapped_series_are_not_stored(self):
+        lib = library()
+        for t in lib.titles:
+            if t.key == "tv/2005":
+                t.year = 1990
+        self.assertNotIn("tv/2005", rt.record_kept(lib.titles, {}, TODAY))
+
+    def test_missing_is_empty_unreadable_is_a_problem(self):
+        self.assertEqual(rt.read_kept(self.p), ({}, None))
+        for bad in ("{", json.dumps([1]), json.dumps({"titles": [1]})):
+            self.p.write_text(bad)
+            out, problem = rt.read_kept(self.p)
+            self.assertEqual(out, {})
+            self.assertIn("retention-kept.json", problem, bad)
+        self.p.write_text(json.dumps({"titles": {"movie/1": {"since": "2026-12-01", "reasons": ["old"]}, "bad": {}, "movie/2": {"reasons": "old"}}}))
+        self.assertEqual(rt.read_kept(self.p), ({"movie/1": {"since": "2026-12-01", "reasons": ["old"]}}, None))
+
+    def run_main(self, *args):
+        """main() against fakes: the state dir is self.tmp, the HDD mounted, the APIs fake."""
+        env = {"RT_STATE": self.tmp.name, "RT_OUT": str(pathlib.Path(self.tmp.name, "out.json")), "RT_KEEP": str(pathlib.Path(self.tmp.name, "keep.json")),
+               "RT_COLLECTIONS": str(pathlib.Path(self.tmp.name, "lists.json")), "HOT": self.tmp.name}
+        pathlib.Path(env["RT_COLLECTIONS"]).write_text(json.dumps({"lists": []}))
+        return main_with_fakes(env, list(args))
+
+    def test_dry_run_writes_nothing_a_real_run_stores_the_keys(self):
+        self.run_main("--dry-run")
+        self.assertFalse(self.p.exists())
+        self.run_main()
+        self.assertIn("movie/1003", rt.read_kept(self.p)[0])
+
+    def test_an_unreadable_store_is_a_problem_and_never_overwritten(self):
+        self.p.write_text("{")
+        self.run_main()
+        self.assertEqual(self.p.read_text(), "{")
+        self.assertTrue(any("retention-kept.json" in p for p in json.loads(pathlib.Path(self.tmp.name, "out.json").read_text())["problems"]))
+
+
+def main_with_fakes(env, argv, logs=None, **patches):
+    """Runs rt.main with fake APIs, an always-mounted HDD and a synced clock; patches: module attributes to swap for the run; logs: collects the printed lines."""
+    lib = library()
+    fakes = {"hdd_usage": lambda path: (100, 10), "arr_key": lambda path: "k", "api": lambda base, headers: jellyfin(), "timedatectl": lambda: "yes",
+             "seerr_media": lambda call: SEERR, "collect": lambda apis, rows: lib, "print": lambda *a, **k: (logs if logs is not None else []).append(" ".join(map(str, a))),
+             **patches}
+    saved = {k: getattr(rt, k) for k in fakes if hasattr(rt, k)}
+    keyfile = pathlib.Path(env["RT_STATE"], "key")
+    keyfile.write_text("k")
+    old_env = os.environ.copy()
+    os.environ.clear()
+    os.environ.update({"RT_JF_KEY": str(keyfile), "RT_SEERR_KEY": str(keyfile), **env})
+    for k, v in fakes.items():
+        setattr(rt, k, v)
+    try:
+        return rt.main(argv)
+    finally:
+        os.environ.clear()
+        os.environ.update(old_env)
+        for k in fakes:
+            if k in saved:
+                setattr(rt, k, saved[k])
+            else:
+                delattr(rt, k)
+
+
 class Soon(unittest.TestCase):
     def test_first_leaving_soon_day_kept_reset_by_postponement_change_or_keep(self):
         e = {"movie/1": {"due": "2026-12-24", "default": False, "postponed": None}, "movie/2": {"due": "2027-03-01", "default": False, "postponed": None},
