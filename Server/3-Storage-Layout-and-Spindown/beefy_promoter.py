@@ -21,6 +21,17 @@ WHAT IS DELIBERATELY NOT BUILT
     Wire the trigger once Jellyfin runs - this service is the thing it calls.
 
     Until then POST /promote is useful on its own: "I'm watching this tonight".
+    The nightly retention-delete run (04:31) calls it for the seasons of series played in the last 24 h.
+
+TIER RULE
+    Judged by the video files only: cold when at least one video is only on the HDD,
+    "already hot" when all are on an SSD. A demoted season keeps its sidecars on the SSD;
+    own phone versions (`… - Phone 1080p.mkv`) stay on the HDD on purpose and never count.
+
+KEEP AWAKE
+    While a copy is queued or running it holds beefy awake as `beefy-keep-awake on promoter`
+    (its own hold, never the shared /run/beefy-keep-awake), released when the queue is empty,
+    after a failed copy and on exit (the unit's ExecStopPost covers a crash).
 
 Endpoints
     POST /promote   {"path": "media/movies/Dune"}      explicit
@@ -28,16 +39,19 @@ Endpoints
     GET  /status    queue, in-flight, recent history
     GET  /health
 """
+import atexit
 import json
 import os
 import re
+import signal
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 POOL = os.environ.get("POOL", "/srv/video")
 HOT = os.environ.get("HOT", "/srv/.disks/ssd-hot /srv/.disks/ssd-hot2")  # space-separated hot branches
@@ -55,6 +69,13 @@ MAX_PER_HOUR = int(os.environ.get("MAX_PER_HOUR", "6"))
 # Promotions run ONE at a time on purpose: two concurrent 50 GB copies would halve
 # each other's throughput and leave both unfinished when play starts.
 DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
+# While a copy is queued or running beefy is held awake under its own holder (Server/9-Night-Schedule: beefy-keep-awake on <holder>), never the shared file.
+HOLD_CMD = os.environ.get("HOLD_CMD", "/usr/local/sbin/beefy-keep-awake")
+HOLD_NAME = os.environ.get("HOLD_NAME", "promoter")
+# The video files tier-move moves (its MEDIA_EXT); sidecars stay on the SSD and never decide the tier.
+# Own phone versions live on the HDD on purpose (Movie-Downloads README "Phone versions"): they never make a title cold.
+PHONE = re.compile(r" - Phone \d+p\.[^./]+$")
+VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts", ".mov", ".wmv", ".flv", ".webm", ".iso", ".mpg", ".mpeg"}
 
 
 def log(msg):
@@ -90,21 +111,54 @@ def safe_relpath(raw):
     return rel
 
 
+def videos(branch, rel):
+    """Relative paths of the video files under branch/rel (a file or a folder); dot names are copies in progress."""
+    base = os.path.join(branch, rel)
+    if os.path.isfile(base):
+        found = [base]
+    else:
+        found = [os.path.join(d, f) for d, _, files in os.walk(base) for f in files]
+    return {os.path.relpath(f, branch) for f in found
+            if not os.path.basename(f).startswith(".") and os.path.splitext(f)[1].lower() in VIDEO and not PHONE.search(f)}
+
+
 def tier_of(rel):
-    """'hot', 'cold', 'both' or None - which branch actually holds this path."""
-    on_hot = any(os.path.exists(os.path.join(h, rel)) for h in HOT.split())
-    on_cold = os.path.exists(os.path.join(COLD, rel))
-    if on_hot and on_cold:
-        return "both"
-    if on_hot:
-        return "hot"
-    if on_cold:
+    """'cold' when at least one video file is only on the HDD, 'hot' when all are on an SSD, None without video files. Sidecars left on the SSD by a demote do not count."""
+    hot = set().union(*(videos(h, rel) for h in HOT.split()))
+    cold = videos(COLD, rel)
+    if cold - hot:
         return "cold"
-    return None
+    return "hot" if hot else None
+
+
+class Hold:
+    """beefy-keep-awake on|off <name>: an own hold, so the shared /run/beefy-keep-awake of sessions is never touched. A failing call is logged, never fatal."""
+
+    def __init__(self, cmd=HOLD_CMD, name=HOLD_NAME):
+        if not name:
+            raise ValueError("a hold needs its own name")
+        self.cmd, self.name = cmd, name
+
+    def _run(self, what):
+        try:
+            p = subprocess.run([self.cmd, what, self.name], capture_output=True, text=True, timeout=30)
+            if p.returncode != 0:
+                log(f"keep-awake {what} {self.name} failed: {(p.stderr or p.stdout).strip()}")
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"keep-awake {what} {self.name} failed: {e}")
+
+    def on(self):
+        self._run("on")
+
+    def off(self):
+        self._run("off")
 
 
 class Promoter:
-    def __init__(self):
+    def __init__(self, hold=None):
+        self.hold = hold or Hold()
+        self.held = False
+        self.hold_lock = threading.Lock()
         self.q = deque()
         self.queued = set()
         self.inflight = None
@@ -125,8 +179,8 @@ class Promoter:
         with self.lock:
             tier = tier_of(rel)
             if tier is None:
-                return False, "not found on either branch"
-            if tier in ("hot", "both"):
+                return False, "not found on either branch (no video files)"
+            if tier == "hot":
                 return False, "already hot"
             if rel in self.queued or rel == self.inflight:
                 return False, "already queued"
@@ -137,8 +191,25 @@ class Promoter:
                 return False, f"rate limited ({MAX_PER_HOUR}/hour)"
             self.q.append(rel)
             self.queued.add(rel)
+        self._sync_hold()
         self.wake.set()
         return True, "queued"
+
+    def _sync_hold(self):
+        """Hold beefy awake exactly while something is queued or copying; the state is read inside hold_lock, so the last call always matches it."""
+        with self.hold_lock:
+            with self.lock:
+                want = bool(self.q) or self.inflight is not None
+            if want != self.held:
+                (self.hold.on if want else self.hold.off)()
+                self.held = want
+
+    def release(self):
+        """On exit: drop the hold whatever is still queued."""
+        with self.hold_lock:
+            if self.held:
+                self.hold.off()
+                self.held = False
 
     def _worker(self):
         while True:
@@ -152,7 +223,14 @@ class Promoter:
                     rel = self.q.popleft()
                     self.queued.discard(rel)
                     self.inflight = rel
-                self._promote(rel)
+                try:
+                    self._promote(rel)
+                except Exception as e:
+                    log(f"promote: error {rel}: {type(e).__name__}: {e}")
+                    with self.lock:
+                        self.recent.append((time.time(), rel, "error"))
+                        self.inflight = None
+            self._sync_hold()
 
     def _promote(self, rel):
         started = time.time()
@@ -265,6 +343,9 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     log(f"beefy-promoter v{VERSION} start: listen={LISTEN_HOST}:{LISTEN_PORT} "
         f"dry_run={DRY_RUN} dedupe={DEDUPE_SECONDS}s max_per_hour={MAX_PER_HOUR}")
+    PROMOTER.hold.off()
+    atexit.register(PROMOTER.release)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
 
 
