@@ -1,0 +1,20 @@
+[Unit]
+Description=PGS subtitles to checked SRT, then remux without PGS: library run 22:15-01:45, one file at a time (README PGS subtitles)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+After=docker.service
+
+[Service]
+# root for docker and the file owners; Tesseract runs as nobody without network or capabilities, read-only; each file takes the media lock
+Type=oneshot
+# Skipped for the night while an upscale conversion runs (both CPU-heavy).
+ExecCondition=/bin/sh -c '! systemctl is-active -q upscale.service'
+# Own keep-awake hold while running; other holds stay.
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on pgs-subtitles
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/pgs-subtitles.py library --until 01:45
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off pgs-subtitles
+TimeoutStartSec=4h
+# Lowest priority, streams win; the OCR container itself gets --cpu-shares 2.
+Nice=19
+IOSchedulingClass=idle
+PrivateTmp=true
