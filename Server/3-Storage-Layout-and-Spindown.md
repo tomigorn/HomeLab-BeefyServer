@@ -369,7 +369,9 @@ entries. Prevent it:
 |---|---|
 | Engine | `beefy_promoter.py`, service `beefy-promoter`, loopback `127.0.0.1:9002`, armed (`DRY_RUN=0` in `/etc/beefy-promoter.conf`) |
 | Caller | retention-delete 04:31 (`Docker/Movie-Downloads/README.md` "Storage retention"): the season played in the last 24 h and the next, series only, none after 04:40, waits for the copies until 04:44 |
-| Refused | a folder already on the SSD or on both disks (`both`; the mover leaves sidecars on the SSD), rate limit 6/h, same path within 1 h |
+| Tier | by the video files (tier-move's list): cold when one video is only on the HDD, "already hot" when all are on an SSD; sidecars the mover left on the SSD and own phone versions (`… - Phone 1080p.mkv`, kept on the HDD on purpose) don't count; `tier-move promote` copies only the cold videos and leaves both where they are |
+| Refused | all videos already on an SSD, no video files, rate limit 6/h, same path within 1 h |
+| Keep awake | while a copy is queued or running: `beefy-keep-awake on promoter` (own hold, never the shared file), off when the queue is empty, after a failed copy and on exit (`ExecStopPost` for a crash) |
 | Not built | the detail-view trigger below; films are never promoted |
 
 The naive "stream from HDD while copying to SSD" does **not** spin the drive down mid-film:
