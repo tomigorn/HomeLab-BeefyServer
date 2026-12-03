@@ -320,7 +320,75 @@ SUN = datetime.date(2026, 12, 6)
 
 def at(day, hhmm):
     h, m = map(int, hhmm.split(":"))
-    return datetime.datetime.combine(day, datetime.time(h, m))
+    return datetime.datetime.combine(day, datetime.time(h, m), tzinfo=ch.TZ)
+
+
+SPRING = datetime.date(2027, 3, 28)   # 02:00 -> 03:00
+AUTUMN = datetime.date(2027, 10, 31)  # 03:00 -> 02:00
+
+
+class Dst(unittest.TestCase):
+    def night(self, day):
+        now = at(day, "01:55")
+        clock = Clock(now.timestamp())
+        deadline = ch.window_deadline(now)
+
+        def handle(f):
+            clock.t += f["est"]
+            return {"path": f["path"], "starts": [0, 1]}
+        results, _ = ch.run_library([lib_file(f"/f{i}", est=1800) for i in range(10)], handle, clock, deadline, lambda: None, lambda: True, lambda s: None)
+        return now, deadline, clock.t, len(results)
+
+    def test_spring_night_is_one_real_hour(self):
+        now, deadline, end, n = self.night(SPRING)
+        self.assertEqual(deadline - now.timestamp(), 3600)
+        self.assertEqual(n, 2)
+        self.assertLessEqual(datetime.datetime.fromtimestamp(end, ch.TZ).strftime("%H:%M"), "03:55")
+
+    def test_autumn_night_is_three_real_hours(self):
+        now, deadline, end, n = self.night(AUTUMN)
+        self.assertEqual(deadline - now.timestamp(), 3 * 3600)
+        self.assertEqual(n, 6)
+        self.assertEqual(datetime.datetime.fromtimestamp(end, ch.TZ).strftime("%H:%M"), "03:55")
+
+    def test_naive_time_is_taken_as_zurich(self):
+        self.assertEqual(ch.window_deadline(datetime.datetime(2027, 3, 28, 1, 55)) - at(SPRING, "01:55").timestamp(), 3600)
+
+    def test_outside_the_windows_no_deadline(self):
+        self.assertIsNone(ch.window_deadline(at(AUTUMN, "04:00")))
+
+
+class JellyfinReady(unittest.TestCase):
+    def wait(self, answers, deadline=10**6):
+        clock, calls = Clock(), []
+
+        def ping():
+            calls.append(clock.t)
+            a = next(answers)
+            if a is not True:
+                raise a
+
+        def sleep(sec):
+            clock.t += sec
+        return ch.wait_for_jellyfin(ping, clock, sleep, deadline), calls
+
+    def test_answers_at_once(self):
+        ok, calls = self.wait(iter([True]))
+        self.assertEqual((ok, len(calls)), (True, 1))
+
+    def test_waits_after_the_wake_until_it_answers(self):
+        ok, calls = self.wait(iter([ch.ToolError("refused"), OSError("reset"), True]))
+        self.assertEqual((ok, len(calls)), (True, 3))
+
+    def test_gives_up_after_five_minutes(self):
+        ok, calls = self.wait(iter([ch.ToolError("refused")] * 1000))
+        self.assertFalse(ok)
+        self.assertLessEqual(calls[-1], 300)
+
+    def test_never_past_the_deadline(self):
+        ok, calls = self.wait(iter([ch.ToolError("refused")] * 1000), deadline=60)
+        self.assertFalse(ok)
+        self.assertLessEqual(calls[-1], 60)
 
 
 class Windows(unittest.TestCase):

@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
 DATA_HOST = os.environ.get("CH_DATA_HOST", "/srv/video")
 BACKUP = pathlib.Path(os.environ.get("CH_BACKUP", "/srv/appdata/chapters/backup"))
@@ -34,6 +35,9 @@ MEDIA_LOCK = os.environ.get("CH_MEDIA_LOCK", "/run/lock/beefy-media.lock")
 # low tariff only (22:00-06:00, all Sunday), around the maintenance window 03:55-04:47, never 02:00-03:00 starts (DST)
 WINDOWS = [("01:55", "03:55"), ("04:47", "05:50")]
 SUNDAY_END = "22:00"
+TZ = ZoneInfo("Europe/Zurich")
+UTC = datetime.timezone.utc
+JELLYFIN_WAIT = 300  # after the 01:50 wake Jellyfin may still be starting
 BUSY_WAIT = 60
 IMPORT_AGE = 3600    # a file changed this recently may still be imported
 RATE_HD = 3.0        # detection seconds per minute of video up to 1920 wide (QSV, measured 2026-12-03)
@@ -276,7 +280,12 @@ def hdd_spinning():
 
 def hhmm(day, text):
     h, m = map(int, text.split(":"))
-    return datetime.datetime.combine(day, datetime.time(h, m))
+    return datetime.datetime.combine(day, datetime.time(h, m), tzinfo=TZ)
+
+
+def zurich(now):
+    """Aware Europe/Zurich time; a naive one is taken as Zurich wall clock."""
+    return now.replace(tzinfo=TZ) if now.tzinfo is None else now.astimezone(TZ)
 
 
 def windows(day):
@@ -287,8 +296,29 @@ def windows(day):
 
 
 def window_end(now):
-    """End of the window now is in, None outside every window."""
-    return next((b for a, b in windows(now.date()) if a <= now < b), None)
+    """End of the window now is in, None outside every window. Compared in UTC: same-zone aware datetimes compare by wall clock."""
+    now = zurich(now)
+    t = now.astimezone(UTC)
+    return next((b for a, b in windows(now.date()) if a.astimezone(UTC) <= t < b.astimezone(UTC)), None)
+
+
+def window_deadline(now):
+    """Epoch seconds of the end of the window now is in (real elapsed time across DST), None outside."""
+    end = window_end(now)
+    return None if end is None else end.timestamp()
+
+
+def wait_for_jellyfin(ping, clock, sleep, deadline, limit=JELLYFIN_WAIT, step=15):
+    """True once ping answers; False after limit seconds or at the deadline."""
+    give_up = min(clock() + limit, deadline)
+    while True:
+        try:
+            ping()
+            return True
+        except (ToolError, OSError):
+            if clock() + step > give_up:
+                return False
+            sleep(step)
 
 
 def busy_reason(now, upscale, watching):
@@ -301,9 +331,11 @@ def busy_reason(now, upscale, watching):
 
 def finish(files, now):
     """(nights, last day) when the files fill the coming windows in order, as the run does; a window already started is skipped."""
+    now = zurich(now)
     i, days, day = 0, set(), now.date()
     while i < len(files) and day < now.date() + datetime.timedelta(days=3650):
         for a, b in windows(day):
+            a, b = a.astimezone(UTC), b.astimezone(UTC)
             if a < now:
                 continue
             t = a
@@ -555,18 +587,25 @@ def watching():
 
 
 def library(dry, qsv):
-    files = ordered(library_candidates(library_items()))
-    now = datetime.datetime.now()
+    now = datetime.datetime.now(TZ)
     if dry:
+        files = ordered(library_candidates(library_items()))
         for line in dry_run_report(files, now):
             print(line)
         print("next: systemctl list-timers chapters.timer   (runs 01:55 and 04:47; log: journalctl -u chapters)")
         return 0
-    end = window_end(now)
-    if end is None:
+    deadline = window_deadline(now)
+    if deadline is None:
         print("outside the chapter windows (01:55-03:55, 04:47-05:50, Sunday 04:47-22:00): nothing to do")
         return 0
-    deadline = time.time() + (end - now).total_seconds()
+    if not wait_for_jellyfin(lambda: jellyfin("GET", "/System/Info/Public"), time.time, time.sleep, deadline):
+        print(f"Jellyfin did not answer within {JELLYFIN_WAIT // 60} min: nothing done, next window tries again", flush=True)
+        return 0
+    try:
+        files = ordered(library_candidates(library_items()))
+    except (ToolError, OSError, StopIteration, KeyError) as e:
+        print(f"Jellyfin library list failed: {e}; nothing done, next window tries again", flush=True)
+        return 1
     image = jellyfin_image()
 
     def one(f):
@@ -576,7 +615,7 @@ def library(dry, qsv):
             r = {"path": f["path"], "error": str(e)}
         print(log_line(r), flush=True)
         return r
-    busy = lambda: busy_reason(datetime.datetime.now(), upscale_running(), datetime.datetime.now().weekday() == 6 and watching())
+    busy = lambda: busy_reason(datetime.datetime.now(TZ), upscale_running(), datetime.datetime.now(TZ).weekday() == 6 and watching())
     results, why = run_library(files, one, time.time, deadline, busy, hdd_spinning)
     done = sum(1 for r in results if r.get("starts") and not r.get("skip") and not r.get("error"))
     print(f"stopped: {why}; {done} written, {len(results) - done} skipped or failed, {len(files) - len(results)} left", flush=True)
