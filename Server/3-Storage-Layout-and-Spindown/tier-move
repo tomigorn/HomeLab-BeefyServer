@@ -116,8 +116,10 @@ if [ "$ALL_FILES" -eq 1 ]; then
     mapfile -d '' FILES < <(for b in "${SRCS[@]}"; do find "$b/$REL" -xdev -type f -print0 2>/dev/null; done)
     echo; echo "  selecting ALL regular files (--all)"
 else
+    # promote: own phone versions stay on the HDD on purpose (Movie-Downloads README "Phone versions")
+    PHONE_RX=$([ "$ACTION" = promote ] && echo '.* - Phone [0-9]+p\.[^./]+' || echo '$^')
     mapfile -d '' FILES < <(for b in "${SRCS[@]}"; do find "$b/$REL" -xdev -type f -regextype posix-extended \
-                                 -iregex ".*\.($MEDIA_EXT)$" -print0 2>/dev/null; done)
+                                 -iregex ".*\.($MEDIA_EXT)$" ! -regex "$PHONE_RX" -print0 2>/dev/null; done)
     echo; echo "  selecting media files only; sidecars stay on the SSD (storage doc §5)"
 fi
 
