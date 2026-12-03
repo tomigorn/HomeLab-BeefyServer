@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""scripts/pgs-subtitles.py: track selection (text twin, OCR, forced, skips), SRT naming, the automatic SRT check, PGS decoding, Tesseract TSV, SRT output, the remux verification.
+Usage: python3 tests/test_pgs_subtitles.py"""
+import importlib.util
+import pathlib
+import struct
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("pgs", ROOT / "scripts" / "pgs-subtitles.py")
+pgs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pgs)
+
+STEM = "/srv/video/media/movies/Film (2020) [tmdbid-1]/Film (2020) [tmdbid-1] - [Bluray-1080p]"
+MKV = STEM + ".mkv"
+
+
+def sub(i, lang, codec="HDMV/PGS", forced=False, name=""):
+    return {"id": i, "type": "subtitles", "codec": codec, "properties": {"language": lang, "forced_track": forced, "track_name": name, "codec_id": {"HDMV/PGS": "S_HDMV/PGS", "SubRip/SRT": "S_TEXT/UTF8", "SubStationAlpha": "S_TEXT/ASS", "VobSub": "S_VOBSUB"}[codec]}}
+
+
+def info(*subs):
+    return {"tracks": [{"id": 0, "type": "video", "codec": "HEVC", "properties": {"uid": 1, "codec_id": "V_MPEGH/ISO/HEVC", "pixel_dimensions": "1920x1080", "language": "und"}},
+                       {"id": 1, "type": "audio", "codec": "DTS", "properties": {"uid": 2, "codec_id": "A_DTS", "language": "eng", "audio_channels": 6, "default_track": True}},
+                       *subs], "container": {"properties": {"duration": 3_600_000_000_000}}}
+
+
+def run_plan(mkv_info, externals=(), path=MKV, tmdb="1", nlink=1, playing=False):
+    return pgs.plan(path, pgs.parse_tracks(mkv_info), list(externals), tmdb, nlink, playing)
+
+
+def ops(p):
+    return [(t["id"], t["op"], t.get("srt")) for t in p["tracks"]]
+
+
+class Selection(unittest.TestCase):
+    def test_embedded_text_twin_drops_without_ocr(self):
+        p = run_plan(info(sub(2, "ger"), sub(3, "ger", "SubRip/SRT")))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_twin_matches_both_code_families(self):
+        p = run_plan(info(sub(2, "deu"), sub(3, "ger", "SubStationAlpha")))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_external_twin_drops_without_ocr(self):
+        p = run_plan(info(sub(2, "eng")), [STEM + ".en.srt"])
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_external_forced_is_no_twin_of_a_full_track(self):
+        p = run_plan(info(sub(2, "eng")), [STEM + ".en.forced.srt"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
+
+    def test_external_forced_twin_of_a_forced_track(self):
+        p = run_plan(info(sub(2, "eng", forced=True)), [STEM + ".en.forced.srt"])
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_picture_external_is_no_twin(self):
+        p = run_plan(info(sub(2, "eng")), [STEM + ".en.sub", STEM + ".en.idx", STEM + ".en.sup"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
+
+    def test_no_twin_is_ocred(self):
+        p = run_plan(info(sub(2, "ger"), sub(3, "eng")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.srt"), (3, "ocr", STEM + ".en.srt")])
+
+    def test_other_language_text_is_no_twin(self):
+        p = run_plan(info(sub(2, "ger"), sub(3, "eng", "SubRip/SRT")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.srt")])
+
+    def test_forced_flag_kept_and_full_text_is_no_twin(self):
+        p = run_plan(info(sub(2, "ger", forced=True), sub(3, "ger"), sub(4, "ger", "SubRip/SRT")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.forced.srt"), (3, "drop", None)])
+        self.assertTrue(p["tracks"][0]["forced"])
+
+    def test_forced_text_twin_of_forced_picture(self):
+        p = run_plan(info(sub(2, "ger", forced=True), sub(3, "ger", "SubRip/SRT", forced=True)))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_vobsub_left_alone(self):
+        p = run_plan(info(sub(2, "ger", "VobSub"), sub(3, "eng")))
+        self.assertEqual(ops(p), [(3, "ocr", STEM + ".en.srt")])
+
+    def test_no_picture_track_is_a_skip(self):
+        self.assertEqual(run_plan(info(sub(2, "ger", "SubRip/SRT")))["action"], "skip")
+
+    def test_test_film_by_tmdb_skipped(self):
+        p = run_plan(info(sub(2, "ger")), tmdb="653")
+        self.assertEqual((p["action"], p["reason"]), ("skip", "test film Nosferatu"))
+
+    def test_test_film_by_path_skipped(self):
+        p = run_plan(info(sub(2, "ger")), path="/srv/video/media/movies/Nosferatu (1922) [tmdbid-653]/Nosferatu.mkv", tmdb=None)
+        self.assertEqual(p["reason"], "test film Nosferatu")
+
+    def test_seeding_hard_links_skipped(self):
+        p = run_plan(info(sub(2, "ger")), nlink=2)
+        self.assertEqual((p["action"], p["reason"]), ("skip", "still seeding (hard links), later"))
+
+    def test_playing_file_skipped(self):
+        p = run_plan(info(sub(2, "ger")), playing=True)
+        self.assertEqual((p["action"], p["reason"]), ("skip", "playing right now, later"))
+
+    def test_not_mkv_skipped(self):
+        self.assertEqual(run_plan(info(sub(2, "ger")), path=STEM + ".mp4")["reason"], "not mkv")
+
+
+class Naming(unittest.TestCase):
+    def test_two_letter_code_like_bazarr(self):
+        self.assertEqual(pgs.srt_name(MKV, "ger", False, set()), STEM + ".de.srt")
+        self.assertEqual(pgs.srt_name(MKV, "fre", True, set()), STEM + ".fr.forced.srt")
+
+    def test_three_letter_code_without_a_two_letter_one(self):
+        self.assertEqual(pgs.srt_name(MKV, "fil", False, set()), STEM + ".fil.srt")
+
+    def test_second_track_of_a_language_gets_its_title(self):
+        taken = {STEM + ".en.srt"}
+        self.assertEqual(pgs.srt_name(MKV, "eng", False, taken, "Signs / Songs"), STEM + ".en.signs-songs.srt")
+        self.assertEqual(pgs.srt_name(MKV, "eng", True, {STEM + ".en.forced.srt"}, "", 2), STEM + ".en.track2.forced.srt")
+
+    def test_existing_file_never_reused(self):
+        taken = {STEM + ".en.srt", STEM + ".en.sdh.srt"}
+        self.assertEqual(pgs.srt_name(MKV, "eng", False, taken, "SDH", 7), STEM + ".en.track7.srt")
+
+    def test_plan_names_dont_collide(self):
+        p = run_plan(info(sub(2, "eng", name="Dialogue"), sub(3, "eng", name="Signs / Songs")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt"), (3, "ocr", STEM + ".en.signs-songs.srt")])
+
+    def test_sdh_track_named_after_a_plain_one(self):
+        p = run_plan(info(sub(2, "eng", name="English SDH"), sub(3, "eng", name="English")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.sdh.srt"), (3, "ocr", STEM + ".en.srt")])
+
+
+def ev(start, end):
+    return {"start": start, "end": end}
+
+
+def cue(start, end, text, conf=92.0):
+    return {"start": start, "end": end, "text": text, "conf": conf}
+
+
+EVENTS = [ev(i * 5.0, i * 5.0 + 3.0) for i in range(40)]
+GOOD = [cue(e["start"], e["end"], f"Line number {i}, all fine.") for i, e in enumerate(EVENTS)]
+
+
+class Check(unittest.TestCase):
+    def test_good_ocr_passes(self):
+        r = pgs.check(EVENTS, GOOD)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["reasons"], [])
+
+    def test_low_confidence_fails(self):
+        r = pgs.check(EVENTS, [dict(c, conf=55.0) for c in GOOD])
+        self.assertFalse(r["ok"])
+        self.assertIn("confidence", r["reasons"][0])
+
+    def test_missing_lines_fail(self):
+        r = pgs.check(EVENTS, GOOD[:30])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("lines" in x for x in r["reasons"]), r)
+
+    def test_short_timing_coverage_fails(self):
+        r = pgs.check(EVENTS, [dict(c, end=c["start"] + 1.0) for c in GOOD])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("timing" in x for x in r["reasons"]), r)
+
+    def test_garbage_characters_fail(self):
+        bad = [dict(c, text="Th|s ~~ {is} @@ \\\\ ¤") if i % 3 == 0 else c for i, c in enumerate(GOOD)]
+        r = pgs.check(EVENTS, bad)
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("garbage" in x for x in r["reasons"]), r)
+
+    def test_accents_quotes_and_notes_are_no_garbage(self):
+        text = "Größe, déjà-vu… „Ja“ – «non» ¿Qué? ♪ la la ♪ 100% <i>"
+        self.assertEqual(pgs.garbage_ratio(text.replace("<i>", "")), 0.0)
+
+    def test_empty_track_fails(self):
+        self.assertFalse(pgs.check([], [])["ok"])
+
+
+def seg(kind, pts, payload):
+    return b"PG" + struct.pack(">IIBH", pts, 0, kind, len(payload)) + payload
+
+
+def rle(rows):
+    out = bytearray()
+    for row in rows:
+        for color in row:
+            out += bytes([color]) if color else b"\x00\x01"
+        out += b"\x00\x00"
+    return bytes(out)
+
+
+def display_set(pts, comp, objects, palette=None, ods=None):
+    pcs = struct.pack(">HHBHBBBB", 1920, 1080, 0x10, comp, 0x80 if palette else 0, 0, 0, len(objects))
+    for oid, x, y in objects:
+        pcs += struct.pack(">HBBHH", oid, 0, 0, x, y)
+    out = seg(0x16, pts, pcs)
+    if palette:
+        out += seg(0x14, pts, b"\x00\x00" + b"".join(struct.pack(">BBBBB", i, y, cr, cb, a) for i, (y, cr, cb, a) in palette.items()))
+    for oid, rows in (ods or {}).items():
+        data = rle(rows)
+        body = struct.pack(">HBB", oid, 0, 0xC0) + struct.pack(">I", len(data) + 4)[1:] + struct.pack(">HH", len(rows[0]), len(rows)) + data
+        out += seg(0x15, pts, body)
+    return out + seg(0x80, pts, b"")
+
+
+SUP = (display_set(90000 * 2, 1, [(0, 100, 900)], {1: (235, 128, 128, 255), 2: (16, 128, 128, 255)}, {0: [[1, 2, 0], [0, 1, 1]]})
+       + display_set(90000 * 4, 2, [])
+       + display_set(90000 * 10, 3, [(0, 100, 900), (1, 100, 950)], None, {0: [[1, 1]], 1: [[2]]})
+       + display_set(int(90000 * 12.5), 4, []))
+
+
+class Decode(unittest.TestCase):
+    def test_rle_forms(self):
+        data = b"\x05" + b"\x00\x03" + b"\x00\x41\x02" + b"\x00\x82\x07" + b"\x00\xc1\x01\x09" + b"\x00\x00"
+        self.assertEqual(pgs.rle_decode(data, 1 + 3 + 258 + 2 + 257, 1), bytes([5]) + bytes(3 + 258) + bytes([7, 7]) + bytes([9]) * 257)
+
+    def test_events_and_timing(self):
+        evs = pgs.sup_events(SUP)
+        self.assertEqual([(e["start"], e["end"]) for e in evs], [(2.0, 4.0), (10.0, 12.5)])
+
+    def test_bright_text_dark_on_white(self):
+        e = pgs.sup_events(SUP)[0]
+        w, h, px = e["image"]
+        self.assertEqual((w, h), (3 + 2 * pgs.PAD, 2 + 2 * pgs.PAD))
+        row = px[pgs.PAD * w: pgs.PAD * w + w]
+        # white fill becomes ink, black outline and transparent pixels become paper
+        self.assertLess(row[pgs.PAD], 40)
+        self.assertGreater(row[pgs.PAD + 1], 200)
+        self.assertEqual(row[pgs.PAD + 2], 255)
+
+    def test_objects_composed_at_their_positions(self):
+        w, h, _ = pgs.sup_events(SUP)[1]["image"]
+        self.assertEqual((w, h), (2 + 2 * pgs.PAD, 51 + 2 * pgs.PAD))
+
+    def test_pgm(self):
+        self.assertEqual(pgs.pgm((2, 1, b"\x00\xff")), b"P5\n2 1\n255\n\x00\xff")
+
+
+TSV = """level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
+1\t1\t0\t0\t0\t0\t0\t0\t100\t40\t-1\t
+5\t1\t1\t1\t1\t1\t0\t0\t10\t10\t96.5\tHello
+5\t1\t1\t1\t1\t2\t0\t0\t10\t10\t90.0\tthere,
+5\t1\t1\t1\t2\t1\t0\t0\t10\t10\t80.0\tfriend.
+1\t2\t0\t0\t0\t0\t0\t0\t100\t40\t-1\t
+1\t3\t0\t0\t0\t0\t0\t0\t100\t40\t-1\t
+5\t3\t1\t1\t1\t1\t0\t0\t10\t10\t70.0\tBye
+"""
+
+
+class Tesseract(unittest.TestCase):
+    def test_pages_lines_and_confidence(self):
+        pages = pgs.parse_tsv(TSV, 3)
+        self.assertEqual([p["text"] for p in pages], ["Hello there,\nfriend.", "", "Bye"])
+        self.assertAlmostEqual(pages[0]["conf"], (96.5 * 5 + 90.0 * 6 + 80.0 * 7) / 18, places=3)
+        self.assertEqual(pages[1]["conf"], 0.0)
+
+    def test_tesseract_language(self):
+        self.assertEqual(pgs.tess_lang("ger"), "deu")
+        self.assertEqual(pgs.tess_lang("chi"), "chi_sim+chi_tra")
+        self.assertEqual(pgs.tess_lang("und"), "eng")
+        self.assertIsNone(pgs.tess_lang("xho"))
+
+
+class Fixups(unittest.TestCase):
+    def test_pipe_is_a_capital_i(self):
+        self.assertEqual(pgs.fix_ocr("And then | ran.\n|'m here, |t's fine"), "And then I ran.\nI'm here, It's fine")
+
+    def test_fixed_text_passes_the_garbage_check(self):
+        cues = [dict(c, text="| think | want to be free.") for c in GOOD]
+        self.assertFalse(pgs.check(EVENTS, cues)["ok"])
+        self.assertTrue(pgs.check(EVENTS, [dict(c, text=pgs.fix_ocr(c["text"])) for c in cues])["ok"])
+
+
+class Srt(unittest.TestCase):
+    def test_format_and_merge_of_repeated_text(self):
+        cues = [cue(1.0, 2.5, "Hi"), cue(2.5, 3.0, "Hi"), cue(3661.25, 3662.0, "Two\nlines"), cue(4000, 4001, "")]
+        self.assertEqual(pgs.srt_text(cues), "1\n00:00:01,000 --> 00:00:03,000\nHi\n\n2\n01:01:01,250 --> 01:01:02,000\nTwo\nlines\n")
+
+
+class Remux(unittest.TestCase):
+    def test_mkvmerge_drops_only_the_given_tracks(self):
+        self.assertEqual(pgs.remux_args("/a/in.mkv", "/a/out.mkv", [3, 5]), ["mkvmerge", "-q", "-o", "/a/out.mkv", "--subtitle-tracks", "!3,5", "/a/in.mkv"])
+
+    def test_verify_passes(self):
+        before = info(sub(2, "ger"), sub(3, "eng", "SubRip/SRT"))
+        after = info(dict(sub(2, "eng", "SubRip/SRT"), id=2))
+        self.assertEqual(pgs.verify(before, after, [2]), [])
+
+    def test_verify_finds_a_picture_track_left(self):
+        before = info(sub(2, "ger"), sub(3, "eng"))
+        after = info(dict(sub(3, "eng"), id=2))
+        self.assertTrue(any("picture" in x for x in pgs.verify(before, after, [2, 3])))
+
+    def test_verify_finds_changed_audio(self):
+        before = info(sub(2, "ger"))
+        after = info()
+        after["tracks"][1]["properties"]["audio_channels"] = 2
+        self.assertTrue(pgs.verify(before, after, [2]))
+
+    def test_verify_finds_lost_duration(self):
+        before = info(sub(2, "ger"))
+        after = info()
+        after["container"]["properties"]["duration"] = 1_000_000_000_000
+        self.assertTrue(pgs.verify(before, after, [2]))
+
+
+class Backup(unittest.TestCase):
+    def test_backup_place_mirrors_the_library(self):
+        self.assertEqual(pgs.backup_dir(MKV), pgs.BACKUP / "movies/Film (2020) [tmdbid-1]/Film (2020) [tmdbid-1] - [Bluray-1080p].mkv")
+        self.assertEqual(pgs.sup_name({"id": 4, "lang": "deu", "forced": True}), "track4.deu.forced.sup")
+
+
+if __name__ == "__main__":
+    unittest.main()
