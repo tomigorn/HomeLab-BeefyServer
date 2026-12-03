@@ -1,0 +1,19 @@
+[Unit]
+Description=Chapters for films and episodes without them: the night run, SSD titles first, HDD titles only while the HDD spins (README Chapters)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+After=docker.service
+
+[Service]
+# root for docker and smartctl; the detection runs as Jellyfin's uid without network or capabilities, the folder read-only; only the header edit takes the media lock
+Type=oneshot
+Environment=CH_STOP_AT=05:50
+Environment=CH_MAX_FILES=30
+# Own keep-awake hold while running; other holds stay.
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on chapters
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/chapters.py --library
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off chapters
+TimeoutStartSec=75min
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=true

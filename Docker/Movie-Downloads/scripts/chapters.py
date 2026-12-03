@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Chapters for films and episodes without them (docs/specs/chapters.md): Intro Skipper segments from Jellyfin + fade-to-black breaks (ffmpeg blackdetect), then gaps over 10 min split at the strongest scene cut with a short silence (scdet + silencedetect, same pass), become unnamed chapters in the mkv header (mkvpropedit), then Jellyfin re-probes the item.
-Skips: not mkv, 2+ chapters, still seeding (hard links), the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed.
-Usage: scripts/chapters.py [--dry-run] [--no-qsv] FILE...   (host paths under /srv/video/media; library-wide mode follows after the test run)"""
+Skips: not mkv, 2+ chapters, still seeding (hard links), imported under an hour ago, playing now, the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed; --restore puts them back.
+Usage:
+  scripts/chapters.py --library [--dry-run]   the night run: SSD titles first, HDD titles only while the HDD spins; at most CH_MAX_FILES files, none that would end after CH_STOP_AT (dry run: the list with SSD/HDD and est. minutes, plus totals; touches no file)
+  scripts/chapters.py --count                 real files without chapters (Jellyfin)
+  scripts/chapters.py --restore FILE...       the file's old chapters back (or none), mtime kept
+  scripts/chapters.py [--dry-run] [--no-qsv] FILE...   single files (host paths under /srv/video/media; one JSON line per file)"""
+import datetime
+import fcntl
 import json
 import os
 import pathlib
@@ -22,6 +28,15 @@ JELLYFIN_KEY = pathlib.Path(os.environ.get("CH_JELLYFIN_KEY", pathlib.Path(__fil
 FFMPEG_USER = os.environ.get("CH_FFMPEG_USER", "65108:1100")
 FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg"
 TEST_FILM_TMDB = "653"
+SSD_BRANCHES = os.environ.get("CH_SSD_BRANCHES", "/srv/.disks/ssd-hot /srv/.disks/ssd-hot2").split()
+HDD_DISK = os.environ.get("CH_HDD_DISK", "/dev/disk/by-id/ata-ST30000NM004K-3RM133_K1S05Y9M")
+MEDIA_LOCK = os.environ.get("CH_MEDIA_LOCK", "/run/lock/beefy-media.lock")
+STOP_AT = os.environ.get("CH_STOP_AT", "05:50")
+MAX_FILES = int(os.environ.get("CH_MAX_FILES", "30"))
+IMPORT_AGE = 3600    # a file changed this recently may still be imported
+RATE_HD = 3.0        # detection seconds per minute of video up to 1920 wide (QSV, measured 2026-12-03)
+RATE_UHD = 9.5       # wider than 1920
+OVERHEAD = 15        # container start, header edit, Jellyfin refresh
 
 MIN_FILE = 600       # shorter files get no chapters
 MIN_GAP = 240        # a black break at least this far from every other chapter
@@ -41,15 +56,21 @@ class ToolError(Exception):
     pass
 
 
-def decide(path, chapters, tmdb, nlink):
+def is_test_film(path, tmdb):
+    return str(tmdb or "") == TEST_FILM_TMDB or f"[tmdbid-{TEST_FILM_TMDB}]" in str(path)
+
+
+def decide(path, chapters, tmdb, nlink, age=None):
     if not str(path).lower().endswith(".mkv"):
         return {"action": "skip", "reason": "not mkv"}
-    if str(tmdb or "") == TEST_FILM_TMDB or f"[tmdbid-{TEST_FILM_TMDB}]" in str(path):
+    if is_test_film(path, tmdb):
         return {"action": "skip", "reason": "test film Nosferatu"}
     if chapters >= 2:
         return {"action": "skip", "reason": f"has {chapters} chapters"}
     if nlink > 1:
         return {"action": "skip", "reason": "still seeding (hard links), later"}
+    if age is not None and age < IMPORT_AGE:
+        return {"action": "skip", "reason": "imported under an hour ago, later"}
     return {"action": "do", "reason": ""}
 
 
@@ -181,14 +202,125 @@ def jellyfin(method, path, body=None):
         raise ToolError(f"Jellyfin {method} {path}: {e}") from None
 
 
+def library_items():
+    admin = next(u["Id"] for u in jellyfin("GET", "/Users") if u["Policy"]["IsAdministrator"])
+    q = urllib.parse.urlencode({"userId": admin, "Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path,Chapters,ProviderIds,MediaStreams"})
+    return jellyfin("GET", f"/Items?{q}")["Items"]
+
+
 def jellyfin_item(host_path):
     jf = "/media/" + str(pathlib.Path(host_path).relative_to(pathlib.Path(DATA_HOST) / "media"))
-    admin = next(u["Id"] for u in jellyfin("GET", "/Users") if u["Policy"]["IsAdministrator"])
-    q = urllib.parse.urlencode({"userId": admin, "Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path,Chapters,ProviderIds"})
-    for it in jellyfin("GET", f"/Items?{q}")["Items"]:
+    for it in library_items():
         if it.get("Path") == jf:
             return it
     raise ToolError(f"not in Jellyfin: {jf}")
+
+
+def real_files(items):
+    return [it for it in items if (it.get("Path") or "").startswith("/media/")]
+
+
+def count(items):
+    real = real_files(items)
+    films = [it for it in real if it.get("Type") == "Movie"]
+    episodes = [it for it in real if it.get("Type") == "Episode"]
+    none = lambda xs: sum(1 for it in xs if not it.get("Chapters"))
+    return {"real": len(real), "without": none(real), "films": len(films), "films_without": none(films), "episodes": len(episodes), "episodes_without": none(episodes)}
+
+
+def video_width(item):
+    return next((s.get("Width") or 0 for s in item.get("MediaStreams") or [] if s.get("Type") == "Video"), 0)
+
+
+def estimate_seconds(runtime, width):
+    return OVERHEAD + runtime / 60 * (RATE_UHD if width > 1920 else RATE_HD)
+
+
+def library_candidates(items):
+    """Jellyfin's view (no disk access): mkv files under /media with at most 1 chapter, never the test film."""
+    out = []
+    for it in real_files(items):
+        path = it["Path"]
+        if not path.lower().endswith(".mkv") or len(it.get("Chapters") or []) > 1 or is_test_film(path, (it.get("ProviderIds") or {}).get("Tmdb")):
+            continue
+        runtime, width = (it.get("RunTimeTicks") or 0) / 1e7, video_width(it)
+        out.append({"path": str(pathlib.Path(DATA_HOST) / path.lstrip("/")), "id": it["Id"], "item": it, "runtime": runtime, "width": width, "est": estimate_seconds(runtime, width)})
+    return out
+
+
+def tier(path):
+    """SSD when the file is on one of the SSD branches; only those are looked at, so the HDD is never touched."""
+    rel = pathlib.Path(path).relative_to(DATA_HOST)
+    return "SSD" if any((pathlib.Path(b) / rel).exists() for b in SSD_BRANCHES) else "HDD"
+
+
+def ordered(cands):
+    files = [dict(c, tier=tier(c["path"])) for c in cands]
+    return sorted(files, key=lambda f: (f["tier"] != "SSD", f["path"]))
+
+
+def hdd_spinning_from(smartctl_out):
+    if re.search(r"(STANDBY|SLEEP) mode", smartctl_out):
+        return False
+    m = re.search(r"Power mode (?:was|is):\s*(\S+)", smartctl_out)
+    return bool(m and m.group(1).upper().startswith(("ACTIVE", "IDLE")))
+
+
+def hdd_spinning():
+    """smartctl -n standby never spins a parked disk up."""
+    r = subprocess.run(["smartctl", "-n", "standby", "-i", HDD_DISK], capture_output=True, text=True)
+    return hdd_spinning_from(r.stdout + r.stderr)
+
+
+def run_library(files, handle, clock, deadline, max_files, hdd_up):
+    """Handles files in order until the cap of written files, the stop time (no file starts whose estimate ends after deadline) or a spun-down HDD. Returns (results, why it stopped)."""
+    results, written = [], 0
+    for f in files:
+        if written >= max_files:
+            return results, f"cap of {max_files} files reached"
+        if clock() + f["est"] > deadline:
+            return results, "stop time: next file would end after it"
+        if f["tier"] == "HDD" and not hdd_up():
+            return results, "HDD spun down, its titles wait"
+        r = handle(f)
+        results.append(r)
+        if r.get("starts") and not r.get("skip") and not r.get("error"):
+            written += 1
+    return results, "list done"
+
+
+def clock_time(sec):
+    m, s = divmod(int(sec), 60)
+    return f"{m}:{s:02d}"
+
+
+def log_line(r):
+    if r.get("error"):
+        return f"error {r['path']}: {r['error']}"
+    if r.get("skip"):
+        return f"skip {r['path']}: {r['skip']}"
+    wall = (r.get("timing") or {}).get("wall")
+    return f"done {r['path']}: {len(r['starts'])} chapters {' '.join(clock_time(t) for t in r['starts'])}" + (f" ({wall:.0f} s)" if wall is not None else "")
+
+
+def nights(files, slot, max_files):
+    n, used, k = 0, None, 0
+    for f in files:
+        if used is None or k >= max_files or used + f["est"] > slot:
+            n, used, k = n + 1, 0, 0
+        used, k = used + f["est"], k + 1
+    return n
+
+
+def dry_run_report(files, slot, max_files):
+    lines = [f"{f['tier']}  {f['est'] / 60:4.1f} min  {f['path']}" for f in files]
+    ssd = [f for f in files if f["tier"] == "SSD"]
+    hdd = [f for f in files if f["tier"] == "HDD"]
+    hours = lambda xs: sum(f["est"] for f in xs) / 3600
+    lines += ["", f"files: {len(files)} (SSD {len(ssd)}, HDD {len(hdd)})",
+              f"est. time: {hours(files):.1f} h (SSD {hours(ssd):.1f} h, HDD {hours(hdd):.1f} h)",
+              f"nights: {nights(files, slot, max_files)} (SSD {nights(ssd, slot, max_files)}) at {max_files} files and {slot / 60:.0f} min per night; HDD titles only on nights the HDD spins"]
+    return lines
 
 
 def playing(item_id):
@@ -285,10 +417,36 @@ def refresh(item_id):
     jellyfin("POST", f"/Items/{item_id}/Refresh?MetadataRefreshMode=FullRefresh&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false")
 
 
-def handle(path, dry, qsv, image):
-    item = jellyfin_item(path)
+class media_lock:
+    """The shared media lock (mover, original-audio, retention): held only for the header edit, not the detection."""
+    def __enter__(self):
+        # read-only: root may not open another user's file in /run/lock for writing (fs.protected_regular)
+        if not os.path.exists(MEDIA_LOCK):
+            pathlib.Path(MEDIA_LOCK).touch()
+        self.f = open(MEDIA_LOCK)
+        for _ in range(120):
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                time.sleep(1)
+        self.f.close()
+        raise ToolError("media lock busy, later")
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def fingerprint(st):
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def handle(path, dry, qsv, image, item=None):
+    item = item or jellyfin_item(path)
     chapters, duration = mkv_info(path)
-    plan = decide(path, chapters, (item.get("ProviderIds") or {}).get("Tmdb"), os.stat(path).st_nlink)
+    st = os.stat(path)
+    plan = decide(path, chapters, (item.get("ProviderIds") or {}).get("Tmdb"), st.st_nlink, time.time() - st.st_mtime)
     if plan["action"] == "skip":
         return {"path": path, "skip": plan["reason"]}
     if playing(item["Id"]):
@@ -303,19 +461,97 @@ def handle(path, dry, qsv, image):
         out["skip"] = "no breaks found"
         return out
     if not dry:
-        out["backup"] = str(save_backup(path))
-        write_chapters(path, starts)
+        with media_lock():
+            if fingerprint(os.stat(path)) != fingerprint(st):
+                out["skip"] = "file changed during detection, later"
+                return out
+            out["backup"] = str(save_backup(path))
+            write_chapters(path, starts)
         refresh(item["Id"])
     return out
+
+
+def restore_args(path, xml_path):
+    """mkvpropedit arguments that put the backed-up chapters back: none = remove all chapters."""
+    b = backup_path(path)
+    if not b.exists():
+        raise ToolError(f"no backup: {b}")
+    return [path, "--chapters", "" if b.read_text().strip() == "none" else xml_path]
+
+
+def restore(path):
+    with tempfile.NamedTemporaryFile("w", suffix=".xml") as xml, media_lock():
+        args = restore_args(path, xml.name)
+        if args[-1]:
+            xml.write(backup_path(path).read_text())
+            xml.flush()
+        st = os.stat(path)
+        r = subprocess.run(["mkvpropedit", *args], capture_output=True, text=True)
+        restore_mtime(path, st.st_mtime_ns)
+    if r.returncode != 0:
+        raise ToolError(f"mkvpropedit {path}: {r.stdout.strip()} {r.stderr.strip()}")
+    refresh(jellyfin_item(path)["Id"])
+    chapters, _ = mkv_info(path)
+    return {"path": path, "restored": chapters}
+
+
+def deadline_today(hhmm, now=None):
+    now = now or datetime.datetime.now()
+    h, m = map(int, hhmm.split(":"))
+    end = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    return time.time() + (end - now).total_seconds()
+
+
+def library(dry, qsv):
+    files = ordered(library_candidates(library_items()))
+    deadline = deadline_today(STOP_AT)
+    if dry:
+        start = datetime.datetime.now().replace(hour=4, minute=47, second=0, microsecond=0)
+        slot = (deadline_today(STOP_AT, start) - deadline_today("04:47", start))
+        for line in dry_run_report(files, slot, MAX_FILES):
+            print(line)
+        print("next: sudo systemctl enable --now chapters.timer   (the night run from 04:47; log: journalctl -u chapters)")
+        return 0
+    image = jellyfin_image()
+
+    def one(f):
+        try:
+            r = handle(f["path"], False, qsv, image, f["item"])
+        except (ToolError, OSError) as e:
+            r = {"path": f["path"], "error": str(e)}
+        print(log_line(r), flush=True)
+        return r
+    results, why = run_library(files, one, time.time, deadline, MAX_FILES, hdd_spinning)
+    done = sum(1 for r in results if r.get("starts") and not r.get("skip") and not r.get("error"))
+    print(f"stopped: {why}; {done} written, {len(results) - done} skipped or failed, {len(files) - len(results)} left", flush=True)
+    return 1 if any(r.get("error") for r in results) else 0
 
 
 def main(argv):
     dry, qsv = "--dry-run" in argv, "--no-qsv" not in argv
     files = [a for a in argv if not a.startswith("--")]
+    if "-h" in argv or "--help" in argv:
+        print(__doc__)
+        return 0
+    if "--count" in argv:
+        c = count(library_items())
+        print(f"real files without chapters: {c['without']} of {c['real']} (films {c['films_without']} of {c['films']}, episodes {c['episodes_without']} of {c['episodes']})")
+        return 0
+    if "--library" in argv:
+        return library(dry, qsv)
     if not files:
         print(__doc__, file=sys.stderr)
         return 2
-    image, rc = jellyfin_image(), 0
+    rc = 0
+    if "--restore" in argv:
+        for f in files:
+            try:
+                print(json.dumps(restore(f)), flush=True)
+            except (ToolError, OSError) as e:
+                print(json.dumps({"path": f, "error": str(e)}), flush=True)
+                rc = 1
+        return rc
+    image = jellyfin_image()
     for f in files:
         try:
             print(json.dumps(handle(f, dry, qsv, image)), flush=True)

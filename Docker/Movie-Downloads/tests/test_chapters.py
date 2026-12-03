@@ -3,6 +3,7 @@
 Usage: python3 tests/test_chapters.py"""
 import importlib.util
 import pathlib
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -189,6 +190,189 @@ class Xml(unittest.TestCase):
     def test_segments_from_jellyfin(self):
         api = {"Items": [{"Type": "Intro", "StartTicks": 450000000, "EndTicks": 1000000000}, {"Type": "Outro", "StartTicks": 12500000000, "EndTicks": 13200000000}]}
         self.assertEqual(ch.parse_segments(api), [seg("Intro", 45.0, 100.0), seg("Outro", 1250.0, 1320.0)])
+
+
+def jf_item(path, chapters=0, tmdb=None, minutes=30, width=1920, ident="i1"):
+    return {"Id": ident, "Path": path, "Chapters": [{}] * chapters, "ProviderIds": {"Tmdb": tmdb} if tmdb else {},
+            "RunTimeTicks": minutes * 60 * 10**7, "MediaStreams": [{"Type": "Audio"}, {"Type": "Video", "Width": width}]}
+
+
+class Library(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        self.ssd = [root / "ssd-hot2", root / "ssd-hot"]
+        (self.ssd[1] / "media/tv/A/Season 01").mkdir(parents=True)
+        (self.ssd[1] / "media/tv/A/Season 01/A - S01E01.mkv").write_text("")
+        self.old = ch.DATA_HOST, ch.SSD_BRANCHES
+        ch.DATA_HOST, ch.SSD_BRANCHES = "/srv/video", [str(p) for p in self.ssd]
+
+    def tearDown(self):
+        ch.DATA_HOST, ch.SSD_BRANCHES = self.old
+        self.tmp.cleanup()
+
+    def test_candidates_only_mkv_with_at_most_one_chapter(self):
+        items = [jf_item("/media/tv/A/Season 01/A - S01E01.mkv", 0), jf_item("/media/tv/A/Season 01/A - S01E02.mkv", 1),
+                 jf_item("/media/tv/A/Season 01/A - S01E03.mkv", 2), jf_item("/media/movies/B/B.mp4", 0), jf_item("/config/trending/C.strm", 0)]
+        self.assertEqual([c["path"] for c in ch.library_candidates(items)],
+                         ["/srv/video/media/tv/A/Season 01/A - S01E01.mkv", "/srv/video/media/tv/A/Season 01/A - S01E02.mkv"])
+
+    def test_candidates_never_nosferatu(self):
+        items = [jf_item("/media/movies/Nosferatu (1922) [tmdbid-653]/N.mkv"), jf_item("/media/movies/N/N.mkv", tmdb="653")]
+        self.assertEqual(ch.library_candidates(items), [])
+
+    def test_tier_looks_only_at_the_ssd_branches(self):
+        self.assertEqual(ch.tier("/srv/video/media/tv/A/Season 01/A - S01E01.mkv"), "SSD")
+        self.assertEqual(ch.tier("/srv/video/media/tv/A/Season 01/A - S01E02.mkv"), "HDD")
+
+    def test_ssd_titles_first(self):
+        items = [jf_item("/media/tv/A/Season 01/A - S01E02.mkv", ident="hdd"), jf_item("/media/tv/A/Season 01/A - S01E01.mkv", ident="ssd")]
+        files = ch.ordered(ch.library_candidates(items))
+        self.assertEqual([(f["tier"], f["id"]) for f in files], [("SSD", "ssd"), ("HDD", "hdd")])
+
+    def test_estimate_from_runtime_and_width(self):
+        # measured with QSV: Curb 27 min 1080p 94 s, Leviticus 88 min 2160p 813 s
+        self.assertAlmostEqual(ch.estimate_seconds(27 * 60, 1920), 96, delta=5)
+        self.assertAlmostEqual(ch.estimate_seconds(88 * 60, 3840), 851, delta=5)
+
+
+def lib_file(path, tier="SSD", est=60):
+    return {"path": path, "tier": tier, "est": est, "id": path}
+
+
+class Clock:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class LibraryRun(unittest.TestCase):
+    def run_lib(self, files, deadline=3600, max_files=30, hdd_up=lambda: True, spend=None):
+        clock, done, hdd_checks = Clock(), [], []
+
+        def handle(f):
+            done.append(f["path"])
+            clock.t += f["est"] if spend is None else spend
+            return {"path": f["path"], "starts": [0, 100]}
+
+        def hdd():
+            hdd_checks.append(clock.t)
+            return hdd_up()
+        results, stop = ch.run_library(files, handle, clock, deadline, max_files, hdd)
+        return done, stop, hdd_checks, results
+
+    def test_cap_per_night(self):
+        done, stop, _, _ = self.run_lib([lib_file(f"/f{i}") for i in range(5)], max_files=3)
+        self.assertEqual((done, stop), (["/f0", "/f1", "/f2"], "cap of 3 files reached"))
+
+    def test_skipped_files_do_not_count_against_the_cap(self):
+        clock, seen = Clock(), []
+
+        def handle(f):
+            seen.append(f["path"])
+            return {"path": f["path"], "skip": "has 2 chapters"} if f["path"] == "/f0" else {"path": f["path"], "starts": [0, 1]}
+        _, stop = ch.run_library([lib_file(f"/f{i}") for i in range(4)], handle, clock, 3600, 2, lambda: True)
+        self.assertEqual(seen, ["/f0", "/f1", "/f2"])
+
+    def test_no_file_starts_that_would_end_after_the_stop_time(self):
+        files = [lib_file("/a", est=1000), lib_file("/b", est=1000), lib_file("/c", est=1000), lib_file("/d", est=1000)]
+        done, stop, _, _ = self.run_lib(files, deadline=3500)
+        # /d would start at 3000 and end at 4000
+        self.assertEqual(done, ["/a", "/b", "/c"])
+        self.assertEqual(stop, "stop time: next file would end after it")
+
+    def test_slow_file_moves_the_stop_earlier(self):
+        done, _, _, _ = self.run_lib([lib_file("/a", est=100), lib_file("/b", est=100)], deadline=1000, spend=950)
+        self.assertEqual(done, ["/a"])
+
+    def test_hdd_titles_only_while_the_hdd_spins(self):
+        files = [lib_file("/s1"), lib_file("/h1", "HDD"), lib_file("/h2", "HDD")]
+        done, stop, checks, _ = self.run_lib(files, hdd_up=lambda: False)
+        self.assertEqual(done, ["/s1"])
+        self.assertEqual(stop, "HDD spun down, its titles wait")
+        self.assertEqual(len(checks), 1)
+
+    def test_ssd_only_list_never_asks_the_hdd(self):
+        _, _, checks, _ = self.run_lib([lib_file("/s1"), lib_file("/s2")])
+        self.assertEqual(checks, [])
+
+    def test_hdd_checked_before_every_hdd_title(self):
+        state = iter([True, False])
+        done, _, checks, _ = self.run_lib([lib_file("/h1", "HDD"), lib_file("/h2", "HDD")], hdd_up=lambda: next(state))
+        self.assertEqual((done, len(checks)), (["/h1"], 2))
+
+    def test_one_log_line_per_file(self):
+        self.assertEqual(ch.log_line({"path": "/srv/video/media/tv/A/a.mkv", "starts": [0, 353.2, 719.9], "timing": {"wall": 94.1}}),
+                         "done /srv/video/media/tv/A/a.mkv: 3 chapters 0:00 5:53 11:59 (94 s)")
+        self.assertEqual(ch.log_line({"path": "/x.mkv", "skip": "playing right now, later"}), "skip /x.mkv: playing right now, later")
+        self.assertEqual(ch.log_line({"path": "/x.mkv", "error": "mkvpropedit failed"}), "error /x.mkv: mkvpropedit failed")
+
+
+class InUse(unittest.TestCase):
+    def test_just_imported_waits(self):
+        d = ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=600)
+        self.assertEqual((d["action"], d["reason"]), ("skip", "imported under an hour ago, later"))
+
+    def test_older_file_is_done(self):
+        self.assertEqual(ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=7200)["action"], "do")
+
+    def test_hdd_state_from_smartctl(self):
+        self.assertFalse(ch.hdd_spinning_from("Device is in STANDBY mode, exit(2)\n"))
+        self.assertFalse(ch.hdd_spinning_from("Device is in SLEEP mode, exit(2)\n"))
+        self.assertTrue(ch.hdd_spinning_from("Device Model: ST30000NM004K\nPower mode was:   IDLE_A\n"))
+        self.assertTrue(ch.hdd_spinning_from("Power mode is:    ACTIVE or IDLE\n"))
+        self.assertFalse(ch.hdd_spinning_from("Smartctl open device failed\n"))
+
+
+class DryRun(unittest.TestCase):
+    def test_list_and_totals(self):
+        files = [lib_file("/srv/video/media/tv/A/a.mkv", est=120), lib_file("/srv/video/media/tv/A/b.mkv", est=120), lib_file("/srv/video/media/movies/C/c.mkv", "HDD", est=600)]
+        lines = ch.dry_run_report(files, slot=300, max_files=30)
+        self.assertEqual(lines[:3], ["SSD   2.0 min  /srv/video/media/tv/A/a.mkv", "SSD   2.0 min  /srv/video/media/tv/A/b.mkv", "HDD  10.0 min  /srv/video/media/movies/C/c.mkv"])
+        totals = "\n".join(lines[3:])
+        self.assertIn("files: 3 (SSD 2, HDD 1)", totals)
+        self.assertIn("est. time: 0.2 h (SSD 0.1 h, HDD 0.2 h)", totals)
+        self.assertIn("nights: 2 (SSD 1)", totals)
+
+    def test_nights_pack_by_stop_time_and_cap(self):
+        self.assertEqual(ch.nights([lib_file(f"/f{i}", est=100) for i in range(10)], slot=350, max_files=30), 4)
+        self.assertEqual(ch.nights([lib_file(f"/f{i}", est=10) for i in range(10)], slot=3600, max_files=4), 3)
+        self.assertEqual(ch.nights([], slot=3600, max_files=4), 0)
+
+
+class Count(unittest.TestCase):
+    def test_real_files_without_chapters(self):
+        items = [jf_item("/media/movies/A/A.mkv", 0), dict(jf_item("/media/tv/B/b1.mkv", 0), Type="Episode"),
+                 dict(jf_item("/media/tv/B/b2.mkv", 5), Type="Episode"), jf_item("/config/trending/x.strm", 0)]
+        items[0]["Type"] = "Movie"
+        self.assertEqual(ch.count(items), {"real": 3, "without": 2, "films": 1, "films_without": 1, "episodes": 2, "episodes_without": 1})
+
+
+class Restore(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = ch.BACKUP, ch.DATA_HOST
+        ch.BACKUP, ch.DATA_HOST = pathlib.Path(self.tmp.name), "/srv/video"
+        self.file = "/srv/video/media/tv/A/Season 01/a.mkv"
+        ch.backup_path(self.file).parent.mkdir(parents=True)
+
+    def tearDown(self):
+        ch.BACKUP, ch.DATA_HOST = self.old
+        self.tmp.cleanup()
+
+    def test_none_backup_removes_the_chapters(self):
+        ch.backup_path(self.file).write_text("none\n")
+        self.assertEqual(ch.restore_args(self.file, "/tmp/x.xml"), [self.file, "--chapters", ""])
+
+    def test_old_chapters_go_back(self):
+        ch.backup_path(self.file).write_text(ch.chapter_xml([0, 60]))
+        self.assertEqual(ch.restore_args(self.file, "/tmp/x.xml"), [self.file, "--chapters", "/tmp/x.xml"])
+
+    def test_without_backup_nothing_happens(self):
+        with self.assertRaises(ch.ToolError):
+            ch.restore_args("/srv/video/media/tv/A/Season 01/b.mkv", "/tmp/x.xml")
 
 
 if __name__ == "__main__":
