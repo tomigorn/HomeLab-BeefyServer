@@ -1,9 +1,10 @@
 [Unit]
-Description=Chapters night run daily 04:47, right after the beefy maintenance window; no file that would end after 05:50 (Server/9-Night-Schedule.md)
+Description=Chapters runs 01:55 (until 03:55, before the maintenance window) and 04:47 (until 05:50, Sunday 22:00); Server/9-Night-Schedule.md
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Timer]
-# beefy is still awake (the idle watcher waits 15 min after the window releases at 04:45); the run holds it awake itself. No boot trigger, no Persistent: a daytime wake never runs it.
+# 01:55: fastpi's beefy-chapters-wake wakes beefy at 01:50; never 02:00-03:00 (DST). 04:47: beefy is still awake after the window (the idle watcher waits 15 min). No boot trigger, no Persistent: a daytime wake never runs it.
+OnCalendar=*-*-* 01:55:00 Europe/Zurich
 OnCalendar=*-*-* 04:47:00 Europe/Zurich
 Persistent=false
 

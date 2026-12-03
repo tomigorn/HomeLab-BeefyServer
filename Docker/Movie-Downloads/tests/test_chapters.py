@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/chapters.py: break selection (Intro Skipper segments + black frames), skip rules, blackdetect parsing, the chapter XML.
 Usage: python3 tests/test_chapters.py"""
+import datetime
 import importlib.util
 import pathlib
 import tempfile
@@ -249,7 +250,7 @@ class Clock:
 
 
 class LibraryRun(unittest.TestCase):
-    def run_lib(self, files, deadline=3600, max_files=30, hdd_up=lambda: True, spend=None):
+    def run_lib(self, files, deadline=3600, hdd_up=lambda: True, spend=None, busy=lambda: None):
         clock, done, hdd_checks = Clock(), [], []
 
         def handle(f):
@@ -260,21 +261,15 @@ class LibraryRun(unittest.TestCase):
         def hdd():
             hdd_checks.append(clock.t)
             return hdd_up()
-        results, stop = ch.run_library(files, handle, clock, deadline, max_files, hdd)
+
+        def sleep(sec):
+            clock.t += sec
+        results, stop = ch.run_library(files, handle, clock, deadline, busy, hdd, sleep)
         return done, stop, hdd_checks, results
 
-    def test_cap_per_night(self):
-        done, stop, _, _ = self.run_lib([lib_file(f"/f{i}") for i in range(5)], max_files=3)
-        self.assertEqual((done, stop), (["/f0", "/f1", "/f2"], "cap of 3 files reached"))
-
-    def test_skipped_files_do_not_count_against_the_cap(self):
-        clock, seen = Clock(), []
-
-        def handle(f):
-            seen.append(f["path"])
-            return {"path": f["path"], "skip": "has 2 chapters"} if f["path"] == "/f0" else {"path": f["path"], "starts": [0, 1]}
-        _, stop = ch.run_library([lib_file(f"/f{i}") for i in range(4)], handle, clock, 3600, 2, lambda: True)
-        self.assertEqual(seen, ["/f0", "/f1", "/f2"])
+    def test_no_file_cap_only_the_time_window(self):
+        done, stop, _, _ = self.run_lib([lib_file(f"/f{i}", est=10) for i in range(100)])
+        self.assertEqual((len(done), stop), (100, "list done"))
 
     def test_no_file_starts_that_would_end_after_the_stop_time(self):
         files = [lib_file("/a", est=1000), lib_file("/b", est=1000), lib_file("/c", est=1000), lib_file("/d", est=1000)]
@@ -286,6 +281,15 @@ class LibraryRun(unittest.TestCase):
     def test_slow_file_moves_the_stop_earlier(self):
         done, _, _, _ = self.run_lib([lib_file("/a", est=100), lib_file("/b", est=100)], deadline=1000, spend=950)
         self.assertEqual(done, ["/a"])
+
+    def test_waits_while_busy_then_goes_on(self):
+        state = iter(["upscale running", "upscale running", None, None])
+        done, _, _, _ = self.run_lib([lib_file("/a", est=100), lib_file("/b", est=100)], busy=lambda: next(state))
+        self.assertEqual(done, ["/a", "/b"])
+
+    def test_busy_until_the_stop_time_starts_nothing(self):
+        done, stop, _, _ = self.run_lib([lib_file("/a", est=100)], deadline=1000, busy=lambda: "upscale running")
+        self.assertEqual((done, stop), ([], "stop time: next file would end after it"))
 
     def test_hdd_titles_only_while_the_hdd_spins(self):
         files = [lib_file("/s1"), lib_file("/h1", "HDD"), lib_file("/h2", "HDD")]
@@ -310,6 +314,54 @@ class LibraryRun(unittest.TestCase):
         self.assertEqual(ch.log_line({"path": "/x.mkv", "error": "mkvpropedit failed"}), "error /x.mkv: mkvpropedit failed")
 
 
+FRI = datetime.date(2026, 12, 4)
+SUN = datetime.date(2026, 12, 6)
+
+
+def at(day, hhmm):
+    h, m = map(int, hhmm.split(":"))
+    return datetime.datetime.combine(day, datetime.time(h, m))
+
+
+class Windows(unittest.TestCase):
+    def test_night_part_before_the_maintenance_window(self):
+        self.assertEqual(ch.window_end(at(FRI, "01:55")), at(FRI, "03:55"))
+        self.assertEqual(ch.window_end(at(FRI, "03:10")), at(FRI, "03:55"))
+
+    def test_after_the_maintenance_window_until_0550(self):
+        self.assertEqual(ch.window_end(at(FRI, "04:47")), at(FRI, "05:50"))
+
+    def test_sunday_goes_on_until_2200(self):
+        self.assertEqual(ch.window_end(at(SUN, "04:47")), at(SUN, "22:00"))
+        self.assertEqual(ch.window_end(at(SUN, "13:00")), at(SUN, "22:00"))
+        self.assertEqual(ch.window_end(at(SUN, "01:55")), at(SUN, "03:55"))
+
+    def test_outside_the_windows_nothing_runs(self):
+        for t in (at(FRI, "04:00"), at(FRI, "04:46"), at(FRI, "05:50"), at(FRI, "12:00"), at(FRI, "23:00"), at(SUN, "22:00"), at(FRI, "01:54")):
+            self.assertIsNone(ch.window_end(t), t)
+
+    def test_busy_upscale_any_day(self):
+        self.assertEqual(ch.busy_reason(at(FRI, "02:00"), upscale=True, watching=False), "upscale running")
+        self.assertIsNone(ch.busy_reason(at(FRI, "02:00"), upscale=False, watching=True))
+
+    def test_busy_sunday_while_someone_watches(self):
+        self.assertEqual(ch.busy_reason(at(SUN, "14:00"), upscale=False, watching=True), "Sunday: someone is watching")
+        self.assertIsNone(ch.busy_reason(at(SUN, "14:00"), upscale=False, watching=False))
+
+    def test_units_lowest_priority_and_both_start_times(self):
+        unit = (ROOT / "systemd" / "chapters.service").read_text().splitlines()
+        timer = (ROOT / "systemd" / "chapters.timer").read_text().splitlines()
+        for line in ("Nice=19", "IOSchedulingClass=idle"):
+            self.assertIn(line, unit)
+        for line in ("OnCalendar=*-*-* 01:55:00 Europe/Zurich", "OnCalendar=*-*-* 04:47:00 Europe/Zurich", "Persistent=false"):
+            self.assertIn(line, timer)
+
+    def test_detection_container_has_the_lowest_cpu_weight(self):
+        cmd = ch.docker_cmd("/srv/video/media/a/a.mkv", True, "img")
+        self.assertIn("--cpu-shares", cmd)
+        self.assertEqual(cmd[cmd.index("--cpu-shares") + 1], "2")
+
+
 class InUse(unittest.TestCase):
     def test_just_imported_waits(self):
         d = ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=600)
@@ -329,17 +381,29 @@ class InUse(unittest.TestCase):
 class DryRun(unittest.TestCase):
     def test_list_and_totals(self):
         files = [lib_file("/srv/video/media/tv/A/a.mkv", est=120), lib_file("/srv/video/media/tv/A/b.mkv", est=120), lib_file("/srv/video/media/movies/C/c.mkv", "HDD", est=600)]
-        lines = ch.dry_run_report(files, slot=300, max_files=30)
+        lines = ch.dry_run_report(files, at(FRI, "00:30"))
         self.assertEqual(lines[:3], ["SSD   2.0 min  /srv/video/media/tv/A/a.mkv", "SSD   2.0 min  /srv/video/media/tv/A/b.mkv", "HDD  10.0 min  /srv/video/media/movies/C/c.mkv"])
         totals = "\n".join(lines[3:])
         self.assertIn("files: 3 (SSD 2, HDD 1)", totals)
         self.assertIn("est. time: 0.2 h (SSD 0.1 h, HDD 0.2 h)", totals)
-        self.assertIn("nights: 2 (SSD 1)", totals)
+        self.assertIn("nights: 1, last 2026-12-04", totals)
 
-    def test_nights_pack_by_stop_time_and_cap(self):
-        self.assertEqual(ch.nights([lib_file(f"/f{i}", est=100) for i in range(10)], slot=350, max_files=30), 4)
-        self.assertEqual(ch.nights([lib_file(f"/f{i}", est=10) for i in range(10)], slot=3600, max_files=4), 3)
-        self.assertEqual(ch.nights([], slot=3600, max_files=4), 0)
+    def test_windows_fill_in_order(self):
+        # Fri: 01:55-03:55 takes 2 one-hour files, 04:47-05:50 one, the fourth goes to Saturday
+        files = [lib_file(f"/f{i}", est=60 * 60) for i in range(4)]
+        self.assertEqual(ch.finish(files, at(FRI, "00:30")), (2, FRI + datetime.timedelta(days=1)))
+
+    def test_sunday_takes_the_whole_day(self):
+        files = [lib_file(f"/f{i}", est=60 * 60) for i in range(10)]
+        # Sun: 2 h before the maintenance window, then 04:47-22:00 (17 h)
+        self.assertEqual(ch.finish(files, at(SUN, "00:30")), (1, SUN))
+
+    def test_a_started_window_is_skipped(self):
+        self.assertEqual(ch.finish([lib_file("/a", est=60)], at(FRI, "02:00")), (1, FRI))
+        self.assertEqual(ch.finish([lib_file("/a", est=60)], at(FRI, "05:00")), (1, FRI + datetime.timedelta(days=1)))
+
+    def test_nothing_to_do(self):
+        self.assertEqual(ch.finish([], at(FRI, "00:30")), (0, None))
 
 
 class Count(unittest.TestCase):
