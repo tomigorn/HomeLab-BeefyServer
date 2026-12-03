@@ -1,6 +1,6 @@
 # Subtitles: picture subtitles (PGS) to text, then out of the files
 
-Status: 📋 spec OK by the owner 2026-12-03, build next; step 0 done 2026-12-03
+Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 55 tests); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
 
 ## Goal
 Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in in the web and TV apps. Each picture track becomes a checked text subtitle (SRT) once; then the mkv is remuxed without the picture tracks, so no player can pick one.
@@ -24,12 +24,53 @@ Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in i
 
 ## Done-list
 0. ✅ (2026-12-03: Westworld S01E04 now missing de + en) Bazarr `ignore_pgs_subs: true` (backup of `config.yaml` first); check Westworld S01E04 then lists de/en as missing and Bazarr searches them.
-1. Tests first: track selection (twin → drop only, no twin → OCR, forced flag kept, Nosferatu/seeding/playing skipped), the SRT check, the naming.
-2. Test run on 5 files (Westworld S01E04, one anime episode, one film, one German-only PGS, one forced track): SRT per track, the check result, remuxed file; owner looks at the subtitles in the web player and the TV app (no transcode: Activity shows direct play). STOP for the owner's OK.
-3. Restore: one command puts the old picture tracks back from the backup; tried on a test file.
-4. Library run in the night window with a per-night cap and `--dry-run` list; disk space of the backups measured before (estimate, measured in the test run).
+1. ✅ (2026-12-04) Tests first: track selection (twin → drop only, no twin → OCR, forced flag kept, Nosferatu/seeding/playing skipped), the SRT check, the naming.
+2. 🔨 (test run done 2026-12-04, see "Test run"; owner's look open) Test run on 5 files (Westworld S01E04, one anime episode, one film, one German-only PGS, one forced track): SRT per track, the check result, remuxed file; owner looks at the subtitles in the web player and the TV app (no transcode: Activity shows direct play). STOP for the owner's OK.
+3. ✅ (2026-12-04) Restore: one command puts the old picture tracks back from the backup; tried on a test file.
+4. 🔨 (dry run, service and timer built 2026-12-04; timer off until the owner arms it) Library run in the night window with a per-night cap and `--dry-run` list; disk space of the backups measured before (estimate, measured in the test run).
 5. Measure after: files with picture subs (before 316).
 6. README (Movie-Downloads), night table, roadmap, wiki what's new.
+
+## Built (2026-12-04)
+| | |
+|---|---|
+| Twin | same language **and** same forced flag, embedded text track or external `.srt/.ass/.ssa/.vtt` (`.sup/.sub/.idx` are pictures, no twin) |
+| Naming | `<name>.<2-letter>[.forced].srt` (Bazarr's codes, 3 letters where none exists); a second track of the same language and flag: `<name>.<lang>.<title>[.forced].srt` (`sdh` for SDH/CC titles, else the title as a slug, else `track<id>`); Jellyfin shows the slug as the title |
+| OCR | own PGS decoder (bright fill → dark ink on white, outline and transparency → paper, objects composed at their positions), Tesseract 5.5 `--psm 6` in `pgs-ocr:local` (nobody, no network, read-only, `OMP_THREAD_LIMIT=1`, `--cpu-shares 2`); `|` → `I` before the check |
+| Check | confidence ≥ 75 (character-weighted), lines ≥ 95 % of the picture events, timing coverage ≥ 95 %, garbage ≤ 0.5 %; failed: PGS stays, `track<id>….rejected.srt` in the backup folder |
+| Backup | `/srv/appdata/pgs-subtitles/backup/<library path>/track<id>.<lang>[.forced].sup` + `tracks.json` (original `mkvmerge -J`, removed tracks, SRT names) |
+| Remux | temp file on the file's mergerfs branch, verified (no removed track left, every other track unchanged incl. uid, duration ±1 s) before the SRTs are written and the file replaced; owner, mode, mtime kept; verified again after |
+| Restore | `pgs-subtitles.py restore FILE`: `.sup` tracks back in the original order with language, name, forced and default flags; verified against `tracks.json`; the SRTs written for them are **removed** (the file is as before; the `.sup` backup stays) |
+| Library | `library [--dry-run] [--until HH:MM] [--limit N]`: Jellyfin items with PGS, SSD files only, one at a time, media lock per file, estimate vs. `--until`; files with a failed check are read again only once changed (`state.json`) |
+| Timer | `pgs-subtitles.timer` 22:15 → `library --until 01:45`; skipped while upscale runs; Nice 19, idle I/O; keep-awake hold while running. Installed, **disabled** |
+
+## Test run (2026-12-04)
+All files on the SSD, one hard link, not playing. Every check passed; no remux failed verification.
+
+| File | PGS track | What | Check (events → lines, conf) | SRT |
+|---|---|---|---|---|
+| Westworld S01E04 | deu | OCR | 694 → 694, 94.8 | `.de.srt` |
+| | eng | OCR | 694 → 694, 95.4 | `.en.srt` |
+| Eminence in Shadow S01E01 (anime) | eng "Signs / Songs" | OCR | 21 → 21, 94.5 | `.en.signs-songs.srt` |
+| | eng "Dialogue" | OCR | 283 → 283, 94.5 | `.en.srt` |
+| The Insider (German-only PGS) | deu | OCR | 1300 → 1300, 95.0 | `.de.srt` |
+| Kneecap (forced) | deu forced | OCR | 522 → 522, 94.6 | `.de.forced.srt` |
+| | deu | OCR | 1160 → 1160, 94.7 | `.de.srt` |
+| Sirāt (film) | eng forced | OCR | 606 → 606, 94.1 | `.en.forced.srt` |
+| | cat | OCR | 200 → 200, 93.5 | `.ca.srt` |
+| | glg | OCR | 190 → 190, 94.1 | `.gl.srt` |
+| | eng SDH, fra, deu, spa, spa SDH | dropped (text twin) | - | - |
+
+- Coverage 100 % and garbage 0 % on every track (after `|` → `I`; before it the Westworld English track failed with 0.6 % garbage).
+- Remuxed files (`mkvmerge -J` vs. `tracks.json`): no PGS left, audio and video tracks unchanged (codec, language, name, flags, uid), duration unchanged, mtime, owner (65106:1100) and mode 664 kept.
+- Backup: 171.8 MB disk space (SSD) for 15 tracks (Westworld 32.5, Eminence 8.6, Insider 37.5, Kneecap 31.5, Sirāt 61.6 MB), ~11.5 MB per track.
+- Time: Eminence (1.8 GB, 304 events) 29 s end to end; Westworld tracks 14–16 s OCR each.
+- Jellyfin after the refresh lists the SRTs as external subtitles with language, forced flag and title.
+- PlaybackInfo (web profile with HEVC + AC3, German AC3 audio, each new SRT selected): Westworld S01E04 `SupportsDirectPlay: true`, subtitle delivery `External` (vtt), no transcoding URL. The Insider (plain Chrome profile): subtitle `External`, transcode only for the DTS audio (`AudioCodecNotSupported`), not for the subtitle.
+- Restore tried on Eminence S01E01: all 5 tracks back with codec, language, name, flags and frame counts as before, mtime and owner kept, both SRTs removed; then converted again (same result as above).
+
+## Library dry run (2026-12-04)
+301 files, 702 tracks to OCR, 196 to drop, est. 735 min (~12 h, ~4 nights at 22:15–01:45), est. backup 12.2 GB disk space (SSD); all on the SSD. List: fastpi `~/.cache/claude-work/pgs/dry-run.txt`.
 
 ## Untouched
 - Audio and video data, text subtitles already in the file, Bazarr's language profiles, Nosferatu.
@@ -41,5 +82,8 @@ Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in i
 - 2026-12-03 (owner): the old picture tracks are kept forever as backup (est. 15-20 GB disk space for all 977).
 - 2026-12-03 (owner): OCR each PGS track to SRT once, then remux the mkv without the PGS tracks, backup of the old tracks until the SRT is checked; runs like original-audio.
 
+- 2026-12-04 (build): a forced PGS needs a forced text twin, a full one a full twin (a full SRT never replaces a forced track); thresholds of the check as in "Built"; VobSub tracks stay (no decoder); HDD files are left out of the library run; restore removes the SRTs it wrote.
+
 ## Open questions
-- none
+- Arm the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after the owner's look; slot 22:15–01:45 between night downloads (22:05) and chapters (01:55). beefy is only awake then on download nights: a fastpi wake at 22:10 (fastpi repo, `Docker/Beefy-Waker`) is needed for a run every night.
+- HDD files: none today; later only while the HDD spins (like chapters)?
