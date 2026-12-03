@@ -4,7 +4,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 
 | Part | What |
 |---|---|
-| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`); fastpi `beefy-chapters-wake` 01:50 for the chapters run, beefy then stays up into the window (one wake a night) |
+| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`); fastpi `beefy-chapters-wake` 01:50 for the chapters run; beefy stays up while files run, when the run ends early it may sleep and the 03:55 wake wakes it again |
 | Hold | `beefy-maintenance-window.timer` 03:58 → `.service` holds `beefy-keep-awake on maintenance-window` (its own file, other holds stay), sleeps 47 min (to 04:45), then waits until none of the window jobs runs (cap 45 min) and releases. Cost about 0.50 CHF/year |
 | Install | `Server/9-Night-Schedule/install.sh` (idempotent; drop-ins `dropins/<unit>.d/night-window.conf`, user ones in `user-dropins/`). A timer restart may run its job once at install time |
 | Test | `Server/9-Night-Schedule/test-beefy-maintenance-window` |
@@ -14,7 +14,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 
 | Time | Job |
 |---|---|
-| 01:55-03:55 | chapters, first part (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, no file that would end after 03:55, none while upscale runs; lowest priority, holds beefy awake while it runs |
+| 01:55-03:55 | chapters, first part (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, no file whose estimate ends after 03:55 (a slow file can overrun a few minutes), none while upscale runs; lowest priority, holds beefy awake while files run (ends early: beefy may sleep, the 03:55 wake wakes it again) |
 | 03:58 | window opens |
 | 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no title after 04:40), Seerr radarr-scan |
 | 04:01-04:06 | apt-daily, logrotate, dpkg-db-backup, Seerr download-sync-reset 04:03, clamav-scan 04:05, Seerr sonarr-scan 04:05, Wed beefy-restore-test 04:02 (database restore test, `10-Backup.md`; the window waits for it), sysstat-rotate/summary |
