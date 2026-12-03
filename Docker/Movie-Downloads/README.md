@@ -1097,6 +1097,24 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Install | `sudo install -m 0644 systemd/chapters.service systemd/chapters.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now chapters.timer` (armed 2026-12-03); off: `sudo systemctl disable --now chapters.timer` + fastpi `beefy-chapters-wake.timer` |
 | Tests | `python3 tests/test_chapters.py` |
 
+### PGS subtitles
+Picture subtitles (PGS) force a transcode with burn-in in the web and TV apps. Each PGS track becomes a checked SRT next to the video, then the mkv is remuxed without it; spec [docs/specs/pgs-subtitles.md](../../docs/specs/pgs-subtitles.md). Test run on 5 files 2026-12-04; **library timer off until the owner arms it.**
+
+| | |
+|---|---|
+| Per track | text twin (same language and forced flag, embedded or external `.srt/.ass/.ssa/.vtt`): dropped, no OCR; else OCR (Tesseract) → automatic check → `<name>.<lang>[.forced].srt` (Bazarr's 2-letter code; a second track of the same language gets its title, `.sdh` or `.track<id>` before the flag) |
+| Check | mean word confidence ≥ 75, ≥ 95 % of the picture events gave text, ≥ 95 % of the display time covered, ≤ 0.5 % garbage characters (`|` is read as `I` first); failed: the PGS stays, the rejected SRT goes to the backup folder |
+| OCR | image `pgs-ocr:local` (`scripts/pgs-ocr/Dockerfile`, Debian + Tesseract 5.5, 441 MB image size), throw-away container: nobody, no network, read-only, `--cpu-shares 2`; build `sudo docker build --network host -t pgs-ocr:local scripts/pgs-ocr` |
+| Remux | `mkvmerge` without the removed tracks, temp file on the same mergerfs branch, verified (track list, audio/video, duration) before it replaces the file; owner, mode and mtime kept; Jellyfin item refresh |
+| Backup | removed tracks as `.sup` + the original `mkvmerge -J` (`tracks.json`) in `/srv/appdata/pgs-subtitles/backup/<path>/`, kept forever; ~11.5 MB disk space per track |
+| Skips | not mkv, hard links (seeding), playing now, Nosferatu; VobSub left alone; library run: HDD files (would spin the disk) |
+| Single files | `flock -w 1800 /run/lock/beefy-media.lock sudo scripts/pgs-subtitles.py [--dry-run] FILE…` (one JSON line per file) |
+| Restore | `sudo scripts/pgs-subtitles.py restore FILE…`: the PGS tracks back in their place (language, name, flags), mtime kept, the SRTs written for them removed, Jellyfin refreshed |
+| Library | `sudo scripts/pgs-subtitles.py library [--dry-run] [--until HH:MM] [--limit N]`: every film/episode with PGS (from Jellyfin), one at a time, media lock per file, no file whose estimate ends after `--until`; files with a failed check are read again only when changed (`/srv/appdata/pgs-subtitles/state.json`). `--dry-run`: file, tracks to OCR / drop, est. minutes, est. backup, totals (2026-12-04: 301 files, 702 OCR, 196 drop, ~735 min, ~12.2 GB) |
+| Estimate | 0.025 s per picture event (frames / 2 from mkvmerge's statistics) + 3 passes over the file at 250 MB/s (measured 2026-12-04) |
+| Timer | `systemd/pgs-subtitles.timer` 22:15 → `pgs-subtitles.service` → `library --until 01:45` (before chapters 01:55); skipped while `upscale.service` runs; `Nice=19`, idle I/O; holds beefy awake while it runs. Installed, **disabled**; arm: `sudo systemctl enable --now pgs-subtitles.timer` (beefy needs to be awake at 22:15: no own wake yet) |
+| Tests | `python3 tests/test_pgs_subtitles.py` |
+
 ### Per-request audio and subtitles
 
 Tags picked in Seerr (request -> Advanced -> Tags) or set in Radarr/Sonarr. Defined in `scripts/languages.tsv`, created by `scripts/language-policy.sh`. Tags of a request for a title that is already in Radarr/Sonarr are copied over by `scripts/request-tags.sh` (below).
