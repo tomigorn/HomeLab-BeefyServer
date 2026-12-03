@@ -3,6 +3,7 @@
 ## Media
 - 🔨 Popular pages with 3 tabs (Popular, Classics & gems, Intriguing) + 6 new home rows → [spec](specs/popular-tabs.md) (live 2026-11-30: tabs on both Popular pages, 6 home rows, TV / Moonfin lists, weekly rotation; season picker + parts of 25 live; More seasons on owned series live; release checks stay at 300 searches per run; next: owner hand test)
 - 🔨 Chapters for series and films: Intro Skipper markers + black-frame breaks written into the mkv → [spec](specs/chapters.md) (test run on 5 SSD files done 2026-12-03, 18 tests; next: owner looks at the chapters, then the library run in the night window)
+- 🔨 Storage retention (SSD → HDD → delete, Keep forever) → spec `docs/working/specs/2026-11-15-storage-retention-design.md` (deletion on since 2026-11-16; follow-ups 2026-12-03: default keep stored once reached, 19:00 digest lists titles leaving within 7 days, series promotion armed; next: first real promotion once a series lives on the HDD)
 - 🔨 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (built, documented and deployed 2026-12-01; next: live check on a natural "not an upgrade" download)
 
 ## Server
@@ -10,6 +11,7 @@
 
 ## Open questions
 - Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
+- Series promotion, seasons the mover demoted: the mover leaves sidecars (subtitles, nfo) on the SSD, so the season folder exists on both disks and the promoter refuses it as `both` ("already hot"); most demoted seasons would never be promoted. Options: promoter judges by the video files (a season with all videos on the HDD counts cold) · keep as built (only seasons without sidecars) → spec `docs/working/specs/2026-11-15-storage-retention-design.md`
 
 ## By hand
 - ✋ Popular tabs: on the website open Popular movies, switch Popular → Classics & gems → Intriguing; on the home the rows Top Switzerland / Top Classics & gems / Top Intriguing (series after Recently added, movies after Recently watched series); on the TV / in Moonfin the new lists under Collections & Trending → [spec](specs/popular-tabs.md)
