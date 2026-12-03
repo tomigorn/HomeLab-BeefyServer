@@ -1,6 +1,6 @@
 # Chapters for series and films
 
-Status: 🔨 done-list 1–3 done 2026-12-03 (test run on 5 SSD files); ⏸️ library run waits for the owner's look and OK
+Status: 🔨 done-list 1–3 done 2026-12-03, gap fix rerun on the same 5 files the same evening; ⏸️ library run waits for the owner's look and OK
 
 ## Goal
 Films and episodes without chapters get coarse, disc-like chapters at real breaks in the video: the Intro Skipper markers (recap, intro, credits) plus a few fade-to-black breaks. They are written into the mkv header, so every Jellyfin app shows them.
@@ -8,6 +8,8 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 ## How it works
 - Only mkv files with at most 1 chapter; Nosferatu (TMDB 653) is never touched.
 - Breaks: Intro Skipper segments from Jellyfin (`MediaSegments`, read-only) + ffmpeg `blackdetect` over the whole file; black breaks kept only when at least ~4 min from the previous chapter and away from the segment edges.
+- Dense runs (≥ 6 fades each ≤ 20 s apart, e.g. credits) give no chapters; one reaching the file end ends the content.
+- Gap fix: a gap > 10 min (also the last chapter → end of content) gets the strongest scene cut (`scdet` ≥ 10) with an audio silence (−40 dB, ≥ 0.3 s) within 1 s, in the middle half of the gap and ≥ 4 min from both ends; no silent cut: the strongest cut; repeated until no gap > 10 min or no cut fits. Same ffmpeg pass as `blackdetect`.
 - Unnamed chapters ("Chapter 1, 2…"); written with `mkvpropedit --chapters` (header edit), then a Jellyfin metadata refresh of that item so the DB picks them up.
 - Runs like `original-audio`: lock, never on a file in use or being imported, per-file chapter backup (old chapter XML, or "none") so a file can be restored; Movie-Downloads `scripts/`.
 
@@ -28,9 +30,10 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 - 2026-12-01: disc-like chapters, coarse is fine; all apps if possible; test film Nosferatu stays as it is.
 - 2026-12-03: no fixed-interval chapters; real breaks = Intro Skipper markers + black-frame breaks, unnamed, written into the mkv; test on 3–5 files first, owner looks before library-wide.
 - 2026-12-03 (owner OK): library run in the night window, SSD titles first, the pool only when it is up anyway; chapter images stay off.
+- 2026-12-03 (owner): ignore black breaks inside a dense run (credits); keep it coarse; one huge chapter in the middle is not OK: any gap > ~10 min gets a chapter at the strongest scene cut with a short silence near the gap middle, repeated (scdet + silencedetect in the same pass).
 - 2026-12-01 research: no live chapter database (ChapterDB offline, Plex mirror frozen; TheIntroDB/introdb.app hold only intro/credits markers); Sonarr/Radarr can't see chapters.
 
-## Test run 2026-12-03 (done-list 1–3)
+## Test run 2026-12-03 (done-list 1–3; chapters replaced by the gap fix rerun below)
 Tests: `python3 tests/test_chapters.py` 18 OK. Written into 5 SSD files with `scripts/chapters.py FILE…` (QSV); old chapters ("none") saved in `/srv/appdata/chapters/backup/`; Jellyfin shows the same count after the refresh (file = Jellyfin for all 5). Owner OK for the library run: ⏳ open.
 
 | File | Source | Chapters (start) | Where they come from |
@@ -54,6 +57,19 @@ Seen in Jellyfin web: chapter ticks on the seek bar, hover bubble "Chapter 3 · 
 | Leviticus 2160p HEVC | 1,042 s / 10,576 s | 417 s / 415 s |
 
 QSV: 2–2.5× faster on 4K, ~10–25× less CPU everywhere; it is the default (`--no-qsv` only for timing). Rough library estimate with QSV: ~1 min per 1080p episode, ~3–7 min per 4K file; 614 files fit in about 4–6 nights' worth of hours, so with a per-night cap in the 45-min window roughly 3–5 weeks.
+
+## Gap fix rerun 2026-12-03 evening
+Tests 38 OK (18 new: gap fill, dense runs, scdet/silence parsing, one pass). The 5 files put back to their backup ("none", mtime kept), then written again; file = Jellyfin for all 5. Owner OK for the library run: ⏳ open.
+
+| File | Chapters (start) | Max gap (before) |
+|---|---|---|
+| Ted Lasso S01E01 | 0:00 · 5:45 · 6:07 · 10:09 · 17:24 · 22:39 · 30:18 | 7:39 (24:12) |
+| The Office (UK) S01E03 | 0:00 · 0:32 · 8:18 · 13:37 · 19:11 · 24:46 · 28:52 | 7:46 (24:14) |
+| Curb S01E04 | 0:00 · 5:53 · 11:59 · 16:01 · 21:39 · 26:24 | 6:06 (26:25) |
+| The Dictator | 0:00 · 6:08 · 10:55 · 15:50 · 24:47 · 30:11 · 36:11 · 44:14 · 51:51 · 58:47 · 62:57 · 67:45 · 75:10 | 8:56 (56:37); no chapter in the credits (75:10 = credits start; verifier frames: 75:00 film, 75:30 cast roll). First pass had 77:12 mid-credits: two card steps of 15.2/15.9 s broke the dense run, spacing 15 → 20 s, rerun |
+| Leviticus | 0:00 · 4:03 · 9:49 · 14:44 · 23:57 · 30:27 · 38:16 · 44:50 · 54:22 · 58:24 · 65:04 · 72:26 · 81:59 | 9:32 (34:27) |
+
+Detection with QSV, one pass (before: blackdetect only): Ted Lasso 293 s (177), Office 100 s (57), Curb 94 s (53), Dictator 215 s (123), Leviticus 813 s (417): about 1.7–2× longer, CPU 67–652 s. Library estimate: ~1.5–2 min per 1080p episode, ~5–14 min per 4K file.
 
 ## Measured 2026-12-01
 614 of 1,346 real files without chapters (49 of 193 films, 565 of 1,153 episodes; 569 WEB-DL). Intro Skipper segments on 1,309 items. Details: see Findings below.
