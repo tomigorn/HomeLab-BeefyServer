@@ -326,7 +326,7 @@ Keeps the SSD hot tier as the *active working set* and demotes cold content to t
 > Bazarr / arr deep rescans, the §9 integrity hash scan, bulk renames) is scheduled into the *same*
 > window so the drive wakes **once per night** instead of being trickle-woken all day. Every
 > "schedule it into the mover window" reference elsewhere in this doc means this 04:00–06:00 slot.
-> The mover is built (2026-10-28, "Storage — current state" at the top); the promoter's trigger is not.
+> The mover is built (2026-10-28, "Storage — current state" at the top); the promoter is built and armed (2026-12-03, §7), its detail-view trigger is not.
 
 - **Demotes** large video files SSD → HDD when old / not-recently-accessed and the SSD is
   filling. Paths in `/srv/video` **never change** when a file moves between tiers.
@@ -364,6 +364,13 @@ entries. Prevent it:
 ---
 
 ## 7. Promote-on-detail-view (instant cold play, HDD stays asleep)
+
+| Today (2026-12-03) | |
+|---|---|
+| Engine | `beefy_promoter.py`, service `beefy-promoter`, loopback `127.0.0.1:9002`, armed (`DRY_RUN=0` in `/etc/beefy-promoter.conf`) |
+| Caller | retention-delete 04:31 (`Docker/Movie-Downloads/README.md` "Storage retention"): the season played in the last 24 h and the next, series only, none after 04:40, waits for the copies until 04:44 |
+| Refused | a folder already on the SSD or on both disks (`both`; the mover leaves sidecars on the SSD), rate limit 6/h, same path within 1 h |
+| Not built | the detail-view trigger below; films are never promoted |
 
 The naive "stream from HDD while copying to SSD" does **not** spin the drive down mid-film:
 the player's open file handle stays bound to the HDD branch for the whole session. The fix
@@ -633,7 +640,7 @@ place, **not** because the app is tier-aware:
 | **Bazarr** (subtitles) | `/srv/video/media` (video only) | Only on a full library sub-scan (limit it) | **No** | Writes subtitle **sidecars** (kept on SSD, never demoted); drive it by webhook, not periodic disk sweeps |
 | **Jellyfin** (media server) | `/srv/video` (read); NVMe for metadata/transcode | Yes on deep scans / image-extraction of cold files (mitigate) | **No** | Real-time monitoring instead of deep scans; metadata+transcode on NVMe; relies on the promoter for instant cold play |
 | **mover** (§5, host daemon, *not yet built*) | raw branches `ssd-hot` + `ssd-hot2` + `hdd-cold` | **Yes — by design** | **YES — fully tier-aware** | Demotes cold/non-seeding files SSD→HDD in a batched window |
-| **promoter** (§7, host daemon, *not yet built*) | raw branches | **Yes — wakes it to pre-copy** | **YES — fully tier-aware** | Copies a cold title to SSD on detail-view, before play |
+| **promoter** (§7, host daemon, armed 2026-12-03; detail-view trigger not built) | raw branches | **Yes — wakes it to pre-copy** | **YES — fully tier-aware** | Copies cold series seasons to SSD in the night window after plays (retention-delete) |
 | **Traefik / fastpi** (edge, the Pi) | *none* | No | **No — never, see §13.12** | Reverse-proxies HTTP only; never touches files |
 
 ### 13.2 Recommended on-pool directory layout (the basis for everything below)
@@ -911,7 +918,7 @@ the storage architecture is completely invisible and irrelevant to it.
 ## 14. Operational scenarios, current limitations & open decisions
 
 §13 explains *what each service must know*. This section closes the gaps a fresh review found:
-**(14.0)** the decided values, **(14.1)** what actually happens *today* (mover/promoter not built),
+**(14.0)** the decided values, **(14.1)** what happened before the mover and promoter were built,
 **(14.2)** scenarios §13 didn't spell out, and **(14.3)** the remaining open decisions. Read this
 before deploying any service.
 
@@ -933,7 +940,9 @@ sudo chown -R 1000:media /srv/video
 # (each container then sets PUID=1000, PGID=1000, UMASK=002 in its .env / compose environment)
 ```
 
-### 14.1 Interim reality — the mover and promoter are NOT built yet
+### 14.1 Interim reality — before the mover and promoter were built
+
+> Historical. The mover runs since 2026-10-28, the promoter is armed since 2026-12-03 (series seasons, nightly, §7); missing: the detail-view trigger, so a cold film play still wakes the HDD.
 
 Until §5 (mover) and §7 (promoter) exist, the "it just works" guarantees in §13 are only **partly**
 true. What is actually live today (§0):
@@ -1043,9 +1052,7 @@ transcode/seek patterns make raw atime a coarse proxy for "watched.")
   `category.create=ff` and carry the same `minfreespace` spill caveat as 14.2-B (a huge SMB copy can
   spill to HDD).
 - **E-books / Readarr (§13.8).** Retired with the audio tier (2026-07-03).
-- **Mover & promoter implementation (§5/§7).** The window (04:00–06:00) and policy are decided; the
-  daemons themselves still need building. This is the largest remaining piece and the one that makes
-  the spin-down design fully hold.
+- **Mover & promoter implementation (§5/§7).** Both built: the mover (2026-10-28), the promoter armed 2026-12-03 and called by retention-delete for series seasons. Still open: the detail-view trigger (§7).
 
 ---
 
