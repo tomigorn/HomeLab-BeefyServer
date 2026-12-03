@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Storage retention classifier (README "Storage retention", spec 2026-11-15): every library title is temporary or kept forever, with its stage dates (SSD until, HDD from, would-delete on, postponed reason).
 Reads Radarr/Sonarr (titles, imports, ratings, tags, profiles, queues), Seerr's media rows (series are keyed by Seerr's TMDB id, mapped by Sonarr id or TVDB id; unmapped series are protected), Jellyfin (Continue Watching, Next Up, plays of the last 14 days, coverage), Seerr's Collections store and the keep-forever store; scans only the SSD branches (the HDD is never touched, statvfs only, after a mount check). Rules: ../../Seerr/download-now/retention_rules.py.
-Writes /srv/appdata/indexer-bar/retention.json (read by the Seerr backend) and the leaving-soon history. Series promotion HDD→SSD is computed and logged only.
-Deletion (--apply) is off: it needs RETENTION_DELETE=1 and RETENTION_ENABLED_ON=YYYY-MM-DD (retention.conf), a synced clock, readable data (keep store, Collections, Seerr, Jellyfin coverage ≥ 90 %), the media lock, 04:00-04:40, and 7 days of "Leaving soon" per title. It unmonitors + tags first, then deletes files only, at most 20 attempts a night (5 for the space rule), and stops at the first error.
+Writes /srv/appdata/indexer-bar/retention.json (read by the Seerr backend), the leaving-soon history, the kept store (Keep forever by default stays once reached) and retention-leaving.prom (fastpi's evening digest).
+Series promotion HDD→SSD: the --apply run POSTs the seasons to the loopback promoter after the deletions, only with RETENTION_PROMOTE=1, none after 04:40, then waits for its queue until 04:44; other runs log "would promote".
+Deletion (--apply) needs RETENTION_DELETE=1 and RETENTION_ENABLED_ON=YYYY-MM-DD (retention.conf), a synced clock, readable data (keep store, Collections, Seerr, Jellyfin coverage ≥ 90 %), the media lock, 04:00-04:40, and 7 days of "Leaving soon" per title. It unmonitors + tags first, then deletes files only, at most 20 attempts a night (5 for the space rule), and stops at the first error.
 Usage: scripts/retention.py [--plan] [--dry-run] [--apply]"""
 import argparse
 import contextlib
@@ -14,6 +15,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import posixpath
 import re
 import shutil
 import subprocess
@@ -46,6 +48,9 @@ COVERAGE_MIN = 0.9
 LOCK_FILE = "/run/lock/beefy-media.lock"
 LOCK_WAIT = 240
 PROMOTE_HOURS = 24
+PROMOTER = "http://127.0.0.1:9002"
+PROMOTE_WAIT_END = datetime.time(4, 44)
+PROMOTE_POLL = 10
 GONE_CAP = 500
 JF_LISTS = {"leaving": ("user-retention-leaving", "Leaving soon", "temporary titles that leave within 7 days"),
             "gone": ("user-retention-gone", "Left the server", "files deleted by the storage cleanup; request again to download")}
@@ -336,6 +341,66 @@ def promotions(titles, plays, hot):
         want = [s for s in (season, season + 1) if s in t.seasons and not all(f in hot for f in t.seasons[s])]
         if want:
             out.append({"key": t.key, "title": t.title, "seasons": want, "played": iso})
+    return out
+
+
+def promote_on(env, apply):
+    return apply and env.get("RETENTION_PROMOTE") == "1"
+
+
+def season_dir(t, season):
+    """The pool-relative folder of a season's files (the promoter's path), None when they lie in more than one folder."""
+    dirs = {posixpath.dirname(f) for f in t.seasons.get(season) or []}
+    return dirs.pop() if len(dirs) == 1 else None
+
+
+def promoter(url):
+    """(post(path), status()) of the loopback promoter (Server/3-Storage-Layout-and-Spindown/beefy_promoter.py)."""
+    call = api(url, {})
+    return (lambda path: call("/promote", "POST", {"path": path})), (lambda: call("/status"))
+
+
+def promote_seasons(promote, titles, post, status, clock, log, sleep=time.sleep):
+    """Series promotion HDD→SSD (spec: series only, night window only): POSTs each season folder of promotions() once, none after 04:40; a refusal (already hot, split SSD/HDD season, rate limit) is logged, not retried. Then waits until the promoter's queue is empty, at most until 04:44. Returns {path: outcome}."""
+    units, out, sent = {t.key: t for t in titles}, {}, {}
+    for p, season in [(p, season) for p in promote for season in p["seasons"]]:
+        if not in_night(clock()):
+            log("retention: 04:40 reached - no more promotions tonight")
+            break
+        t = units.get(p["key"])
+        path = season_dir(t, season) if t else None
+        if not path:
+            log(f"retention: {p['key']} ({p['title']}) season {season}: files in more than one folder - not promoted")
+            continue
+        try:
+            r = post(path) or {}
+        except (OSError, ValueError) as e:
+            log(f"retention: promoter unreachable ({type(e).__name__}: {e}) - no promotions tonight")
+            return out
+        if r.get("accepted"):
+            sent[path] = p
+            log(f"retention: {p['key']} ({p['title']}) {path}: queued for the SSD (played {p['played']})")
+        else:
+            out[path] = r.get("reason") or "refused"
+            log(f"retention: {p['key']} ({p['title']}) {path}: not promoted ({out[path]})")
+    last = {}
+    while sent:
+        if clock().astimezone(TZ).time() >= PROMOTE_WAIT_END:
+            log(f"retention: 04:44 reached - stopped waiting, the promoter is still copying: {', '.join(p for p in sent if p == last.get('inflight') or p in (last.get('queued') or []))}")
+            break
+        try:
+            last = status() or {}
+        except (OSError, ValueError) as e:
+            log(f"retention: promoter status unreadable ({type(e).__name__}) - stopped waiting")
+            break
+        if not last.get("inflight") and not last.get("queued"):
+            break
+        sleep(PROMOTE_POLL)
+    recent = {r.get("path"): r.get("outcome") for r in last.get("recent") or [] if isinstance(r, dict)}
+    for path, p in sent.items():
+        busy = path == last.get("inflight") or path in (last.get("queued") or [])
+        out[path] = "still copying" if busy else recent.get(path) or "unknown"
+        log(f"retention: {p['key']} ({p['title']}) {path}: {out[path]}")
     return out
 
 
@@ -856,6 +921,10 @@ def plan_lines(doc, overrides, today):
     return out
 
 
+def now_local():
+    return datetime.datetime.now(TZ).replace(microsecond=0)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Storage retention classifier (observe mode unless switched on)")
     ap.add_argument("--plan", action="store_true", help="print every title with its stage dates, write nothing")
@@ -864,7 +933,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     env = os.environ
     say = lambda l: print(l, flush=True)  # noqa: E731
-    now = datetime.datetime.now(TZ).replace(microsecond=0)
+    now = now_local()
     try:
         hdd = hdd_usage(env.get("COLD", "/srv/.disks/hdd-cold"))
     except NotMounted as e:
@@ -923,8 +992,10 @@ def main(argv=None):
     say(f"retention: {len(entries)} titles, {sm['keep']} kept forever, {sm['temporary']} temporary, next would-delete {sm['next']}, HDD {doc['hdd']['usedPct']} %, clock NTP-synced: {clock or 'unknown'}{'' if switch.on else ', observe mode'}")
     for p in problems:
         say(f"retention: WARNING {p} - deletion would be refused")
-    for p in promote:
-        say(f"retention: would promote {p['key']} ({p['title']}) seasons {p['seasons']} to the SSD (played {p['played']}); observe only, nothing moved")
+    if not promote_on(env, a.apply):
+        how = "the 04:31 delete run promotes it" if env.get("RETENTION_PROMOTE") == "1" else "promotion off (RETENTION_PROMOTE)"
+        for p in promote:
+            say(f"retention: would promote {p['key']} ({p['title']}) seasons {p['seasons']} to the SSD (played {p['played']}); {how}")
     unmapped = [t.title for t in lib.titles if t.unmapped]
     if unmapped:
         say(f"retention: {len(unmapped)} series without a Seerr row protected: {', '.join(unmapped[:10])}")
@@ -964,9 +1035,12 @@ def main(argv=None):
                 done, space = 0, 0
             else:
                 done, space = delete_due(lib.titles, entries, overrides, now, switch, lambda app: arr[app], say, night, gone_file=state / "retention-gone.json",
-                                         clock=lambda: datetime.datetime.now(TZ), pool=env.get("RT_POOL", POOL))
+                                         clock=now_local, pool=env.get("RT_POOL", POOL))
         if done:
             write_atomic(night_file, night_record(last, now.date(), hdd[1], done, space, night.failed))
+        if promote_on(env, a.apply):
+            post, status = promoter(env.get("RT_PROMOTER", PROMOTER))
+            promote_seasons(promote, lib.titles, post, status, now_local, say)
     if switch.on:
         write_atomic(state / "retention-lists.json", jellyfin_lists(entries, overrides, read_gone(state / "retention-gone.json"), now.date(), switch.since))
     if night is not None and night.failed:

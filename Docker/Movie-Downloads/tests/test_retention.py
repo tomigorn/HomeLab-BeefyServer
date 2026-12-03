@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/retention.py: storage retention classifier (README "Storage retention") against fake Radarr, Sonarr, Seerr, Jellyfin and a fake pool; deletion only with fakes, off by default, and every guard that must hold before it may run.
 Usage: python3 tests/test_retention.py"""
+import contextlib
 import datetime
 import fcntl
 import importlib.util
@@ -538,6 +539,94 @@ class LeavingMetric(unittest.TestCase):
             self.assertFalse(pathlib.Path(d, "retention-leaving.prom").exists())
             main_with_fakes(env, [])
             self.assertIn("beefy_retention_leaving_titles ", pathlib.Path(d, "retention-leaving.prom").read_text())
+
+
+class Promote(unittest.TestCase):
+    """Series promotion (owner 2026-12-03): the --apply run POSTs each season of promotions() to the loopback promoter after the deletions, only with RETENTION_PROMOTE=1, none after 04:40, then waits for the promoter's queue (cap 04:44)."""
+    WANT = [{"key": "tv/2001", "title": "New Show", "seasons": [2, 3], "played": "2027-02-10T03:00:00Z"}]
+    S2, S3 = "media/tv/New Show (2025)/Season 02", "media/tv/New Show (2025)/Season 03"
+
+    def setUp(self):
+        self.titles, self.logs, self.posts = library().titles, [], []
+
+    def post(self, answers):
+        def call(path):
+            self.posts.append(path)
+            return answers[path]
+        return call
+
+    def run_it(self, answers, statuses, times):
+        statuses, times = iter(statuses), iter(times)
+        return rt.promote_seasons(self.WANT, self.titles, self.post(answers), lambda: next(statuses), lambda: next(times), self.logs.append, sleep=lambda s: None)
+
+    def test_switch_on_and_apply_both_needed(self):
+        self.assertTrue(rt.promote_on({"RETENTION_PROMOTE": "1"}, True))
+        self.assertFalse(rt.promote_on({"RETENTION_PROMOTE": "1"}, False))
+        self.assertFalse(rt.promote_on({"RETENTION_PROMOTE": "0"}, True))
+        self.assertFalse(rt.promote_on({}, True))
+
+    def test_each_season_folder_once_refusals_logged_then_waits_for_the_queue(self):
+        done = {"inflight": None, "queued": [], "recent": [{"path": self.S2, "outcome": "promoted"}]}
+        got = self.run_it({self.S2: {"accepted": True, "reason": "queued"}, self.S3: {"accepted": False, "reason": "already hot"}},
+                          [{"inflight": self.S2, "queued": []}, done], [NIGHT] * 10)
+        self.assertEqual(self.posts, [self.S2, self.S3])
+        self.assertEqual(got, {self.S2: "promoted", self.S3: "already hot"})
+        text = "\n".join(self.logs)
+        self.assertIn("Season 03: not promoted (already hot)", text)
+        self.assertIn("Season 02: promoted", text)
+        self.assertNotIn("would promote", text)
+
+    def test_no_promotion_starts_after_0440(self):
+        got = self.run_it({self.S2: {"accepted": True}}, [], [NIGHT.replace(minute=40)] * 5)
+        self.assertEqual((self.posts, got), ([], {}))
+        self.assertTrue(any("04:40" in l for l in self.logs))
+        self.posts.clear()
+        self.run_it({self.S2: {"accepted": True}, self.S3: {"accepted": True}}, [{"inflight": None, "queued": [], "recent": []}],
+                    [NIGHT, NIGHT.replace(minute=40)] + [NIGHT.replace(minute=41)] * 5)
+        self.assertEqual(self.posts, [self.S2])
+
+    def test_waiting_for_the_copies_ends_at_0444(self):
+        busy = {"inflight": self.S2, "queued": [self.S3]}
+        self.run_it({self.S2: {"accepted": True}, self.S3: {"accepted": True}}, [busy] * 10, [NIGHT, NIGHT, NIGHT, NIGHT.replace(minute=44)] + [NIGHT.replace(minute=44)] * 5)
+        self.assertTrue(any("04:44" in l and "still copying" in l for l in self.logs))
+
+    def test_an_unreachable_promoter_is_logged_and_nothing_else_is_tried(self):
+        def down(path):
+            self.posts.append(path)
+            raise OSError("refused")
+        rt.promote_seasons(self.WANT, self.titles, down, lambda: {}, lambda: NIGHT, self.logs.append, sleep=lambda s: None)
+        self.assertEqual(self.posts, [self.S2])
+        self.assertTrue(any("promoter unreachable" in l for l in self.logs))
+
+    def test_season_folder_is_the_folder_of_its_files(self):
+        t = keys(rt.Library(self.titles, []))["tv/2001"]
+        self.assertEqual(rt.season_dir(t, 2), self.S2)
+        t.seasons[2].append("media/tv/New Show (2025)/Extras/x.mkv")
+        self.assertIsNone(rt.season_dir(t, 2))
+
+    def main_run(self, env, argv):
+        calls, logs = [], []
+        with tempfile.TemporaryDirectory() as d:
+            base = {"RT_STATE": d, "RT_OUT": str(pathlib.Path(d, "out.json")), "RT_KEEP": str(pathlib.Path(d, "keep.json")), "RT_COLLECTIONS": str(pathlib.Path(d, "lists.json")), "HOT": d}
+            pathlib.Path(base["RT_COLLECTIONS"]).write_text(json.dumps({"lists": []}))
+
+            def promoter(url):
+                return (lambda path: calls.append(path) or {"accepted": True}), (lambda: {"inflight": None, "queued": [], "recent": [{"path": p, "outcome": "promoted"} for p in calls]})
+
+            @contextlib.contextmanager
+            def lock():
+                yield True
+            main_with_fakes({**base, **env}, argv, logs, promoter=promoter, promotions=lambda titles, plays, hot: self.WANT, queue_keys=lambda apis, titles: set(),
+                            media_lock=lock, now_local=lambda: NIGHT)
+        return calls, logs
+
+    def test_main_promotes_only_in_the_apply_run_with_the_switch_on(self):
+        self.assertEqual(self.main_run({"RETENTION_PROMOTE": "1"}, ["--apply"])[0], [self.S2, self.S3])
+        self.assertEqual(self.main_run({}, ["--apply"])[0], [])
+        calls, logs = self.main_run({"RETENTION_PROMOTE": "1"}, ["--dry-run"])
+        self.assertEqual(calls, [])
+        self.assertTrue(any("would promote tv/2001" in l and "04:31" in l for l in logs))
+        self.assertEqual(self.main_run({"RETENTION_PROMOTE": "1"}, [])[0], [])
 
 
 def main_with_fakes(env, argv, logs=None, **patches):
