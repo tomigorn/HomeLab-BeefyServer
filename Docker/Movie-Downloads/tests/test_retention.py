@@ -496,6 +496,50 @@ class KeptStore(unittest.TestCase):
         self.assertTrue(any("retention-kept.json" in p for p in json.loads(pathlib.Path(self.tmp.name, "out.json").read_text())["problems"]))
 
 
+class LeavingMetric(unittest.TestCase):
+    """The evening digest lists the temporary titles leaving within 7 days (owner 2026-12-03): one line per title, sorted by date."""
+    TODAY = datetime.date(2027, 1, 25)
+
+    def entries(self):
+        e = rt.classify(library().titles, {}, set(), set(), set(), (100, 10), self.TODAY)
+        e["movie/1005"].update(default=False, reasons=[], due="2027-01-28", t='Niche "Film"')
+        return e
+
+    def test_one_line_per_leaving_title_sorted_by_date_then_title(self):
+        e = self.entries()
+        e["movie/1006"].update(default=False, reasons=[], due="2027-01-28", t="Another Film")
+        soon = {k: {"since": "2027-01-20"} for k in ("movie/1001", "movie/1005", "movie/1006")}
+        text = rt.leaving_prom(e, {}, soon, self.TODAY, datetime.date(2026, 11, 16), datetime.date(2026, 11, 16), NOW)
+        lines = [l for l in text.splitlines() if l.startswith("beefy_retention_leaving_info")]
+        self.assertEqual(lines, ['beefy_retention_leaving_info{key="movie/1006",title="Another Film (2025)",delete_on="2027-01-28"} 1',
+                                 'beefy_retention_leaving_info{key="movie/1005",title="Niche \\"Film\\" (2022)",delete_on="2027-01-28"} 1',
+                                 'beefy_retention_leaving_info{key="movie/1001",title="New Film (2025)",delete_on="2027-01-30"} 1'])
+        self.assertIn("beefy_retention_leaving_titles 3", text)
+        self.assertIn(f"beefy_retention_leaving_updated_timestamp_seconds {int(NOW.timestamp())}", text)
+
+    def test_the_date_is_never_before_seven_days_of_leaving_soon(self):
+        soon = {"movie/1001": {"since": "2027-01-24"}}
+        text = rt.leaving_prom(self.entries(), {}, soon, self.TODAY, datetime.date(2026, 11, 16), datetime.date(2026, 11, 16), NOW)
+        self.assertIn('key="movie/1001",title="New Film (2025)",delete_on="2027-01-31"', text)
+
+    def test_kept_titles_and_observe_mode_list_nothing(self):
+        text = rt.leaving_prom(self.entries(), {"movie/1001": True, "movie/1005": True}, {}, self.TODAY, datetime.date(2026, 11, 16), datetime.date(2026, 11, 16), NOW)
+        self.assertNotIn("leaving_info{", text)
+        self.assertIn("beefy_retention_leaving_titles 0", text)
+        text = rt.leaving_prom(self.entries(), {}, {}, self.TODAY, None, None, NOW)
+        self.assertIn("beefy_retention_leaving_titles 0", text)
+
+    def test_written_next_to_the_other_state_on_real_runs_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {"RT_STATE": d, "RT_OUT": str(pathlib.Path(d, "out.json")), "RT_KEEP": str(pathlib.Path(d, "keep.json")), "RT_COLLECTIONS": str(pathlib.Path(d, "lists.json")), "HOT": d,
+                   "RETENTION_DELETE": "1", "RETENTION_ENABLED_ON": "2026-11-16"}
+            pathlib.Path(env["RT_COLLECTIONS"]).write_text(json.dumps({"lists": []}))
+            main_with_fakes(env, ["--dry-run"])
+            self.assertFalse(pathlib.Path(d, "retention-leaving.prom").exists())
+            main_with_fakes(env, [])
+            self.assertIn("beefy_retention_leaving_titles ", pathlib.Path(d, "retention-leaving.prom").read_text())
+
+
 def main_with_fakes(env, argv, logs=None, **patches):
     """Runs rt.main with fake APIs, an always-mounted HDD and a synced clock; patches: module attributes to swap for the run; logs: collects the printed lines."""
     lib = library()
