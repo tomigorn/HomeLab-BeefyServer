@@ -22,7 +22,7 @@ import unittest
 
 def load(hot, cold, **env):
     os.environ.update({"HOT": hot, "COLD": cold, "POOL": "/srv/video",
-                       "DRY_RUN": "1", "TIER_MOVE": "/bin/true"})
+                       "DRY_RUN": "1", "TIER_MOVE": "/bin/true", "HOLD_CMD": "/bin/true"})
     os.environ.update(env)
     spec = importlib.util.spec_from_file_location(
         "bp", os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -32,13 +32,19 @@ def load(hot, cold, **env):
     return m
 
 
+def touch(branch, rel):
+    path = os.path.join(branch, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").close()
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.hot = os.path.join(self.tmp, "hot")
         self.cold = os.path.join(self.tmp, "cold")
-        os.makedirs(os.path.join(self.hot, "media/movies/HotFilm"))
-        os.makedirs(os.path.join(self.cold, "media/movies/ColdFilm"))
+        touch(self.hot, "media/movies/HotFilm/HotFilm.mkv")
+        touch(self.cold, "media/movies/ColdFilm/ColdFilm.mkv")
         self.m = load(self.hot, self.cold)
 
     def tearDown(self):
@@ -74,15 +80,50 @@ class TestTierDetection(Base):
 
     def test_second_hot_branch_counts_as_hot(self):
         hot2 = os.path.join(self.tmp, "hot2")
-        os.makedirs(os.path.join(hot2, "media/movies/Hot2Film"))
+        touch(hot2, "media/movies/Hot2Film/Hot2Film.mp4")
         m = load(self.hot + " " + hot2, self.cold)
         self.assertEqual(m.tier_of("media/movies/Hot2Film"), "hot")
         self.assertEqual(m.tier_of("media/movies/HotFilm"), "hot")
         self.assertIsNone(m.tier_of("media/movies/Nonexistent"))
 
-    def test_both_branches(self):
-        os.makedirs(os.path.join(self.hot, "media/movies/ColdFilm"))
-        self.assertEqual(self.m.tier_of("media/movies/ColdFilm"), "both")
+    def test_judged_by_the_video_files_not_the_folder(self):
+        # the mover leaves sidecars on the SSD after a demote: the season folder exists on both disks
+        season = "media/tv/Show/Season 02"
+        touch(self.hot, season + "/Show S02E01.en.srt")
+        touch(self.hot, season + "/Show S02E01.nfo")
+        touch(self.cold, season + "/Show S02E01.mkv")
+        self.assertEqual(self.m.tier_of(season), "cold")
+        ok, reason = self.m.PROMOTER.submit(season)
+        self.assertEqual((ok, reason), (True, "queued"))
+
+    def test_one_video_only_on_the_hdd_makes_a_season_cold(self):
+        season = "media/tv/Show/Season 03"
+        touch(self.hot, season + "/Show S03E01.mkv")
+        touch(self.cold, season + "/Show S03E02.m4v")
+        self.assertEqual(self.m.tier_of(season), "cold")
+
+    def test_all_videos_on_an_ssd_is_hot_whatever_the_hdd_holds(self):
+        season = "media/tv/Show/Season 04"
+        touch(self.hot, season + "/Show S04E01.mkv")
+        touch(self.cold, season + "/Show S04E01.nfo")
+        self.assertEqual(self.m.tier_of(season), "hot")
+        self.assertEqual(self.m.PROMOTER.submit(season), (False, "already hot"))
+
+    def test_phone_versions_on_the_hdd_do_not_make_a_season_cold(self):
+        # Movie-Downloads README "Phone versions": kept on the HDD on purpose
+        season = "media/tv/Knight/Season 01"
+        touch(self.hot, season + "/Knight - S01E01 - The Hedge Knight [WEBDL-2160p].mkv")
+        touch(self.cold, season + "/Knight (2026) - S01E01 - Phone 1080p.mkv")
+        touch(self.cold, "media/movies/Film (2020)/Film (2020) - Phone 720p.mp4")
+        touch(self.hot, "media/movies/Film (2020)/Film (2020).mkv")
+        self.assertEqual(self.m.tier_of(season), "hot")
+        self.assertEqual(self.m.tier_of("media/movies/Film (2020)"), "hot")
+        self.assertEqual(self.m.PROMOTER.submit(season), (False, "already hot"))
+
+    def test_sidecars_only_or_dot_files_are_no_videos(self):
+        touch(self.cold, "media/tv/Empty/Season 01/x.nfo")
+        touch(self.cold, "media/tv/Empty/Season 01/.part.mkv")
+        self.assertIsNone(self.m.tier_of("media/tv/Empty/Season 01"))
 
 
 class TestSubmitPolicy(Base):
@@ -142,6 +183,83 @@ class TestSubmitPolicy(Base):
             self.m.PROMOTER.recent.append((now, f"media/movies/X{i}", "refused"))
         ok, _ = self.m.PROMOTER.submit("media/movies/ColdFilm")
         self.assertTrue(ok)
+
+
+class FakeHold:
+    def __init__(self):
+        self.events = []
+
+    def on(self):
+        self.events.append("on")
+
+    def off(self):
+        self.events.append("off")
+
+
+def drained(p, timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        with p.lock:
+            if not p.q and p.inflight is None and not p.held:
+                return True
+        time.sleep(0.02)
+    return False
+
+
+class TestKeepAwakeHold(Base):
+    """While a copy is queued or running the promoter holds beefy awake (own hold `promoter`, never the shared file)."""
+
+    def test_hold_on_while_copying_released_when_the_queue_is_empty(self):
+        hold = FakeHold()
+        p = self.m.Promoter(hold)
+        self.assertEqual(p.submit("media/movies/ColdFilm"), (True, "queued"))
+        self.assertTrue(drained(p))
+        self.assertEqual(hold.events, ["on", "off"])
+
+    def test_released_when_a_copy_fails(self):
+        hold = FakeHold()
+        p = self.m.Promoter(hold)
+
+        def boom(rel):
+            raise RuntimeError("tier-move exploded")
+        p._promote = boom
+        p.submit("media/movies/ColdFilm")
+        self.assertTrue(drained(p))
+        self.assertEqual(hold.events, ["on", "off"])
+        self.assertEqual(p.recent[-1][1:], ("media/movies/ColdFilm", "error"))
+
+    def test_a_refused_request_takes_no_hold(self):
+        hold = FakeHold()
+        p = self.m.Promoter(hold)
+        p.submit("media/movies/HotFilm")
+        time.sleep(0.1)
+        self.assertEqual(hold.events, [])
+
+    def test_released_on_exit(self):
+        hold = FakeHold()
+        p = self.m.Promoter(hold)
+        p.held = True
+        p.release()
+        self.assertEqual(hold.events, ["off"])
+
+    def test_hold_command_names_its_own_holder(self):
+        log = os.path.join(self.tmp, "calls")
+        fake = os.path.join(self.tmp, "keep-awake")
+        with open(fake, "w") as f:
+            f.write(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+        os.chmod(fake, 0o755)
+        h = self.m.Hold(fake, "promoter")
+        h.on()
+        h.off()
+        with open(log) as f:
+            self.assertEqual(f.read().splitlines(), ["on promoter", "off promoter"])
+        with self.assertRaises(ValueError):
+            self.m.Hold(fake, "")
+
+    def test_a_failing_hold_command_never_stops_a_copy(self):
+        h = self.m.Hold(os.path.join(self.tmp, "missing"), "promoter")
+        h.on()
+        h.off()
 
 
 class TestJellyfinPayload(Base):

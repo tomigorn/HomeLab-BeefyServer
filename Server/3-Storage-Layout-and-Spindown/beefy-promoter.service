@@ -10,6 +10,8 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=-/etc/beefy-promoter.conf
 ExecStart=/usr/local/sbin/beefy_promoter.py
+# A crash or kill skips the promoter's own release of its keep-awake hold.
+ExecStopPost=-/usr/local/sbin/beefy-keep-awake off promoter
 Restart=on-failure
 RestartSec=10
 Nice=5
