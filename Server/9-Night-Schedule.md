@@ -4,7 +4,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 
 | Part | What |
 |---|---|
-| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`) |
+| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`); fastpi `beefy-chapters-wake` 01:50 for the chapters run, beefy then stays up into the window (one wake a night) |
 | Hold | `beefy-maintenance-window.timer` 03:58 → `.service` holds `beefy-keep-awake on maintenance-window` (its own file, other holds stay), sleeps 47 min (to 04:45), then waits until none of the window jobs runs (cap 45 min) and releases. Cost about 0.50 CHF/year |
 | Install | `Server/9-Night-Schedule/install.sh` (idempotent; drop-ins `dropins/<unit>.d/night-window.conf`, user ones in `user-dropins/`). A timer restart may run its job once at install time |
 | Test | `Server/9-Night-Schedule/test-beefy-maintenance-window` |
@@ -14,6 +14,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 
 | Time | Job |
 |---|---|
+| 01:55-03:55 | chapters, first part (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, no file that would end after 03:55, none while upscale runs; lowest priority, holds beefy awake while it runs |
 | 03:58 | window opens |
 | 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no title after 04:40), Seerr radarr-scan |
 | 04:01-04:06 | apt-daily, logrotate, dpkg-db-backup, Seerr download-sync-reset 04:03, clamav-scan 04:05, Seerr sonarr-scan 04:05, Wed beefy-restore-test 04:02 (database restore test, `10-Backup.md`; the window waits for it), sysstat-rotate/summary |
@@ -24,7 +25,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 | 04:30-04:44 | anacron 04:30 (`cron.daily` 04:35: chkrootkit, rkhunter), Jellyfin chapters 04:30, Seerr availability-sync 04:30, retention-delete 04:31 (on since 2026-11-16; holds the media lock, deletes nothing after 04:40; then promotes series seasons played in the last 24 h through beefy-promoter, none started after 04:40, waits for the copies until 04:44 (a copy still running holds beefy awake itself: `beefy-keep-awake on promoter`); the window waits for it; `Docker/Movie-Downloads/README.md` "Storage retention"), image-cache 04:32, segments 04:33, apt-daily-upgrade 04:34 (then the OS update report, `11-OS-Updates.md`), Sun blocklisted-tags 04:34, man-db 04:36, recycle-bin 04:37 (deletes what has been in `/srv/video/.recyclebin` for 7 days since its move, `Docker/Movie-Downloads/README.md` "Recycle bin"; the window waits for it), Jellyfin studio-logos 04:38, Jellyfin popular lists 04:39 (Prowlarr release checks, never grabs; then region rows, `Docker/Jellyfin/README.md` "Region rows"), tmpfiles-clean 04:40, kernel-reboot 04:40 (only a kernel pending > 12 h, nobody streaming, no hold; waits up to 10 min for the window jobs, `11-OS-Updates.md`), update-notifier 04:41 (Sun motd 04:42), launchpadlib cache clean 04:43 (user), Jellyfin daily tasks 04:35-04:44, docker-engine-update 04:44 (a newer Docker engine once 3 days old, nobody streaming, no hold, after the window jobs; check + rollback; the window waits for it, `11-OS-Updates.md`) |
 | 04:45 | window releases (after the listed jobs), idle watcher powers off ~15 min later |
 | 04:46-05:50 | subtitle-translate (`Docker/Subtitle-Translate`): translated German/English subtitles, one title at a time, no new title after 05:50; holds beefy awake while it runs (only when nobody holds it) |
-| 04:47-05:50 | chapters (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, ≤ 30 files, no file that would end after 05:50; holds beefy awake while it runs. **Timer off until the owner arms it** |
+| 04:47-05:50 | chapters, second part (`Docker/Movie-Downloads/README.md` "Chapters"): no file that would end after 05:50; **Sunday until 22:00**, no new file while someone watches |
 
 fastpi pulls from beefy at 04:02-04:20 (never wakes it: `fetch_nowake`).
 
