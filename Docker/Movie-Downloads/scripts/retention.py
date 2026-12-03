@@ -566,15 +566,40 @@ def recycle_pending(gone, today):
     return sum(g.get("hddBytes") or 0 for g in gone if isinstance(g.get("at"), str) and g["at"] > limit)
 
 
-def jellyfin_lists(entries, overrides, gone, today, since):
-    """Own-list rows (Seerr Collections format) for Jellyfin's Collections & Trending: titles leaving within 7 days (real items) and titles whose files went (placeholders, requestable again), by Seerr's TMDB id."""
-    leaving = []
+def leaving(entries, overrides, today, since):
+    """[(delete on, key)] of the temporary titles that show "Leaving soon", by date."""
+    out = []
     for k, e in entries.items():
         st = rr.effective(e, override_for(overrides, k, e), today, since)
         if not st["keep"] and st["soon"]:
-            leaving.append((st["deleteOn"], k))
+            out.append((st["deleteOn"], k))
+    return sorted(out)
+
+
+def prom_label(v):
+    return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def leaving_prom(entries, overrides, soon, today, since, first_on, now):
+    """Textfile metric for fastpi's evening digest (copied by beefy-idle-pull): one beefy_retention_leaving_info per title leaving within 7 days, sorted by date then title; its date is never before 7 days of "Leaving soon" counted from switch-on (as delete_due). Observe mode: none."""
     rows = []
-    for which, keys in (("leaving", [k for _, k in sorted(leaving)]), ("gone", [g["key"] for g in gone if rr.parse_key(g.get("key"))])):
+    for when, k in (leaving(entries, overrides, today, since) if since else []):
+        s = (soon.get(k) or {}).get("since") or today.isoformat()
+        start = max(datetime.date.fromisoformat(s), first_on or datetime.date.min)
+        day = max(when, (start + datetime.timedelta(days=SOON_DAYS_BEFORE_DELETE)).isoformat())
+        e = entries[k]
+        rows.append((day, f"{e.get('t', '')} ({e.get('y') or '?'})", k))
+    lines = ["# HELP beefy_retention_leaving_info A temporary title that leaves the server within 7 days (delete_on: the earliest night).", "# TYPE beefy_retention_leaving_info gauge"]
+    lines += [f'beefy_retention_leaving_info{{key="{prom_label(k)}",title="{prom_label(title)}",delete_on="{day}"}} 1' for day, title, k in sorted(rows)]
+    lines += ["# TYPE beefy_retention_leaving_titles gauge", f"beefy_retention_leaving_titles {len(rows)}",
+              "# TYPE beefy_retention_leaving_updated_timestamp_seconds gauge", f"beefy_retention_leaving_updated_timestamp_seconds {int(now.timestamp())}"]
+    return "\n".join(lines) + "\n"
+
+
+def jellyfin_lists(entries, overrides, gone, today, since):
+    """Own-list rows (Seerr Collections format) for Jellyfin's Collections & Trending: titles leaving within 7 days (real items) and titles whose files went (placeholders, requestable again), by Seerr's TMDB id."""
+    rows = []
+    for which, keys in (("leaving", [k for _, k in leaving(entries, overrides, today, since)]), ("gone", [g["key"] for g in gone if rr.parse_key(g.get("key"))])):
         lid, name, query = JF_LISTS[which]
         items = [{"k": rr.parse_key(k)[0], "id": rr.parse_key(k)[1]} for k in dict.fromkeys(keys)]
         rows.append({"id": lid, "name": name, "ownerName": "the server", "query": query, "items": items[:100]})
@@ -800,7 +825,7 @@ def write_atomic(path, data, mode=0o644):
     path = pathlib.Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".retention-")
     with os.fdopen(fd, "w") as f:
-        json.dump(data, f, separators=(",", ":"))
+        f.write(data if isinstance(data, str) else json.dumps(data, separators=(",", ":")))
         f.flush()
         os.fsync(f.fileno())
     os.chmod(tmp, mode)
@@ -923,6 +948,7 @@ def main(argv=None):
     if last != before:
         write_atomic(night_file, last)
     first_on = datetime.date.fromisoformat(last["firstOn"]) if last.get("firstOn") else None
+    write_atomic(state / "retention-leaving.prom", leaving_prom(entries, overrides, soon, now.date(), switch.since, first_on, now))
     night = None
     if a.apply:
         try:
