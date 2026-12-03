@@ -361,7 +361,7 @@ def promoter(url):
 
 
 def promote_seasons(promote, titles, post, status, clock, log, sleep=time.sleep):
-    """Series promotion HDD→SSD (spec: series only, night window only): POSTs each season folder of promotions() once, none after 04:40; a refusal (already hot, split SSD/HDD season, rate limit) is logged, not retried. Then waits until the promoter's queue is empty, at most until 04:44. Returns {path: outcome}."""
+    """Series promotion HDD→SSD (spec: series only, night window only): POSTs each season folder of promotions() once, none after 04:40; a refusal (already hot, rate limit, promoted within the hour) is logged, not retried. Then waits until the promoter's queue is empty, at most until 04:44. Returns {path: outcome}."""
     units, out, sent = {t.key: t for t in titles}, {}, {}
     for p, season in [(p, season) for p in promote for season in p["seasons"]]:
         if not in_night(clock()):
