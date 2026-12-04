@@ -35,9 +35,16 @@ units=$(grep -rl "beefy-keep-awake" "$REPO/Docker" "$REPO/Server" --include='*.s
 ok "units found" '[ -n "$units" ]'
 for u in $units; do
   n=$(basename "$u" .service)
-  ok "$n takes its own hold" 'grep -qE "^ExecStartPre=\+?/usr/local/sbin/beefy-keep-awake on [a-z0-9-]+$" "$u"'
   h=$(sed -nE 's#^ExecStartPre=\+?/usr/local/sbin/beefy-keep-awake on ([a-z0-9-]+)$#\1#p' "$u")
-  ok "$n releases the same hold" 'grep -qE "^ExecStopPost=\+?/usr/local/sbin/beefy-keep-awake off $h$" "$u"'
+  if [ -n "$h" ]; then
+    ok "$n takes its own hold" 'true'
+  else
+    # a daemon holds only while it works: its own code takes the hold, the unit releases it after a crash
+    h=$(sed -nE 's#^ExecStopPost=-?\+?/usr/local/sbin/beefy-keep-awake off ([a-z0-9-]+)$#\1#p' "$u")
+    script=$(find "$REPO" -name "$(basename "$(sed -n 's/^ExecStart=//p' "$u" | cut -d' ' -f1)")" | head -1)
+    ok "$n takes its own hold in its code" '[ -n "$h" ] && [ -n "$script" ] && grep -q "keep-awake" "$script" && grep -q "\"$h\"" "$script"'
+  fi
+  ok "$n releases the same hold" 'grep -qE "^ExecStopPost=-?\+?/usr/local/sbin/beefy-keep-awake off $h$" "$u"'
   ok "$n never removes the shared file" '! grep -qE "keep-awake off *$|rm -f /run/beefy-keep-awake( |$)" "$u"'
 done
 ok "apt hook uses its own holder file" 'grep -q "beefy-keep-awake.d/apt" "$D/apt-99-beefy-keep-awake.conf" && ! grep -q "rm -f /run/beefy-keep-awake " "$D/apt-99-beefy-keep-awake.conf"'
