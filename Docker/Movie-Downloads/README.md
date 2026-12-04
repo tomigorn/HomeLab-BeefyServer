@@ -1089,7 +1089,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Count | `sudo scripts/chapters.py --count`: real files without chapters |
 | Single files | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
 | Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
-| Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import), playing now, Nosferatu; file changed during detection |
+| Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import), playing now, Nosferatu; file changed during detection; "no breaks found" is remembered in `/srv/appdata/chapters/state.json` (path, size, mtime) and the file is left out of later runs until it changes |
 | Estimate | 15 s + 3.0 s per video minute (≤ 1920 wide) or 9.5 s (wider), QSV measured 2026-12-03 |
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |
 | Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none), written once, before the first change |
@@ -1120,10 +1120,10 @@ fastpi wakes beefy for the chapters run (01:50) and the PGS subtitles run (22:10
 
 | | |
 |---|---|
-| Count | `scripts/waiting-files.py` → `~/.local/state/movie-downloads/waiting-files.json` `{"updated": "<time with zone>", "chapters": n, "pgs-subtitles": n}`: chapters = SSD titles of the chapters library list; pgs-subtitles = SSD files with PGS not handled since they last changed (`state.json`). Jellyfin + a stat on the SSD branches only, never the HDD (~0.4 s CPU, ~6 s) |
+| Count | `scripts/waiting-files.py` → `~/.local/state/movie-downloads/waiting-files.json` `{"updated": "<time with zone>", "chapters": n, "pgs-subtitles": n}`: chapters = SSD titles of the chapters library list the run would work on; pgs-subtitles = SSD files with PGS not handled since they last changed and not refused. Jellyfin + a stat on the SSD branches only, never the HDD (~0.4 s CPU, ~6 s) |
 | Runs | `systemd/waiting-files.timer` every 15 min while beefy is awake (`User=buntu`, sandboxed); fastpi's `beefy-night-jobs-poll` copies the file every 5 min, never wakes beefy |
 | fastpi decides | count > 0: wake; fresh 0: no wake (logged); no count, a job left out (its count failed here) or older than 26 h: wake (fail open). The 03:55 wake refreshes it every night; a file imported after the last count waits at most one more night |
-| Over-count | a file the run never finishes (chapters "no breaks found", a partly converted PGS file) stays in the count: the wake then still happens (safe side) |
+| Left out | chapters: files whose run found no breaks and that are unchanged since (`/srv/appdata/chapters/state.json`); pgs-subtitles: files `pgs-subtitles.py` refuses (`refused()`: partly converted, not mkv, Nosferatu) and failed-check files unchanged since. So a count of 0 really means nothing to do and the wake is skipped |
 | Install | `sudo install -m 0644 systemd/waiting-files.service systemd/waiting-files.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now waiting-files.timer` |
 | Tests | `python3 tests/test_waiting_files.py`, `bash tests/test_unit_hardening.sh` |
 
