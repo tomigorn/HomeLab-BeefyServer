@@ -332,6 +332,25 @@ class Exclamation(unittest.TestCase):
         self.assertTrue(pgs.check(EVENTS, GOOD, WORDS)["ok"])
 
 
+class ItalicSlash(unittest.TestCase):
+    def test_lone_slash_and_slash_at_word_start_are_garbage(self):
+        lines = "/ ain't Nishitani, jerk!\n/f, for example, I was surrounded\n! have to overcome those /imits.\n/'m not sure\n.../S more effective!"
+        self.assertEqual(pgs.slash_garbage(lines), ["/", "/f,", "/imits.", "/'m", ".../S"])
+
+    def test_real_slashes_are_no_garbage(self):
+        self.assertEqual(pgs.slash_garbage("and/or 1/2 km/h 24/7"), [])
+
+    def test_check_fails_on_italic_slashes(self):
+        cues = [dict(c, text="/ had to take a break") if i % 10 == 0 else c for i, c in enumerate(GOOD)]
+        r = pgs.check(EVENTS, cues)
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("garbage" in x and "/" in x for x in r["reasons"]), r)
+        self.assertEqual(r["metrics"]["slashes"], 4)
+
+    def test_real_slashes_pass_the_check(self):
+        self.assertTrue(pgs.check(EVENTS, [dict(c, text="Ten km/h, and/or 1/2 of it.") for c in GOOD])["ok"])
+
+
 class Fixups(unittest.TestCase):
     def test_pipe_is_a_capital_i(self):
         self.assertEqual(pgs.fix_ocr("And then | ran.\n|'m here, |t's fine"), "And then I ran.\nI'm here, It's fine")
@@ -458,9 +477,19 @@ class Library(unittest.TestCase):
         self.assertEqual((e["backup_bytes"], e["events"]), (pgs.TRACK_BYTES, pgs.TRACK_EVENTS))
 
     def test_deadline_after_midnight(self):
-        start = datetime.datetime(2026, 12, 4, 22, 15)
-        self.assertEqual(pgs.deadline(start, "01:45"), datetime.datetime(2026, 12, 5, 1, 45))
-        self.assertEqual(pgs.deadline(datetime.datetime(2026, 12, 5, 0, 30), "01:45"), datetime.datetime(2026, 12, 5, 1, 45))
+        zh = lambda *a: datetime.datetime(*a, tzinfo=pgs.TZ).timestamp()
+        self.assertEqual(pgs.deadline(datetime.datetime(2026, 12, 4, 22, 15), "01:45"), zh(2026, 12, 5, 1, 45))
+        self.assertEqual(pgs.deadline(datetime.datetime(2026, 12, 5, 0, 30), "01:45"), zh(2026, 12, 5, 1, 45))
+
+    def test_deadline_is_zurich_wall_clock_from_any_zone(self):
+        start = datetime.datetime(2026, 12, 4, 21, 15, tzinfo=datetime.timezone.utc)
+        self.assertEqual(pgs.deadline(start, "01:45") - start.timestamp(), 3.5 * 3600)
+
+    def test_deadline_counts_real_time_across_a_clock_change(self):
+        spring = datetime.datetime(2027, 3, 28, 1, 0, tzinfo=pgs.TZ)
+        autumn = datetime.datetime(2026, 10, 25, 1, 0, tzinfo=pgs.TZ)
+        self.assertEqual(pgs.deadline(spring, "03:30") - spring.timestamp(), 1.5 * 3600)
+        self.assertEqual(pgs.deadline(autumn, "03:30") - autumn.timestamp(), 3.5 * 3600)
 
     def test_unchanged_file_with_a_failed_check_is_not_read_again(self):
         st = type("St", (), {"st_size": 5, "st_mtime_ns": 9})()

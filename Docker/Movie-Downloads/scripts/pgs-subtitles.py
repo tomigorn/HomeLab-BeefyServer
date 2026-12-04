@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Picture subtitles (PGS) to text (docs/specs/pgs-subtitles.md): every PGS track of a film or episode mkv becomes a checked SRT next to the video (<name>.<lang>[.forced].srt, Bazarr's naming), then the mkv is remuxed without those PGS tracks (mkvmerge, mtime kept) and Jellyfin re-probes the item.
-A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
+A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters, a lone / or / at a word start for an italic I); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
 Every removed PGS track is kept as .sup under BACKUP (with the original mkvmerge -J in tracks.json) before the remux; the remux is verified before it replaces the file.
 Skips: not mkv, still seeding (hard links), playing right now, the test film Nosferatu. VobSub tracks are left alone.
 Usage: scripts/pgs-subtitles.py [--dry-run] FILE...            one or more files (root: docker, file owners; host paths under /srv/video/media), under the media lock:
@@ -20,9 +20,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 DATA_HOST = os.environ.get("PS_DATA_HOST", "/srv/video")
 BACKUP = pathlib.Path(os.environ.get("PS_BACKUP", "/srv/appdata/pgs-subtitles/backup"))
@@ -34,6 +36,7 @@ OCR_USER = "65534:65534"
 BEST_TESSDATA = "/usr/share/tessdata_best"
 FAST_TESSDATA = "/usr/share/tesseract-ocr/5/tessdata"   # Debian's fast English, the second pass
 TEST_FILM_TMDB = "653"
+TZ = ZoneInfo("Europe/Zurich")
 
 PAD = 10            # white border around each subtitle picture
 MIN_CONF = 75       # mean Tesseract word confidence, weighted by characters
@@ -41,6 +44,7 @@ MIN_LINES = 0.95    # picture events that gave text
 MIN_COVER = 0.95    # display time of the events that gave text
 MAX_GARBAGE = 0.005 # characters no subtitle uses
 MAX_SUSPECT = 0.01  # word-final l/I that are a known word plus one letter (an unread !), per picture event
+MAX_SLASH = 0.01    # lone / or / at a word start (an italic capital I), per picture event
 LAST_EVENT = 5.0    # display time of a last event that is never cleared
 OCR_SEC_PER_EVENT = 0.025          # per picture and model pass, tessdata_best (test runs 2026-12-04)
 IO_BYTES_PER_SEC = 250_000_000     # extract (read) + remux (read + write) = 3 passes over the file
@@ -222,6 +226,11 @@ def suspects(text, words):
     return [w for w in re.findall(r"[^\W\d_]+", text) if len(w) > 1 and w[-1] in "lI" and w.lower() not in words and w[:-1].lower() in words]
 
 
+def slash_garbage(text):
+    """Words with a lone / or a / at their start (after no letter or digit): Tesseract reads an italic capital I as /."""
+    return [w for w in text.split() if re.search(r"(?<![^\W_])/", w)]
+
+
 def check(events, cues, words=None):
     """The automatic SRT check: cues are the OCR results per picture event (empty text where nothing was read); words: the language's word list."""
     if not events:
@@ -235,6 +244,7 @@ def check(events, cues, words=None):
     cover = sum(max(0.0, c["end"] - c["start"]) for c in texted) / total if total else 0.0
     garbage = garbage_ratio("".join(c["text"] for c in texted))
     sus = [w for c in texted for w in suspects(c["text"], words)] if words else []
+    slashes = [w for c in texted for w in slash_garbage(c["text"])]
     reasons = []
     if conf < MIN_CONF:
         reasons.append(f"OCR confidence {conf:.0f} < {MIN_CONF}")
@@ -246,8 +256,10 @@ def check(events, cues, words=None):
         reasons.append(f"garbage characters {garbage:.1%}")
     if len(sus) / len(events) > MAX_SUSPECT:
         reasons.append(f"word-final l/I for ! in {len(sus)} words ({', '.join(sus[:5])})")
+    if len(slashes) / len(events) > MAX_SLASH:
+        reasons.append(f"garbage / for an italic I in {len(slashes)} words ({', '.join(slashes[:5])})")
     return {"ok": not reasons, "reasons": reasons,
-            "metrics": {"events": len(events), "lines": len(texted), "conf": round(conf, 1), "cover": round(cover, 3), "garbage": round(garbage, 4), "suspects": len(sus)}}
+            "metrics": {"events": len(events), "lines": len(texted), "conf": round(conf, 1), "cover": round(cover, 3), "garbage": round(garbage, 4), "suspects": len(sus), "slashes": len(slashes)}}
 
 
 def rle_decode(data, w, h):
@@ -730,9 +742,14 @@ def estimate(info, tracks, size):
 
 
 def deadline(start, until):
+    """Epoch seconds of the next until (Europe/Zurich wall clock) after start, so the stop holds in real time across a clock change; a naive start is Zurich time."""
+    start = start.replace(tzinfo=TZ) if start.tzinfo is None else start.astimezone(TZ)
     h, m = map(int, until.split(":"))
-    d = start.replace(hour=h, minute=m, second=0, microsecond=0)
-    return d if d > start else d + datetime.timedelta(days=1)
+    day = start.date()
+    d = datetime.datetime.combine(day, datetime.time(h, m), tzinfo=TZ)
+    if d.timestamp() <= start.timestamp():
+        d = datetime.datetime.combine(day + datetime.timedelta(days=1), datetime.time(h, m), tzinfo=TZ)
+    return d.timestamp()
 
 
 def done_before(entry, st):
@@ -821,7 +838,7 @@ def media_lock():
 
 def library(dry, until, limit):
     """One file at a time, SSD files only (HDD files would spin the disks), none whose estimate ends after until; files whose check failed are read again only once changed."""
-    stop = deadline(datetime.datetime.now(), until) if until else None
+    stop = deadline(datetime.datetime.now(TZ), until) if until else None
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     totals = {"files": 0, "ocr": 0, "drop": 0, "minutes": 0.0, "backup_bytes": 0, "hdd": 0, "skipped": 0}
     done = 0
@@ -851,7 +868,7 @@ def library(dry, until, limit):
                                   "drop": [f"{t['lang']}{' forced' if t['forced'] else ''}" for t in p["tracks"] if t["op"] == "drop"],
                                   "minutes": round(est["minutes"], 1), "backup_mb": round(est["backup_bytes"] / 1e6, 1)}, ensure_ascii=False), flush=True)
                 continue
-            if stop and datetime.datetime.now() + datetime.timedelta(minutes=est["minutes"]) > stop:
+            if stop and time.time() + est["minutes"] * 60 > stop:
                 print(json.dumps({"path": path, "skip": f"estimate {est['minutes']:.0f} min ends after {until}"}, ensure_ascii=False), flush=True)
                 continue
             fd = media_lock()
