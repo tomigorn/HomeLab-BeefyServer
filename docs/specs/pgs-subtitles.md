@@ -110,10 +110,36 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 ### Dry run after the `/` check (2026-12-04)
 303 files, 718 tracks to OCR, 182 to drop, est. 922 min (~15.4 h, ~5 nights at 22:15–01:45), est. backup 12.22 GB disk space (SSD); all on the SSD; 0 errors. Sirāt (glg) and Eminence S01E01 (Dialogue) are listed but refused as partly converted. Against the first dry run (302 / 724 / 175): +1 file Eminence; 6 tracks moved from OCR to drop because new `German (translated).de.srt` / `English (translated).en.srt` files (subtitle translation) now count as text twins (Aftersun, Pearl, Starship Troopers, The Godfather Part II, United 93: deu; Westworld S01E02: eng). List: beefy `~/.cache/claude-work/pgs/dry-run2.jsonl`.
 
+## Bazarr search for failed tracks (📋 spec, waits for the owner's OK)
+
+### Goal
+A PGS track that fails the check keeps its PGS today. If its language is outside the title's Bazarr profile, Bazarr searches that language once; a found subtitle is a text twin, so the next run drops that PGS.
+
+### How it works
+- In the run, after a track fails the check: language in the title's profile (en, de, original) → nothing (Bazarr searches those itself since `ignore_pgs_subs`); else one search per track, never repeated (`state.json`: path, size, mtime, track, date).
+- Language not enabled in Bazarr → enable it, the others kept (`POST /api/system/settings`, `languages-enabled` = all enabled + the new one), and add it to `/srv/appdata/pgs-subtitles/bazarr-languages.txt`.
+- Search: `PATCH /api/movies/subtitles` (`radarrid`) or `/api/episodes/subtitles` (`seriesid`, `episodeid`) with `language` (2 letters), `forced` and `hi` from the track's flags. Bazarr runs it as a job; a found subtitle is synced and checked like every download.
+- `language-policy.sh` keeps every language in `bazarr-languages.txt` enabled (today it disables everything outside en, de and `languages.tsv`).
+- A downloaded subtitle is a twin: the next run drops that PGS (backup `.sup` stays, `restore` brings it back).
+
+### Done-list
+1. Tests first: failed track outside the profile → one call with language, forced, hi; inside the profile → no call; searched before → no call; disabled language → enabled, the others unchanged.
+2. `language-policy.sh`: run it; the enabled languages = the 23 + `bazarr-languages.txt` (gl), profiles unchanged (diff of `GET /api/system/languages` and the profiles before/after).
+3. Live: one failed track outside the profile goes through the real run (Sirāt Galician: the search job shows in Bazarr's jobs, `state.json` records it, a second run does not search again).
+4. `Docker/CUSTOMIZATIONS.md` (Bazarr enabled languages kept by script) + post-update check, README, roadmap.
+
+### Untouched
+- Bazarr's profiles and its other settings, the 23 enabled languages, Subtitle-Translate.
+
+### Test 2026-12-04
+- `PATCH /api/movies/subtitles` works: Sirāt Spanish (in its profile) found and downloaded `.es.hi.srt` (opensubtitlescom, 90.56 %), synced.
+- Galician disabled: job "Searching GL for Sirāt" ended in 0.5 s. Enabled (24 languages, before-list in `~/.cache/claude-work/bazarr-gl/enabled-before.txt`): ended in ~1 s, nothing found. The code path has no profile filter (`movie_download_specific_subtitles` → `generate_subtitles` with the given language); SubDL lists Galician. Most likely no provider has Galician for Sirāt (not provable without Bazarr's debug log).
+
 ## Untouched
 - Audio and video data, text subtitles already in the file, Bazarr's language profiles, Nosferatu.
 
 ## Decisions
+- 2026-12-04 (owner): a failed track outside the profile gets one Bazarr search; its language is enabled in Bazarr if needed; a downloaded subtitle drops the PGS; an OCR'd SRT replaces our translation (Subtitle-Translate's "human wins" rule stays).
 - 2026-12-04 (owner): the files-waiting count leaves out what the run never converts: `refused()` (partly converted, not mkv, Nosferatu; opens only files with a backup) and failed-check files unchanged since (`state.json`). Live: 303 → 301 (Sirāt, Eminence S01E01 partly converted).
 - 2026-12-04 (owner): fastpi wakes beefy at 22:10 for the run every night, but only when PGS files wait (`scripts/waiting-files.py`: SSD files with PGS not handled since they changed); unknown or stale (26 h) count wakes (fail open). After a 22:05 downloads wake it does nothing. Installed off, armed with this timer.
 - 2026-12-03 (owner): "checked" = the automatic check (OCR confidence, line count vs. picture events, timing coverage, no garbage characters); a failed check keeps the PGS.
@@ -133,5 +159,4 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 
 ## Open questions
 - ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look, together with fastpi's `sudo systemctl enable --now beefy-pgs-wake.timer` (22:10, built 2026-12-04, installed and off).
-- Translation removed after OCR: once Bazarr lists the OCR'd SRT, Subtitle-Translate deletes its `… (translated)` SRT of that language (its rule: a human subtitle wins). Fine, or keep the translation next to the OCR'd one (needs a change in Subtitle-Translate)? Until then Jellyfin lists both.
 - HDD files: none today; later only while the HDD spins (like chapters)?
