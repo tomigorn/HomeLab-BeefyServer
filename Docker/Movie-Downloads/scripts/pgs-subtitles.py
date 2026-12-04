@@ -68,6 +68,8 @@ TESS = {c: c for c in ("eng deu fra spa por ita nld dan swe nor fin pol ces slk 
                        "ara heb hin ind msa vie tha kor jpn").split()}
 TESS.update({"nob": "nor", "nno": "nor", "zho": "chi_sim+chi_tra", "und": "eng"})
 TEXT_EXT = (".srt", ".ass", ".ssa", ".vtt")
+# Subtitle-Translate's machine translations (its MARK): never a text twin.
+TRANSLATED = re.compile(r"\.(German|English) \(translated\)\.(de|en)(\.hi)?\.srt$")
 SECONDARY = re.compile(r"sdh|\bcc\b|hearing|signs|songs|commentary", re.I)
 SDH = re.compile(r"sdh|\bcc\b|hearing|hörgeschädigt", re.I)
 SIGNS = re.compile(r"\bsigns?\b|\bsongs?\b|\bs\s*&\s*s\b", re.I)
@@ -132,13 +134,13 @@ def parse_tracks(info):
 
 
 def external_subs(path, names):
-    """(language, forced, sdh, variant, signs/songs) of every external text subtitle of the video among names (full paths)."""
+    """(language, forced, sdh, variant, signs/songs) of every external text subtitle of the video among names (full paths), machine translations left out."""
     stem = str(path)[:-len(pathlib.Path(path).suffix)] + "."
     out = []
     for n in names:
         n = str(n)
         ext = pathlib.Path(n).suffix.lower()
-        if not n.startswith(stem) or ext not in TEXT_EXT:
+        if not n.startswith(stem) or ext not in TEXT_EXT or TRANSLATED.search(n):
             continue
         tokens = n[len(stem):-len(ext)].split(".")
         low = [t.lower() for t in tokens]
