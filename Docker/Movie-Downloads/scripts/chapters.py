@@ -32,6 +32,8 @@ TEST_FILM_TMDB = "653"
 SSD_BRANCHES = os.environ.get("CH_SSD_BRANCHES", "/srv/.disks/ssd-hot /srv/.disks/ssd-hot2").split()
 HDD_DISK = os.environ.get("CH_HDD_DISK", "/dev/disk/by-id/ata-ST30000NM004K-3RM133_K1S05Y9M")
 MEDIA_LOCK = os.environ.get("CH_MEDIA_LOCK", "/run/lock/beefy-media.lock")
+STATE = pathlib.Path(os.environ.get("CH_STATE", "/srv/appdata/chapters/state.json"))
+NO_BREAKS = "no breaks found"
 # low tariff only (22:00-06:00, all Sunday), around the maintenance window 03:55-04:47, never 02:00-03:00 starts (DST)
 WINDOWS = [("01:55", "03:55"), ("04:47", "05:50")]
 SUNDAY_END = "22:00"
@@ -254,10 +256,50 @@ def library_candidates(items):
     return out
 
 
-def tier(path):
-    """SSD when the file is on one of the SSD branches; only those are looked at, so the HDD is never touched."""
+def ssd_copy(path):
+    """The file on an SSD branch, or None; only the SSD branches are looked at, so the HDD is never touched."""
     rel = pathlib.Path(path).relative_to(DATA_HOST)
-    return "SSD" if any((pathlib.Path(b) / rel).exists() for b in SSD_BRANCHES) else "HDD"
+    return next((pathlib.Path(b) / rel for b in SSD_BRANCHES if (pathlib.Path(b) / rel).exists()), None)
+
+
+def tier(path):
+    return "SSD" if ssd_copy(path) else "HDD"
+
+
+def ssd_stat(path):
+    copy = ssd_copy(path)
+    return os.stat(copy) if copy else None
+
+
+def read_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def write_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, STATE)
+
+
+def known_no_breaks(entry, st):
+    """The last run found no breaks in this file and it has not changed since."""
+    return bool(entry) and st is not None and entry.get("result") == NO_BREAKS and entry.get("size") == st.st_size and entry.get("mtime_ns") == st.st_mtime_ns
+
+
+def remember(state, r, st):
+    if r.get("skip") != NO_BREAKS:
+        return False
+    state[r["path"]] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": NO_BREAKS}
+    return True
+
+
+def drop_known(files, state, stat):
+    """The list without files known to give no breaks (stat only for files with an entry; None keeps the file)."""
+    return [f for f in files if not (f["path"] in state and known_no_breaks(state[f["path"]], stat(f["path"])))]
 
 
 def ordered(cands):
@@ -537,7 +579,7 @@ def handle(path, dry, qsv, image, item=None):
     out = {"path": path, "item": item["Id"], "duration": round(duration, 1), "segments": segments, "blacks": [round((a + b) / 2, 1) for a, b in blacks],
            "dense": [[round(a, 1), round(b, 1)] for a, b in dense_runs(blacks)], "cuts": len(found["cuts"]), "silences": len(found["silences"]), "starts": [round(s, 2) for s in starts], "timing": timing, "qsv": qsv}
     if not starts:
-        out["skip"] = "no breaks found"
+        out["skip"] = NO_BREAKS
         return out
     if not dry:
         with media_lock():
@@ -589,7 +631,7 @@ def watching():
 def library(dry, qsv):
     now = datetime.datetime.now(TZ)
     if dry:
-        files = ordered(library_candidates(library_items()))
+        files = drop_known(ordered(library_candidates(library_items())), read_state(), ssd_stat)
         for line in dry_run_report(files, now):
             print(line)
         print("next: systemctl list-timers chapters.timer   (runs 01:55 and 04:47; log: journalctl -u chapters)")
@@ -601,8 +643,9 @@ def library(dry, qsv):
     if not wait_for_jellyfin(lambda: jellyfin("GET", "/System/Info/Public"), time.time, time.sleep, deadline):
         print(f"Jellyfin did not answer within {JELLYFIN_WAIT // 60} min: nothing done, next window tries again", flush=True)
         return 0
+    state = read_state()
     try:
-        files = ordered(library_candidates(library_items()))
+        files = drop_known(ordered(library_candidates(library_items())), state, ssd_stat)
     except (ToolError, OSError, StopIteration, KeyError) as e:
         print(f"Jellyfin library list failed: {e}; nothing done, next window tries again", flush=True)
         return 1
@@ -614,6 +657,8 @@ def library(dry, qsv):
         except (ToolError, OSError) as e:
             r = {"path": f["path"], "error": str(e)}
         print(log_line(r), flush=True)
+        if remember(state, r, os.stat(f["path"])):
+            write_state(state)
         return r
     busy = lambda: busy_reason(datetime.datetime.now(TZ), upscale_running(), datetime.datetime.now(TZ).weekday() == 6 and watching())
     results, why = run_library(files, one, time.time, deadline, busy, hdd_spinning)
