@@ -1,0 +1,17 @@
+[Unit]
+Description=Transcode limits: how many transcodes of each kind beefy takes at once (README in Docker/Jellyfin/transcode-limits)
+Documentation=file:///home/buntu/Projects/Docker/Jellyfin/transcode-limits/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+After=docker.service
+
+[Service]
+# root for docker and Jellyfin's logs; the copies run as Jellyfin's uid without network or capabilities, the media read-only
+Type=oneshot
+# Own keep-awake hold while running; other holds stay.
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on transcode-limits
+ExecStart=/home/buntu/Projects/Docker/Jellyfin/transcode-limits/transcode-limits.py measure
+ExecStopPost=-/bin/sh -c 'docker ps -q --filter name=^transcode-limits- | xargs -r docker kill'
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off transcode-limits
+StateDirectory=transcode-limits
+TimeoutStartSec=5h
+PrivateTmp=true
