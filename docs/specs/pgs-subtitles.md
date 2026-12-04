@@ -1,6 +1,6 @@
 # Subtitles: picture subtitles (PGS) to text, then out of the files
 
-Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 92 tests; verifier findings fixed 2026-12-04; italic I as `/` caught by the check and signs/songs its own kind 2026-12-04; machine-translated SRTs no twin 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
+Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 100 tests; verifier findings fixed 2026-12-04; italic I as `/` caught by the check and signs/songs its own kind 2026-12-04; machine-translated SRTs no twin 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
 
 ## Goal
 Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in in the web and TV apps. Each picture track becomes a checked text subtitle (SRT) once; then the mkv is remuxed without the picture tracks, so no player can pick one.
@@ -110,7 +110,7 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 ### Dry run after the `/` check (2026-12-04)
 303 files, 718 tracks to OCR, 182 to drop, est. 922 min (~15.4 h, ~5 nights at 22:15–01:45), est. backup 12.22 GB disk space (SSD); all on the SSD; 0 errors. Sirāt (glg) and Eminence S01E01 (Dialogue) are listed but refused as partly converted. Against the first dry run (302 / 724 / 175): +1 file Eminence; 6 tracks moved from OCR to drop because new `German (translated).de.srt` / `English (translated).en.srt` files (subtitle translation) now count as text twins (Aftersun, Pearl, Starship Troopers, The Godfather Part II, United 93: deu; Westworld S01E02: eng). List: beefy `~/.cache/claude-work/pgs/dry-run2.jsonl`.
 
-## Bazarr search for failed tracks (🔨 spec OK 2026-12-04, building)
+## Bazarr search for failed tracks (✅ built 2026-12-04)
 
 ### Goal
 A PGS track that fails the check keeps its PGS today. If its language is outside the title's Bazarr profile, Bazarr searches that language once; a found subtitle is a text twin, so the next run drops that PGS.
@@ -123,13 +123,27 @@ A PGS track that fails the check keeps its PGS today. If its language is outside
 - A downloaded subtitle is a twin: the next run drops that PGS (backup `.sup` stays, `restore` brings it back).
 
 ### Done-list
-1. Tests first: failed track outside the profile → one call with language, forced, hi; inside the profile → no call; searched before → no call; disabled language → enabled, the others unchanged.
-2. `language-policy.sh`: run it; the enabled languages = the 23 + `bazarr-languages.txt` (gl), profiles unchanged (diff of `GET /api/system/languages` and the profiles before/after).
-3. Live: one failed track outside the profile goes through the real run (Sirāt Galician: the search job shows in Bazarr's jobs, `state.json` records it, a second run does not search again).
-4. `Docker/CUSTOMIZATIONS.md` (Bazarr enabled languages kept by script) + post-update check, README, roadmap.
+1. ✅ (2026-12-04, 8 tests) Tests first: failed track outside the profile → one call with language, forced, hi; inside the profile → no call; searched before → no call; disabled language → enabled, the others unchanged.
+2. ✅ (2026-12-04: enabled before = after = 24, the 23 + gl; profiles identical) `language-policy.sh`: run it; the enabled languages = the 23 + `bazarr-languages.txt` (gl), profiles unchanged (diff of `GET /api/system/languages` and the profiles before/after).
+3. ✅ (2026-12-04) Live: one failed track outside the profile goes through the real run (Sirāt Galician: the search job shows in Bazarr's jobs, `state.json` records it, a second run does not search again).
+4. ✅ (2026-12-04; roadmap: owner) `Docker/CUSTOMIZATIONS.md` (Bazarr enabled languages kept by script) + post-update check, README, roadmap.
 
 ### Untouched
 - Bazarr's profiles and its other settings, the 23 enabled languages, Subtitle-Translate.
+
+### Built (2026-12-04)
+| | |
+|---|---|
+| Where | `handle()` after the remux (or "nothing removed"): `search_failed()` → `bazarr_search()` per track with op `keep`; errors land in the run's JSON (`bazarr`), the conversion stands |
+| Title | Bazarr `/api/movies` (film) or `/api/series` + `/api/episodes` (episode) matched by path (`/srv/video` = `/data`); profile languages from `/api/system/languages/profiles` (no profile: en, de) |
+| Skipped | no 2-letter code or not a Bazarr language; language in the profile; same path, size, mtime and track searched before |
+| Enable | not enabled → `POST /api/system/settings` `languages-enabled` = enabled + new; the code is added to `bazarr-languages.txt` (0644) whenever it is not listed yet, also when it was already enabled |
+| State | `state.json` key `bazarr-searches`: path, size, mtime_ns, track, lang, date; read-modify-write (`update_state()`), the library run writes its entries the same way |
+| `language-policy.sh` | enabled = en, de, `languages.tsv`, `bazarr-languages.txt` (deduplicated, printed) |
+| Check | `md.bazarr-pgs-languages` → `kept: gl; missing: none` |
+| Tests | 100 (8 new: `BazarrSearch` 7, `State` 1) |
+
+Live 2026-12-04, Sirāt: run 1 OCR'd the Galician track (fails as before, "Merdal" ×2), searched (`Searching GL for Sirāt`, completed, nothing found), `state.json` recorded track 11; run 2 `skipped: searched before`, no new job. The mkv and its folder unchanged; the backup folder got `track11.glg.rejected.srt` (the track's id after the first conversion, was 15).
 
 ### Test 2026-12-04
 - `PATCH /api/movies/subtitles` works: Sirāt Spanish (in its profile) found and downloaded `.es.hi.srt` (opensubtitlescom, 90.56 %), synced.
@@ -158,5 +172,6 @@ A PGS track that fails the check keeps its PGS today. If its language is outside
 - 2026-12-04 (owner): slot 22:15–01:45 nightly, with a fastpi wake at 22:10; the owner arms the timer after his look at the test files.
 
 ## Open questions
+- A subtitle Bazarr finds for a failed track does not drop that PGS on its own yet: a partly converted file (another track removed before, e.g. Sirāt) is refused until restored, and a "nothing removed" file is read again only when the mkv changes (`state.json`), not when a new SRT appears. Restore + convert again by hand, or build a re-check?
 - ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look, together with fastpi's `sudo systemctl enable --now beefy-pgs-wake.timer` (22:10, built 2026-12-04, installed and off).
 - HDD files: none today; later only while the HDD spins (like chapters)?
