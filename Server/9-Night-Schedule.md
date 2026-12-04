@@ -41,7 +41,7 @@ fastpi pulls from beefy at 04:02-04:20 (never wakes it: `fetch_nowake`).
 | 22:05 | fastpi `beefy-night-downloads-wake` wakes beefy only when paused downloads wait (`HomeLab-FastPi` `Docker/Beefy-Waker`); beefy awake anyway: `night-downloads.timer` 22:05 |
 | 22:05 | Jellyfin Intro Skipper analysis (only when beefy is awake; new episodes only) |
 | 22:10 | own conversions: `upscale.timer` (only when beefy is awake; 2160p upscale of queued MPEG-2/VC-1/XviD/WMV/interlaced titles, one at a time, none that would end after 06:00; holds beefy awake while it runs; `Docker/Movie-Downloads/README.md` "Own conversions") |
-| 22:15-01:45 | PGS subtitles (`Docker/Movie-Downloads/README.md` "PGS subtitles"): **timer off until the owner arms it**; OCR of picture subtitles to SRT + remux, one file at a time, no file whose estimate ends after 01:45 (before chapters 01:55), skipped while upscale runs, lowest priority, holds beefy awake while it runs; only when beefy is awake (no own wake yet) |
+| 22:15-01:45 | PGS subtitles (`Docker/Movie-Downloads/README.md` "PGS subtitles"): **timer off until the owner arms it**; OCR of picture subtitles to SRT + remux, one file at a time, no file whose estimate ends after 01:45 (before chapters 01:55), skipped while upscale runs, lowest priority, holds beefy awake while it runs; needs fastpi's 22:10 wake (fastpi repo, `Docker/Beefy-Waker`) |
 | 22:20 | Jellyfin popular lists and region rows (only when beefy is awake; Netflix publishes on Tuesday evening) |
 | boot, every 2 min | `night-downloads.timer`: low tariff (22:00-06:00, all Sunday): one night download per client at a time, FIFO; after 06:00 (not Sunday) pauses night items still downloading unless ETA < 15 min, they resume the next night |
 
