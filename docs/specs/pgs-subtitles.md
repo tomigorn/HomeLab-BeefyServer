@@ -110,7 +110,7 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 ### Dry run after the `/` check (2026-12-04)
 303 files, 718 tracks to OCR, 182 to drop, est. 922 min (~15.4 h, ~5 nights at 22:15–01:45), est. backup 12.22 GB disk space (SSD); all on the SSD; 0 errors. Sirāt (glg) and Eminence S01E01 (Dialogue) are listed but refused as partly converted. Against the first dry run (302 / 724 / 175): +1 file Eminence; 6 tracks moved from OCR to drop because new `German (translated).de.srt` / `English (translated).en.srt` files (subtitle translation) now count as text twins (Aftersun, Pearl, Starship Troopers, The Godfather Part II, United 93: deu; Westworld S01E02: eng). List: beefy `~/.cache/claude-work/pgs/dry-run2.jsonl`.
 
-## Bazarr search for failed tracks (📋 spec, waits for the owner's OK)
+## Bazarr search for failed tracks (🔨 spec OK 2026-12-04, building)
 
 ### Goal
 A PGS track that fails the check keeps its PGS today. If its language is outside the title's Bazarr profile, Bazarr searches that language once; a found subtitle is a text twin, so the next run drops that PGS.
