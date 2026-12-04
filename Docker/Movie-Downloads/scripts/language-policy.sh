@@ -20,7 +20,7 @@
 #   `old-rare`: every title on Any quality (or its twin) gets it, every other title loses it (hook, README "Old and rare titles").
 # Bazarr: one subtitle profile per language ("English + German + <Language>",
 #   bound to the `lang-xx` tag), tag-based profile selection, OpenSubtitles.com
-#   without AI/machine translations, every new subtitle synced to the original-language audio (frame-rate fix on); its API key goes to secrets/hook/ for the hook.
+#   without AI/machine translations, enabled languages en, de, languages.tsv and pgs-subtitles' bazarr-languages.txt, every new subtitle synced to the original-language audio (frame-rate fix on); its API key goes to secrets/hook/ for the hook.
 set -euo pipefail
 
 H=${H:-127.0.0.1}
@@ -229,7 +229,10 @@ for p in profiles:
         if i["forced"]=="True":
             i["audio_only_include"]="True"
 print(json.dumps(profiles))' "$LANGS")
-ENABLED=$(py 'import sys; print(" ".join(["en","de"]+[p.split(":")[0] for p in sys.argv[1].split()]))' "$LANGS")
+# Plus the languages pgs-subtitles.py enabled for its Bazarr searches (docs/specs/pgs-subtitles.md "Bazarr search for failed tracks").
+KEEP=${BAZARR_KEEP:-/srv/appdata/pgs-subtitles/bazarr-languages.txt}
+ENABLED=$(py 'import sys; print(" ".join(dict.fromkeys(["en","de"]+[p.split(":")[0] for p in sys.argv[1].split()]+sys.argv[2].split())))' "$LANGS" "$(cat "$KEEP" 2>/dev/null)")
+echo "   enabled languages: $ENABLED"
 ARGS=()
 for code in $ENABLED; do ARGS+=(--data-urlencode "languages-enabled=$code"); done
 bz "$B/system/settings" -X POST "${ARGS[@]}" \
