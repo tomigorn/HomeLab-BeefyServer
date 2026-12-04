@@ -758,6 +758,23 @@ def deadline(start, until):
     return d.timestamp()
 
 
+def refused(path):
+    """Why the library run never converts this file (not mkv, the test film, partly converted before), or None; opens only files with a backup."""
+    path = str(path)
+    if not path.lower().endswith(".mkv"):
+        return "not mkv"
+    if f"[tmdbid-{TEST_FILM_TMDB}]" in path:
+        return "test film Nosferatu"
+    meta = backup_dir(path) / "tracks.json"
+    if not meta.exists():
+        return None
+    try:
+        backup_meta(json.loads(meta.read_text()), mkv_info(path), [], path)
+    except ToolError:
+        return "partly converted before: restore it first"
+    return None
+
+
 def done_before(entry, st):
     return bool(entry) and entry.get("size") == st.st_size and entry.get("mtime_ns") == st.st_mtime_ns
 

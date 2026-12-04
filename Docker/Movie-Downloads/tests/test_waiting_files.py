@@ -23,6 +23,8 @@ def load(name, file):
 
 wf = load("wf", "waiting-files.py")
 pg = load("pg", "pgs-subtitles.py")
+ch = load("ch", "chapters.py")
+NEVER = lambda p: None
 
 
 class Pool(unittest.TestCase):
@@ -60,29 +62,49 @@ class SsdCopy(Pool):
 class Chapters(Pool):
     def test_only_ssd_titles_count(self):
         cands = [{"path": self.put(self.ssd, "media/tv/a.mkv")}, {"path": self.put(self.ssd, "media/movies/m.mkv")}, {"path": self.put(self.hdd, "media/tv/b.mkv")}]
-        self.assertEqual(wf.chapters_waiting(cands, self.on_ssd), 2)
+        self.assertEqual(wf.chapters_waiting(cands, self.on_ssd, {}, ch.known_no_breaks), 2)
 
     def test_nothing_left_is_zero(self):
-        self.assertEqual(wf.chapters_waiting([], self.on_ssd), 0)
+        self.assertEqual(wf.chapters_waiting([], self.on_ssd, {}, ch.known_no_breaks), 0)
 
 
 class Pgs(Pool):
     def test_ssd_files_not_handled_yet_count(self):
         paths = [self.put(self.ssd, "media/tv/a.mkv"), self.put(self.ssd, "media/tv/b.mkv"), self.put(self.hdd, "media/tv/c.mkv")]
-        self.assertEqual(wf.pgs_waiting(paths, {}, self.on_ssd, pg.done_before), 2)
+        self.assertEqual(wf.pgs_waiting(paths, {}, self.on_ssd, pg.done_before, NEVER), 2)
 
     def test_a_file_handled_and_unchanged_since_does_not_count(self):
         a = self.put(self.ssd, "media/tv/a.mkv")
         st = os.stat(self.on_ssd(a))
         state = {a: {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": "check failed"}}
-        self.assertEqual(wf.pgs_waiting([a], state, self.on_ssd, pg.done_before), 0)
+        self.assertEqual(wf.pgs_waiting([a], state, self.on_ssd, pg.done_before, NEVER), 0)
 
     def test_a_handled_file_that_changed_since_counts_again(self):
         a = self.put(self.ssd, "media/tv/a.mkv")
         st = os.stat(self.on_ssd(a))
         self.put(self.ssd, "media/tv/a.mkv", b"longer now")
         state = {a: {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": "check failed"}}
-        self.assertEqual(wf.pgs_waiting([a], state, self.on_ssd, pg.done_before), 1)
+        self.assertEqual(wf.pgs_waiting([a], state, self.on_ssd, pg.done_before, NEVER), 1)
+
+    def test_a_file_the_run_refuses_does_not_count(self):
+        a, b = self.put(self.ssd, "media/tv/a.mkv"), self.put(self.ssd, "media/tv/b.mkv")
+        refused = lambda p: "partly converted" if p == a else None
+        self.assertEqual(wf.pgs_waiting([a, b], {}, self.on_ssd, pg.done_before, refused), 1)
+
+
+class ChaptersKnown(Pool):
+    def test_a_no_breaks_file_unchanged_since_does_not_count(self):
+        a, b = self.put(self.ssd, "media/tv/a.mkv"), self.put(self.ssd, "media/tv/b.mkv")
+        state = {}
+        ch.remember(state, {"path": a, "skip": "no breaks found"}, os.stat(self.on_ssd(a)))
+        self.assertEqual(wf.chapters_waiting([{"path": a}, {"path": b}], self.on_ssd, state, ch.known_no_breaks), 1)
+
+    def test_it_counts_again_once_changed(self):
+        a = self.put(self.ssd, "media/tv/a.mkv")
+        state = {}
+        ch.remember(state, {"path": a, "skip": "no breaks found"}, os.stat(self.on_ssd(a)))
+        self.put(self.ssd, "media/tv/a.mkv", b"changed file")
+        self.assertEqual(wf.chapters_waiting([{"path": a}], self.on_ssd, state, ch.known_no_breaks), 1)
 
 
 class Snapshot(unittest.TestCase):
