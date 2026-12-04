@@ -1,0 +1,10 @@
+[Unit]
+Description=Files waiting for the night jobs, every 15 min while beefy is awake (fastpi copies the count before beefy sleeps)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
