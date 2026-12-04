@@ -16,8 +16,8 @@ STEM = "/srv/video/media/movies/Film (2020) [tmdbid-1]/Film (2020) [tmdbid-1] - 
 MKV = STEM + ".mkv"
 
 
-def sub(i, lang, codec="HDMV/PGS", forced=False, name=""):
-    return {"id": i, "type": "subtitles", "codec": codec, "properties": {"language": lang, "forced_track": forced, "track_name": name, "codec_id": {"HDMV/PGS": "S_HDMV/PGS", "SubRip/SRT": "S_TEXT/UTF8", "SubStationAlpha": "S_TEXT/ASS", "VobSub": "S_VOBSUB"}[codec]}}
+def sub(i, lang, codec="HDMV/PGS", forced=False, name="", hi=False):
+    return {"id": i, "type": "subtitles", "codec": codec, "properties": {"language": lang, "forced_track": forced, "track_name": name, "flag_hearing_impaired": hi, "codec_id": {"HDMV/PGS": "S_HDMV/PGS", "SubRip/SRT": "S_TEXT/UTF8", "SubStationAlpha": "S_TEXT/ASS", "VobSub": "S_VOBSUB"}[codec]}}
 
 
 def info(*subs):
@@ -101,6 +101,42 @@ class Selection(unittest.TestCase):
 
     def test_not_mkv_skipped(self):
         self.assertEqual(run_plan(info(sub(2, "ger")), path=STEM + ".mp4")["reason"], "not mkv")
+
+
+class Variants(unittest.TestCase):
+    def test_variant_on_one_side_is_no_twin(self):
+        p = run_plan(info(sub(2, "spa", name="Castilian PGS"), sub(3, "spa", name="Castilian SDH PGS"), sub(4, "spa", "SubRip/SRT", name="Latin American")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".es.castilian.srt"), (3, "ocr", STEM + ".es.castilian.sdh.srt")])
+
+    def test_same_variant_is_a_twin(self):
+        p = run_plan(info(sub(2, "fre", name="Parisian PGS"), sub(3, "fre", "SubRip/SRT", name="Parisian")))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_variant_against_untitled_text_is_no_twin(self):
+        p = run_plan(info(sub(2, "por", name="Portuguese (Brazilian)"), sub(3, "por", "SubRip/SRT")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".pt.brazilian.srt")])
+
+    def test_external_region_code_is_a_variant(self):
+        p = run_plan(info(sub(2, "por", name="Portuguese (Brazilian)")), [STEM + ".pt-BR.srt"])
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_sdh_picture_needs_an_sdh_twin(self):
+        p = run_plan(info(sub(2, "eng", name="SDH PGS"), sub(3, "eng", "SubRip/SRT")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.sdh.srt")])
+
+    def test_sdh_by_title_or_flag_on_both_sides(self):
+        p = run_plan(info(sub(2, "eng", name="English SDH (PGS)"), sub(3, "eng", "SubRip/SRT", hi=True)))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+        p = run_plan(info(sub(2, "eng", hi=True), sub(3, "eng", "SubRip/SRT", name="English [CC]")))
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_external_sdh_twin(self):
+        p = run_plan(info(sub(2, "eng", name="SDH")), [STEM + ".en.sdh.srt"])
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
+    def test_plain_picture_is_no_twin_of_sdh_text(self):
+        p = run_plan(info(sub(2, "eng"), sub(3, "eng", "SubRip/SRT", name="SDH")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
 
 
 class Naming(unittest.TestCase):
@@ -261,6 +297,41 @@ class Tesseract(unittest.TestCase):
         self.assertIsNone(pgs.tess_lang("xho"))
 
 
+WORDS = {"hola", "va", "vine", "zu", "ich", "gebe", "es", "oh", "viel", "zu", "hotel", "spitze", "das", "ist"}
+
+
+class Exclamation(unittest.TestCase):
+    def test_english_pass_supplies_the_exclamation_mark(self):
+        self.assertEqual(pgs.bang_fix("Holal\n-Va, vinel", "Hola!\n-Va, vine!"), "Hola!\n-Va, vine!")
+
+    def test_primary_letters_are_kept(self):
+        self.assertEqual(pgs.bang_fix("Ich gebe es zul", "lch gebe es zu!"), "Ich gebe es zu!")
+
+    def test_real_words_stay(self):
+        self.assertEqual(pgs.bang_fix("Das ist viel. Hotel", "Das ist viel. Hotel"), "Das ist viel. Hotel")
+
+    def test_different_word_split_changes_nothing(self):
+        self.assertEqual(pgs.bang_fix("Holal amic", "Hola!"), "Holal amic")
+
+    def test_second_pass_only_for_latin_script_languages(self):
+        self.assertEqual(pgs.second_pass("deu"), "eng")
+        self.assertEqual(pgs.second_pass("cat"), "eng")
+        # English too: the fast model reads ! where the best one sometimes reads l
+        self.assertEqual(pgs.second_pass("eng"), "eng")
+        self.assertIsNone(pgs.second_pass("jpn"))
+        self.assertIsNone(pgs.second_pass("rus"))
+
+    def test_suspects_are_word_final_l_with_a_known_stem(self):
+        self.assertEqual(pgs.suspects("Ich gebe es zul. Ohl Das ist viel, Spitzel Hotel", WORDS), ["zul", "Ohl", "Spitzel"])
+
+    def test_check_fails_on_many_suspects(self):
+        cues = [dict(c, text="Hola amic, zul") if i % 10 == 0 else c for i, c in enumerate(GOOD)]
+        r = pgs.check(EVENTS, cues, WORDS)
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("l/I" in x for x in r["reasons"]), r)
+        self.assertTrue(pgs.check(EVENTS, GOOD, WORDS)["ok"])
+
+
 class Fixups(unittest.TestCase):
     def test_pipe_is_a_capital_i(self):
         self.assertEqual(pgs.fix_ocr("And then | ran.\n|'m here, |t's fine"), "And then I ran.\nI'm here, It's fine")
@@ -272,9 +343,9 @@ class Fixups(unittest.TestCase):
 
 
 class Srt(unittest.TestCase):
-    def test_format_and_merge_of_repeated_text(self):
-        cues = [cue(1.0, 2.5, "Hi"), cue(2.5, 3.0, "Hi"), cue(3661.25, 3662.0, "Two\nlines"), cue(4000, 4001, "")]
-        self.assertEqual(pgs.srt_text(cues), "1\n00:00:01,000 --> 00:00:03,000\nHi\n\n2\n01:01:01,250 --> 01:01:02,000\nTwo\nlines\n")
+    def test_one_cue_per_picture_event(self):
+        cues = [cue(1.0, 2.5, "Hi"), cue(2.5, 3.5, "Hi"), cue(3661.25, 3662.0, "Two\nlines"), cue(4000, 4001, "")]
+        self.assertEqual(pgs.srt_text(cues), "1\n00:00:01,000 --> 00:00:02,500\nHi\n\n2\n00:00:02,500 --> 00:00:03,500\nHi\n\n3\n01:01:01,250 --> 01:01:02,000\nTwo\nlines\n")
 
 
 class Remux(unittest.TestCase):
@@ -302,6 +373,21 @@ class Remux(unittest.TestCase):
         after = info()
         after["container"]["properties"]["duration"] = 1_000_000_000_000
         self.assertTrue(pgs.verify(before, after, [2]))
+
+
+class BackupMeta(unittest.TestCase):
+    def test_new_meta(self):
+        m = pgs.backup_meta(None, ORIG, REMOVED, MKV)
+        self.assertEqual((m["mkvmerge"], m["removed"]), (ORIG, REMOVED))
+
+    def test_converting_a_restored_file_again_refreshes_the_srt_names(self):
+        old = {"file": MKV, "mkvmerge": ORIG, "removed": [dict(REMOVED[0], srt=None), REMOVED[1]]}
+        self.assertEqual(pgs.backup_meta(old, ORIG, REMOVED, MKV)["removed"], REMOVED)
+
+    def test_partly_converted_file_is_refused(self):
+        old = {"file": MKV, "mkvmerge": ORIG, "removed": REMOVED[:1]}
+        with self.assertRaises(pgs.ToolError):
+            pgs.backup_meta(old, CONVERTED, REMOVED[1:], MKV)
 
 
 class Backup(unittest.TestCase):
@@ -361,7 +447,8 @@ class Library(unittest.TestCase):
         self.assertEqual(e["ocr"], 2)
         self.assertEqual(e["drop"], 1)
         self.assertEqual(e["backup_bytes"], 44_000_000)
-        expected = (500 + 400) * pgs.OCR_SEC_PER_EVENT + 3 * 10_000_000_000 / pgs.IO_BYTES_PER_SEC
+        # both get the second pass with the fast English model
+        expected = (500 + 400) * 2 * pgs.OCR_SEC_PER_EVENT + 3 * 10_000_000_000 / pgs.IO_BYTES_PER_SEC
         self.assertAlmostEqual(e["minutes"], expected / 60, places=3)
 
     def test_estimate_without_statistics_uses_the_test_run_average(self):
