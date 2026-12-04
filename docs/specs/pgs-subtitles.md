@@ -52,8 +52,8 @@ All files on the SSD, one hard link, not playing. No remux failed verification. 
 |---|---|---|---|---|
 | Westworld S01E04 | deu | OCR | 694 → 694, 94.9 | `.de.srt` |
 | | eng | OCR | 694 → 694, 95.4 | `.en.srt` |
-| Eminence in Shadow S01E01 (anime) | eng "Signs / Songs" | OCR | 21 → 21, 94.5 | `.en.signs-songs.srt` |
-| | eng "Dialogue" | OCR | 283 → 283, 94.5 | `.en.srt` |
+| Eminence in Shadow S01E01 (anime) | eng "Signs / Songs" | OCR | 21 → 21, 94.7 | `.en.signs-songs.srt` |
+| | eng "Dialogue" | OCR | 283 → 283, 94.7 | `.en.srt` |
 | The Insider (German-only PGS) | deu | OCR | 1300 → 1300, 95.0 | `.de.srt` |
 | Kneecap (forced) | deu forced | OCR | 522 → 522, 94.9 | `.de.forced.srt` |
 | | deu | OCR | 1160 → 1160, 95.0 | `.de.srt` |
