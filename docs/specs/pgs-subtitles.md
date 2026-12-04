@@ -1,6 +1,6 @@
 # Subtitles: picture subtitles (PGS) to text, then out of the files
 
-Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 73 tests; verifier findings fixed 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
+Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 79 tests; verifier findings fixed 2026-12-04; italic I as `/` caught by the check 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
 
 ## Goal
 Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in in the web and TV apps. Each picture track becomes a checked text subtitle (SRT) once; then the mkv is remuxed without the picture tracks, so no player can pick one.
@@ -37,13 +37,13 @@ Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in i
 | Twin | same language, forced flag, SDH flag (track flag or SDH/CC in the title, `.sdh/.hi/.cc` in an external name) **and** variant (when either title names one: Castilian/European/Iberian, Latin American, Brazilian, Parisian, Canadian, Simplified, Traditional, Cantonese, Mandarin, Flemish; region codes like `pt-BR`, `es-419` in external names); embedded text track or external `.srt/.ass/.ssa/.vtt` (`.sup/.sub/.idx` are pictures, no twin). Anything else is OCR'd |
 | Naming | `<name>.<2-letter>[.<variant>][.sdh][.forced].srt` (Bazarr's codes, 3 letters where none exists; variant = the word in the title, e.g. `.es.castilian.sdh.srt`); a name already taken: `<name>.<lang>.<title slug>[.forced].srt`, else `track<id>`; Jellyfin shows the variant/slug as the title and `.sdh` as hearing impaired |
 | OCR | own PGS decoder (bright fill → dark ink on white, outline and transparency → paper, objects composed at their positions), Tesseract 5.5 `--psm 6` with the **tessdata_best** models (pinned commit, 1.19 GB image size) in `pgs-ocr:local` (nobody, no network, read-only, `OMP_THREAD_LIMIT=1`, `--cpu-shares 2`); `|` → `I`; Latin-script languages get a **second pass with Debian's fast English model**: a word that ends in l/I in the main reading and in `!` in the second one (same line, same position, same length) gets the `!` |
-| Check | confidence ≥ 75 (character-weighted), lines ≥ 95 % of the picture events, timing coverage ≥ 95 %, garbage ≤ 0.5 %, **suspects ≤ 1 % of the picture events** (word ending in l/I that is not in the model's word list while the word without that letter is: an unread `!`; real words missing from the list, like "Spitzel", count too); failed: PGS stays, `track<id>….rejected.srt` in the backup folder |
+| Check | confidence ≥ 75 (character-weighted), lines ≥ 95 % of the picture events, timing coverage ≥ 95 %, garbage ≤ 0.5 %, **suspects ≤ 1 % of the picture events** (word ending in l/I that is not in the model's word list while the word without that letter is: an unread `!`; real words missing from the list, like "Spitzel", count too), **`/` garbage ≤ 1 % of the picture events** (a lone `/` or a `/` at a word start, after no letter or digit: an italic capital I; `and/or`, `1/2`, `km/h` don't count); failed: PGS stays, `track<id>….rejected.srt` in the backup folder |
 | SRT | one cue per picture event at the picture's timing (identical adjacent events stay separate cues) |
 | Backup | `/srv/appdata/pgs-subtitles/backup/<library path>/track<id>.<lang>[.forced].sup` + `tracks.json` (original `mkvmerge -J`, removed tracks, SRT names); converting a restored file again rewrites `tracks.json`; a partly converted file (a track kept after a failed check) is refused until it is restored |
 | Remux | temp file on the file's mergerfs branch, verified (no removed track left, every other track unchanged incl. uid, duration ±1 s) before the SRTs are written and the file replaced; owner, mode, mtime kept; verified again after |
 | Restore | `pgs-subtitles.py restore FILE`: `.sup` tracks back in the original order with language, name, forced and default flags; verified against `tracks.json`; the SRTs written for them are **removed** (the file is as before; the `.sup` backup stays) |
 | Library | `library [--dry-run] [--until HH:MM] [--limit N]`: Jellyfin items with PGS, SSD files only, one at a time, media lock per file, estimate vs. `--until`; files with a failed check are read again only once changed (`state.json`) |
-| Timer | `pgs-subtitles.timer` 22:15 → `library --until 01:45`; skipped while upscale runs; Nice 19, idle I/O; keep-awake hold while running. Installed, **disabled** |
+| Timer | `pgs-subtitles.timer` 22:15 Europe/Zurich → `library --until 01:45` (stop time in Zurich wall clock, compared in real time, so a clock change can't stretch it, like chapters); needs fastpi's 22:10 wake (fastpi repo, `Docker/Beefy-Waker`) to run every night; skipped while upscale runs; Nice 19, idle I/O; keep-awake hold while running. Installed, **disabled** |
 
 ## Test run (2026-12-04)
 All files on the SSD, one hard link, not playing. No remux failed verification. Westworld, Kneecap and Sirāt were restored and converted again after the verifier's findings (final results below); Sirāt's Galician track fails the check and keeps its PGS.
@@ -53,7 +53,7 @@ All files on the SSD, one hard link, not playing. No remux failed verification. 
 | Westworld S01E04 | deu | OCR | 694 → 694, 94.9 | `.de.srt` |
 | | eng | OCR | 694 → 694, 95.4 | `.en.srt` |
 | Eminence in Shadow S01E01 (anime) | eng "Signs / Songs" | OCR | 21 → 21, 94.7 | `.en.signs-songs.srt` |
-| | eng "Dialogue" | OCR | 283 → 283, 94.7 | `.en.srt` |
+| | eng "Dialogue" | OCR, **check failed** (13 words `/` for an italic I, 4.6 % > 1 %) | 283 → 283, 94.7 | none: PGS stays, `track4.eng.rejected.srt` in the backup |
 | The Insider (German-only PGS) | deu | OCR | 1300 → 1300, 95.0 | `.de.srt` |
 | Kneecap (forced) | deu forced | OCR | 522 → 522, 94.9 | `.de.forced.srt` |
 | | deu | OCR | 1160 → 1160, 95.0 | `.de.srt` |
@@ -65,9 +65,9 @@ All files on the SSD, one hard link, not playing. No remux failed verification. 
 | | eng SDH, fra Parisian, deu | dropped (twin: SDH / Parisian / plain text) | - | - |
 
 - Coverage 100 % and garbage 0 % on every track (after `|` → `I`; before it the Westworld English track failed with 0.6 % garbage).
-- Remuxed files keep every non-PGS track; Sirāt keeps its Galician PGS (the only one left).
+- Remuxed files keep every non-PGS track; Sirāt keeps its Galician PGS, Eminence its English Dialogue PGS (the only ones left).
 - Remuxed files (`mkvmerge -J` vs. `tracks.json`): no PGS left, audio and video tracks unchanged (codec, language, name, flags, uid), duration unchanged, mtime, owner (65106:1100) and mode 664 kept.
-- Backup: 171.7 MB disk space (SSD) of `.sup` files for 15 tracks (Westworld 32.5, Eminence 8.6, Insider 37.5, Kneecap 31.5, Sirāt 61.6 MB), ~11.4 MB per track; of these, Sirāt's Galician track (3.2 MB) is still in the file too. Folder total with `tracks.json` and rejected SRTs 171.8 MB.
+- Backup: 171.7 MB disk space (SSD) of `.sup` files for 15 tracks (Westworld 32.5, Eminence 8.6, Insider 37.5, Kneecap 31.5, Sirāt 61.6 MB), ~11.4 MB per track; of these, Sirāt's Galician track (3.2 MB) and, since the `/` check, Eminence's Dialogue track are still in the file too. Folder total with `tracks.json` and rejected SRTs 171.8 MB.
 - Time end to end (best models + second pass): Westworld (10 GB, 2 tracks) 167 s, Kneecap (14.8 GB, 2 tracks) 195 s, Sirāt (29 GB, 5 tracks OCR'd) 378 s; with the fast models Eminence (1.8 GB) took 29 s.
 - Jellyfin after the refresh lists the SRTs as external subtitles with language, forced flag and title.
 - PlaybackInfo (web profile with HEVC + AC3, German AC3 audio, each new SRT selected): Westworld S01E04 `SupportsDirectPlay: true`, subtitle delivery `External` (vtt), no transcoding URL. The Insider (plain Chrome profile): subtitle `External`, transcode only for the DTS audio (`AudioCodecNotSupported`), not for the subtitle.
@@ -85,8 +85,18 @@ Root cause of `!` → `l`: not the picture (clean, ~40 px text; upscaling 2-3×,
 | Sirāt `.gl` | 44 → 44 | Merdal 2 → 2 | 2 → 2: check fails now, PGS stays |
 | Sirāt `.en.forced` | 120 → 120 | - | 0 → 0; 605 → 606 cues (no merge) |
 
-## Library dry run (2026-12-04, after the fixes)
-302 files, 724 tracks to OCR, 175 to drop, est. 927 min (~15.5 h, ~5 nights at 22:15–01:45), est. backup 12.2 GB disk space (SSD); all on the SSD; Sirāt is listed for its Galician track but is refused as partly converted. List: fastpi `~/.cache/claude-work/pgs/dry-run.txt`.
+### Italic I read as `/`, before → after (2026-12-04)
+Eminence S01E01 restored from its backup and converted again with the `/` check.
+
+| | before (SRT kept) | after |
+|---|---|---|
+| English "Dialogue": cues with `/` garbage | 14 cues, 15 words (first conversion; 13 lines after the `!` fix) | 12 cues, 13 words: check fails, **PGS stays**, SRT only as `track4.eng.rejected.srt` in the backup |
+| English "Signs / Songs" | 0 | 0: passes, `.en.signs-songs.srt` |
+
+Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and keeps its PGS.
+
+## Library dry run (2026-12-04, after the `/` check)
+303 files, 718 tracks to OCR, 182 to drop, est. 922 min (~15.4 h, ~5 nights at 22:15–01:45), est. backup 12.22 GB disk space (SSD); all on the SSD; 0 errors. Sirāt (glg) and Eminence S01E01 (Dialogue) are listed but refused as partly converted. Against the first dry run (302 / 724 / 175): +1 file Eminence; 6 tracks moved from OCR to drop because new `German (translated).de.srt` / `English (translated).en.srt` files (subtitle translation) now count as text twins (Aftersun, Pearl, Starship Troopers, The Godfather Part II, United 93: deu; Westworld S01E02: eng). List: beefy `~/.cache/claude-work/pgs/dry-run2.jsonl`.
 
 ## Untouched
 - Audio and video data, text subtitles already in the file, Bazarr's language profiles, Nosferatu.
@@ -100,8 +110,12 @@ Root cause of `!` → `l`: not the picture (clean, ~40 px text; upscaling 2-3×,
 
 - 2026-12-04 (build): thresholds of the check as in "Built"; VobSub tracks stay (no decoder); HDD files are left out of the library run; restore removes the SRTs it wrote.
 - 2026-12-04 (coordinator, verifier findings): conservative twin rule (language, forced, SDH, variant); `!` fixed through the OCR (best models + fast English second pass), no text heuristic; the check counts suspects; one cue per picture event.
+- 2026-12-04 (owner): italic I read as `/`: the check counts a lone `/` and a `/` at a word start as garbage; a track failing it keeps its PGS (limit 1 % of the picture events, like the suspects: build choice).
+- 2026-12-04 (owner): Sirāt's Galician track keeps its PGS (failed check), no special case.
+- 2026-12-04 (owner): slot 22:15–01:45 nightly, with a fastpi wake at 22:10; the owner arms the timer after his look at the test files.
 
 ## Open questions
-- Arm the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after the owner's look; slot 22:15–01:45 between night downloads (22:05) and chapters (01:55). beefy is only awake then on download nights: a fastpi wake at 22:10 (fastpi repo, `Docker/Beefy-Waker`) is needed for a run every night.
+- ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look; it needs fastpi's 22:10 wake (being built in the fastpi repo) for a run every night.
+- Machine-translated SRTs (`… (translated).<lang>.srt`) count as text twins, so the original PGS of that language is dropped without OCR (6 tracks in the dry run): keep, or not count translated SRTs as twins?
+- A text track whose title is no variant (e.g. "Signs / Songs", embedded or our own `.en.signs-songs.srt`) counts as a plain twin, so a full-dialogue PGS next to it is dropped without OCR (the dry run shows this for Eminence S01E01; that file is refused as partly converted, so nothing happens today): treat signs/songs titles as a variant?
 - HDD files: none today; later only while the HDD spins (like chapters)?
-- Sirāt's Galician track failed the check (2× "Merdal"): keep the PGS (as now), or accept the SRT by hand? A partly converted file needs restore + convert to change.
