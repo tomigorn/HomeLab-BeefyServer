@@ -6,7 +6,7 @@ What it looks at:
   base      FROM name:tag[@digest] in the Dockerfiles of the projects in rebuild-local.conf
   lockfile  Cargo.lock (cargo update), package-lock.json (npm update --package-lock-only), uv.lock (uv lock --upgrade) in those build contexts
 A newer tag has the same shape (digits replaced, e.g. vN.N.N or N.N-alpine) and is BUMP_MIN_AGE_DAYS old (image created date; a digest pin: first seen by this tool).
-Lockfiles use the tools' own gates: cargo min-publish-age (cargo 1.100+), npm min-release-age (npm 11.10+), uv exclude-newer; an older tool fails the update, nothing changes.
+Lockfiles take only packages BUMP_LOCK_MIN_AGE_DAYS old, by the tools' own gates: cargo min-publish-age (cargo 1.100+), npm min-release-age (npm 11.10+), uv exclude-newer; an older tool fails the update, nothing changes.
 
 What it does:
   auto tier (auto-update.conf), same major      edit, update-project.sh pull (backups, checks, post-update check, rollback); success -> commit (never pushed), failure -> files back
@@ -15,8 +15,10 @@ What it does:
   a major version: reported only
 A bump that rolled back is held back until a newer version appears. A file with uncommitted changes is left alone.
 
+Docker Hub login: Docker/_global/secrets/dockerhub.env (DOCKERHUB_USER, DOCKERHUB_TOKEN: a read-only access token) -> skopeo login + docker login before each run (also auto_update.py); without it a stored docker login, else anonymous.
+
 Usage: auto_update.py --bump [--dry-run] [project ...]   (or version_bump.py; --dry-run lists what it would bump with ages and changes nothing)
-Env: BUMP_MIN_AGE_DAYS (3), BUMP_DEADLINE (HH:MM: no apply starts in the two hours from then), BUMP_STATE / BUMP_TEXTFILE (paths), BUMP_HOST (label), BUMP_BUILD_LOCK (lockfile builds wait for it), BUMP_BUILD_NETWORK (host: lockfile builds on the host network)
+Env: BUMP_MIN_AGE_DAYS (3), BUMP_LOCK_MIN_AGE_DAYS (7), BUMP_REGISTRY_SECRETS (path), BUMP_DEADLINE (HH:MM: no apply starts in the two hours from then), BUMP_STATE / BUMP_TEXTFILE (paths), BUMP_HOST (label), BUMP_BUILD_LOCK (lockfile builds wait for it), BUMP_BUILD_NETWORK (host: lockfile builds on the host network)
 """
 import calendar
 import fcntl
@@ -43,6 +45,9 @@ TEXTFILE = Path(os.environ.get("BUMP_TEXTFILE", "/var/lib/node-exporter/textfile
 HOST = os.environ.get("BUMP_HOST") or socket.gethostname().split(".")[0]
 ARCH = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
 MIN_AGE = float(os.environ.get("BUMP_MIN_AGE_DAYS", "3"))
+# packages: a hijacked release is usually found and pulled within days
+LOCK_MIN_AGE = float(os.environ.get("BUMP_LOCK_MIN_AGE_DAYS", "7"))
+REGISTRY_SECRETS = Path(os.environ.get("BUMP_REGISTRY_SECRETS", str(DOCKER / "_global" / "secrets" / "dockerhub.env")))
 DEADLINE = os.environ.get("BUMP_DEADLINE", "")
 PACE_S = float(os.environ.get("BUMP_PACE_S", "2"))
 # lockfile builds wait for this lock (fastpi: the rust-build lock its builds share)
@@ -197,6 +202,14 @@ def unique_refs(refs: list[dict]) -> list[dict]:
     return list(out.values())
 
 
+def _rel(p: Path) -> str:
+    """A path as the digest names it: below Docker/, else below the repo, else absolute."""
+    for root in (DOCKER, REPO):
+        if p.resolve().is_relative_to(root):
+            return str(p.resolve().relative_to(root))
+    return str(p)
+
+
 def _token(tag: str, digest: str) -> str:
     return tag + (f"@{digest}" if digest else "")
 
@@ -282,13 +295,66 @@ def lock_diff(kind: str, old: str, new: str) -> list[str]:
     return [f"{n} {','.join(a.get(n, ('-',)))} -> {','.join(b.get(n, ('-',)))}" for n in sorted(set(a) | set(b)) if a.get(n) != b.get(n)]
 
 
-def lock_dockerfile(kind: str, days: float) -> str:
-    """A throwaway build that updates the lockfile in the lockfile's directory (the build context) and exports it to /."""
+def version_key(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v.split("+", 1)[0]))
+
+
+def _max_version(vs: tuple) -> tuple:
+    return max(version_key(v) for v in vs)
+
+
+def lock_downgrades(kind: str, old: str, new: str) -> list[str]:
+    """Packages whose newest locked version went down (a dropped package is no downgrade)."""
+    a, b = _lock_versions(kind, old), _lock_versions(kind, new)
+    return [f"{n} {','.join(a[n])} -> {','.join(b[n])}" for n in sorted(set(a) & set(b)) if _max_version(b[n]) < _max_version(a[n])]
+
+
+def lock_upgrades(kind: str, old: str, new: str) -> list[tuple[str, str, str]]:
+    """(name, old, new) for packages locked at one version that went up."""
+    a, b = _lock_versions(kind, old), _lock_versions(kind, new)
+    out = []
+    for n in sorted(set(a) & set(b)):
+        if len(a[n]) == 1 and _max_version(b[n]) > version_key(a[n][0]):
+            out.append((n, a[n][0], max(b[n], key=version_key)))
+    return out
+
+
+def settle_lock(kind: str, old: str, new: str, rerun) -> tuple[str, str]:
+    """(lockfile text, '') or ('', why). cargo's age gate re-resolves everything "as of N days ago" and downgrades newer locked crates:
+    then only its upgrades are applied again one by one (rerun(precise)); a result that still downgrades, or another tool's, is refused."""
+    down = lock_downgrades(kind, old, new)
+    if not down:
+        return new, ""
+    if kind == "Cargo.lock":
+        ups = lock_upgrades(kind, old, new)
+        if not ups:
+            return old, ""
+        new, why = rerun(ups)
+        if why:
+            return "", why
+        down = lock_downgrades(kind, old, new)
+        if not down:
+            return new, ""
+    return "", "would downgrade " + "; ".join(down[:3]) + (" …" if len(down) > 3 else "")
+
+
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def lock_dockerfile(kind: str, days: float, precise: list[tuple[str, str, str]] | None = None) -> str:
+    """A throwaway build that updates the lockfile in the lockfile's directory (the build context) and exports it to /.
+    precise (Cargo.lock): only these (name, old, new) steps, each with the age gate still on."""
     d = int(days)
     if kind == "Cargo.lock":
         base, copy = "rust:1-alpine", "COPY . ."
-        run = ('v=$(cargo --version | cut -d" " -f2); case "$v" in 1.[0-9].*|1.[0-9][0-9].*) echo "cargo $v is older than 1.100: no min-publish-age gate" >&2; exit 3;; esac; '
-               f'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="{d} days" CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny cargo update')
+        gate = f'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="{d} days" CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny'
+        run = 'v=$(cargo --version | cut -d" " -f2); case "$v" in 1.[0-9].*|1.[0-9][0-9].*) echo "cargo $v is older than 1.100: no min-publish-age gate" >&2; exit 3;; esac; '
+        if precise:
+            if not all(SAFE_NAME.match(x) for step in precise for x in step):
+                raise ValueError(f"unsafe package name or version in {precise}")
+            run += f"export {gate}; " + "; ".join(f"cargo update -p '{n}@{o}' --precise '{v}' || true" for n, o, v in precise)
+        else:
+            run += f"{gate} cargo update"
     elif kind == "package-lock.json":
         base, copy = "node:26-alpine", "COPY package.json package-lock.json ./"
         run = ('v=$(npm --version); [ "$(printf "%s\\n" 11.10.0 "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = 11.10.0 ] '
@@ -334,14 +400,16 @@ def _esc(v) -> str:
     return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
 
-def render_prom(results: list[dict], now: float, host: str = HOST) -> str:
-    """version_bump_result (one per bump found, result = applied|would_apply|prepare|major|waiting|held_back|rolled_back|rollback_failed|dirty|deferred|error|...), version_bump_last_run_timestamp_seconds. No HELP lines (fastpi republishes beefy's files)."""
-    lines = ["# TYPE version_bump_result gauge"]
+def render_prom(results: list[dict], now: float, host: str = HOST, auth: str = "") -> str:
+    """version_bump_result (one per bump found, result = applied|would_apply|prepare|major|waiting|held_back|rolled_back|rollback_failed|dirty|deferred|error|...; where = the edit a prepared bump needs), version_bump_registry_auth{mode}, version_bump_last_run_timestamp_seconds. No HELP/TYPE lines (fastpi republishes beefy's file next to its own)."""
+    lines = []
     for r in results:
         labels = {"host": host, "project": r["project"], "kind": r["kind"], "name": r["name"], "from": r["from"], "to": r.get("to") or "",
-                  "age_days": "" if r.get("age") is None else r["age"], "result": r["result"]}
+                  "age_days": "" if r.get("age") is None else r["age"], "result": r["result"], "where": r.get("where", "")}
         lines.append("version_bump_result{" + ",".join(f'{k}="{_esc(v)}"' for k, v in labels.items()) + "} 1")
-    lines += ["# TYPE version_bump_last_run_timestamp_seconds gauge", f'version_bump_last_run_timestamp_seconds{{host="{_esc(host)}"}} {int(now)}']
+    if auth:
+        lines.append(f'version_bump_registry_auth{{host="{_esc(host)}",mode="{_esc(auth)}"}} 1')
+    lines.append(f'version_bump_last_run_timestamp_seconds{{host="{_esc(host)}"}} {int(now)}')
     return "\n".join(lines) + "\n"
 
 
@@ -471,6 +539,38 @@ def git_commit(repo: Path, paths: list[Path], msg: str) -> bool:
     return r.returncode == 0
 
 
+def registry_login(secrets: Path, home: Path, run, docker_cmd: list[str]) -> str:
+    """Docker Hub login from the token file for skopeo (its own auth file) and docker (pulls, imagetools): token | failed | stored (an earlier docker login) | anonymous."""
+    env = parse_env(_read(secrets))
+    user, token = env.get("DOCKERHUB_USER", ""), env.get("DOCKERHUB_TOKEN", "")
+    if user and token:
+        cmds = [["skopeo", "login", "--authfile", str(home / ".config/containers/auth.json"), "--username", user, "--password-stdin", "docker.io"],
+                [*docker_cmd, "login", "--username", user, "--password-stdin"]]
+        return "token" if all(run(c, token) == 0 for c in cmds) else "failed"
+    try:
+        auths = json.loads((home / ".docker/config.json").read_text()).get("auths") or {}
+    except (OSError, ValueError):
+        auths = {}
+    return "stored" if any("docker.io" in k for k in auths) else "anonymous"
+
+
+def login() -> str:
+    """registry_login for this host; logs the mode, never the token."""
+    def run(cmd, stdin):
+        try:
+            r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log(f"  {cmd[0]} login: {type(e).__name__}")
+            return 1
+        if r.returncode:
+            log(f"  {' '.join(cmd[:2])} login failed: {r.stderr.strip()[-160:]}")
+        return r.returncode
+    docker("version")  # picks docker or sudo -n docker
+    mode = registry_login(REGISTRY_SECRETS, Path.home(), run, list(_docker))
+    log(f"Docker Hub: {mode}" + (f" (no {REGISTRY_SECRETS}: anonymous pull limit)" if mode == "anonymous" else ""))
+    return mode
+
+
 def run_update(d: Path, services: list[str], row: dict) -> tuple[int, str]:
     env = dict(os.environ, SERVICES=" ".join(services), CHECK=row.get("check", ""))
     r = sh([str(SCRIPTS / "update-project.sh"), str(d), "pull", *row.get("backups", [])], env=env, timeout=2700)
@@ -501,6 +601,12 @@ def lock_build_cmd(df: Path, ctx: Path, network: str) -> list[str]:
     return ["buildx", "build", "--pull", "--no-cache", "-q", *net, "-f", str(df), "--output", "type=tar,dest=-", str(ctx)]
 
 
+def build_error(err: str) -> str:
+    """The tool's own "older than" line (not the echoed command), else the last line."""
+    why = [re.sub(r"^#\d+ [\d.]+ ", "", ln) for ln in err.splitlines() if "older than" in ln and "$v" not in ln]
+    return (why[-1] if why else (err.strip().splitlines() or ["build failed"])[-1])[-200:]
+
+
 def file_from_tar(data: bytes, name: str):
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as t:
@@ -510,11 +616,11 @@ def file_from_tar(data: bytes, name: str):
         return None
 
 
-def lock_update(lock: Path) -> tuple[str, str]:
+def lock_update(lock: Path, precise: list[tuple[str, str, str]] | None = None) -> tuple[str, str]:
     """(new lockfile text, '') or ('', why): the update runs in a throwaway build, the repo is not touched."""
     with tempfile.TemporaryDirectory() as t:
         df = Path(t) / "bump.Dockerfile"
-        df.write_text(lock_dockerfile(lock.name, MIN_AGE))
+        df.write_text(lock_dockerfile(lock.name, LOCK_MIN_AGE, precise))
         Path(str(df) + ".dockerignore").write_text("target\nnode_modules\n.git\n")
         docker("version")  # picks docker or sudo -n docker
         try:
@@ -523,8 +629,7 @@ def lock_update(lock: Path) -> tuple[str, str]:
             return "", "lockfile build timed out"
     err = r.stderr.decode(errors="replace")
     if r.returncode != 0:
-        why = [ln for ln in err.splitlines() if "older than" in ln]
-        return "", (why[-1] if why else (err.strip().splitlines() or ["build failed"])[-1])[-200:]
+        return "", build_error(err)
     new = file_from_tar(r.stdout, lock.name)
     return (new, "") if new is not None else ("", "lockfile missing in the build output")
 
@@ -617,14 +722,15 @@ def main(argv: list[str]) -> int:
             log("rebuild-local runs: waiting") if waited == 0 else None
             time.sleep(60)
             waited += 60
+    auth = login()
     state_path = STATE / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     held = state.setdefault("bad", [])
     now, results, worst = time.time(), [], 0
 
-    def record(project, kind, name, frm, to, age, result, note=""):
-        results.append({"project": project, "kind": kind, "name": name, "from": frm, "to": to, "age": age, "result": result})
-        old = f"each package >= {MIN_AGE:g} d (tool gate)" if kind == "lockfile" else f"{'?' if age is None else age} d old"
+    def record(project, kind, name, frm, to, age, result, note="", where=""):
+        results.append({"project": project, "kind": kind, "name": name, "from": frm, "to": to, "age": age, "result": result, "where": where})
+        old = f"each package >= {LOCK_MIN_AGE:g} d (tool gate)" if kind == "lockfile" else f"{'?' if age is None else age} d old"
         log(f"  {kind} {name} {frm or '-'} -> {to or '-'} ({old}): {result}{' ' + note if note else ''}")
 
     def late() -> bool:
@@ -663,7 +769,8 @@ def main(argv: list[str]) -> int:
                 where = f"{ref['var']} in .env" if ref["where"] == "env" else f"{f.name} line {ref['line'] + 1}"
                 note = f"[{tier or 'not in auto-update.conf'}; {', '.join(services) or '?'}; edit {where}]"
                 if act != "apply":
-                    record(project, c["kind"], ref["name"], frm, to, c["age"], act, note)
+                    place = f"{project}/.env {ref['var']}" if ref["where"] == "env" else f"{f.relative_to(DOCKER)} line {ref['line'] + 1}"
+                    record(project, c["kind"], ref["name"], frm, to, c["age"], act, note, place)
                     continue
                 bkey = f"{key}->{c['to']}@{c['to_digest']}"
                 if bkey in held:
@@ -709,7 +816,7 @@ def main(argv: list[str]) -> int:
                 inside = df.resolve().is_relative_to(REPO)
                 act = policy(project, build_tier(rows, project) if inside else "", c["status"] == "major")
                 if act != "apply":
-                    record(project, "base", ref["name"], frm, c["to"], c["age"], act, "" if inside else "[other repo]")
+                    record(project, "base", ref["name"], frm, c["to"], c["age"], act, "" if inside else "[other repo]", _rel(df))
                     continue
                 dig = image_info(f"{ref['name']}:{c['to']}")[1] if ref["digest"] else ""
                 if ref["digest"] and not dig:
@@ -729,6 +836,8 @@ def main(argv: list[str]) -> int:
                 with open(BUILD_LOCK or os.devnull, "a") as bl:
                     fcntl.flock(bl, fcntl.LOCK_EX)
                     new, why = lock_update(lk)
+                    if not why:
+                        new, why = settle_lock(lk.name, _read(lk), new, lambda ups: lock_update(lk, ups))
                 if why:
                     record(project, "lockfile", str(lk.relative_to(d) if lk.is_relative_to(d) else lk), "", None, None, "error", why)
                     continue
@@ -738,7 +847,7 @@ def main(argv: list[str]) -> int:
                 label = str(lk.relative_to(d)) if lk.is_relative_to(d) else lk.name
                 log(f"  {label}: {len(diff)} packages: {'; '.join(diff[:8])}{' …' if len(diff) > 8 else ''}")
                 if policy(project, build_tier(rows, project), False) != "apply":
-                    record(project, "lockfile", label, "", f"{len(diff)} packages", None, "prepare", "[edge]")
+                    record(project, "lockfile", label, "", f"{len(diff)} packages", None, "prepare", "[edge]", _rel(lk))
                     continue
                 edits[lk] = new
                 changes.append(f"{lk.name}: {len(diff)} packages")
@@ -770,7 +879,7 @@ def main(argv: list[str]) -> int:
     os.replace(tmp, state_path)
     TEXTFILE.mkdir(parents=True, exist_ok=True)
     t = TEXTFILE / ".version_bump.prom.tmp"
-    t.write_text(render_prom(results, time.time()))
+    t.write_text(render_prom(results, time.time(), auth=auth))
     os.chmod(t, 0o644)
     os.replace(t, TEXTFILE / "version_bump.prom")
     if worst:

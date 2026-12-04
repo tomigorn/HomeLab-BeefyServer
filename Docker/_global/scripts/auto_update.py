@@ -591,6 +591,13 @@ def handle_drift(row: dict, drift: list[dict], state: dict, results: list[dict],
     return applied + 1, res == "recreated"
 
 
+def registry_login() -> str:
+    """Docker Hub login (version_bump.login: token file, stored login or anonymous), so pulls and digest checks use the account's limit."""
+    sys.path.insert(0, str(SCRIPTS))
+    import version_bump
+    return version_bump.login()
+
+
 def main(argv: list[str]) -> int:
     if "--bump" in argv:
         sys.path.insert(0, str(SCRIPTS))
@@ -617,6 +624,10 @@ def main(argv: list[str]) -> int:
     except BlockingIOError:
         log("another run is active")
         return 0
+    try:
+        registry_login()
+    except Exception as e:  # noqa: BLE001
+        log(f"Docker Hub login: {type(e).__name__}: {e}")
     state_path = STATE / "state.json"
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     rows = [r for r in parse_conf(CONF.read_text()) if not only or r["project"] in only]
