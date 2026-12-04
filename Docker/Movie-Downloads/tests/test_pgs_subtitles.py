@@ -528,5 +528,44 @@ class Library(unittest.TestCase):
         self.assertFalse(pgs.done_before(None, st))
 
 
+class Refused(unittest.TestCase):
+    """refused(): files the library run never converts (used by the files-waiting count)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = pgs.BACKUP, pgs.mkv_info
+        pgs.BACKUP = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        pgs.BACKUP, pgs.mkv_info = self.old
+        self.tmp.cleanup()
+
+    def meta(self, removed):
+        d = pgs.backup_dir(MKV)
+        d.mkdir(parents=True)
+        (d / "tracks.json").write_text(__import__("json").dumps({"file": MKV, "mkvmerge": ORIG, "removed": removed}))
+
+    def test_partly_converted_file_is_refused(self):
+        self.meta(REMOVED[:1])
+        pgs.mkv_info = lambda p: CONVERTED
+        self.assertIn("partly converted", pgs.refused(MKV))
+
+    def test_restored_file_is_not_refused(self):
+        self.meta(REMOVED)
+        pgs.mkv_info = lambda p: ORIG
+        self.assertIsNone(pgs.refused(MKV))
+
+    def test_never_converted_file_is_not_opened(self):
+        def boom(p):
+            raise AssertionError("opened")
+        pgs.mkv_info = boom
+        self.assertIsNone(pgs.refused(MKV))
+
+    def test_not_mkv_and_the_test_film_are_refused(self):
+        self.assertTrue(pgs.refused(STEM + ".mp4"))
+        self.assertTrue(pgs.refused("/srv/video/media/movies/Nosferatu (1922) [tmdbid-653]/Nosferatu (1922) [tmdbid-653].mkv"))
+
+
 if __name__ == "__main__":
     unittest.main()
