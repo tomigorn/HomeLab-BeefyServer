@@ -26,6 +26,7 @@ jobs:
           python-version: "3.13"
       - run: pip install -r .github/requirements-ci.txt
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wget psmisc iptables fonts-dejavu-core fonts-liberation fonts-noto-color-emoji
       - run: bash .github/scripts/run-tests.sh
         env:
           TEST_TIMEOUT: "300"

@@ -64,7 +64,7 @@ GitHub Actions, `.github/workflows/ci.yml`, on every push and pull request (`per
 
 | Job | What it checks | Local command |
 |---|---|---|
-| `tests` | every `test_*` / `test-*` script with `CI=true`; tests that need Docker or the live host are listed in `.github/ci-skip.txt` | `bash .github/scripts/run-tests.sh [PATH_PREFIX]` |
+| `tests` | every `test_*` / `test-*` script with `CI=true`; tests that need Docker or the live host are listed in `.github/ci-skip.txt`; the job installs the apt tools the tests call (wget, psmisc, iptables, fonts) and relies on the runner for Docker | `bash .github/scripts/run-tests.sh [PATH_PREFIX]` |
 | `shellcheck` | tracked shell scripts, warnings and errors, minus `.github/lint-baseline.toml` | `python3 .github/scripts/lint.py shellcheck` |
 | `hadolint` | every Dockerfile, warnings and errors, minus the baseline | `python3 .github/scripts/lint.py hadolint` |
 | `compose config and policy` | `docker compose config` of every project (dummy `.env`, `.github/scripts/ci-compose-env.sh`) and the container policy without pulling images | `bash .github/scripts/ci-compose-env.sh && python3 Docker/_global/scripts/policy_check.py --offline` (the script writes `.env` files: only on a clean clone) |
