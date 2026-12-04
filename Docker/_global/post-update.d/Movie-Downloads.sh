@@ -182,6 +182,7 @@ if want bazarr; then
   check md.bazarr-providers '^opensubtitlescom,subdl key=set ai=false,false$' "$(md_bz /system/settings | jq -r '"\(.general.enabled_providers | sort | join(",")) key=\(if ((.subdl.api_key // "") | length) > 0 then "set" else "missing" end) ai=\(.subdl.include_ai_translated),\(.opensubtitlescom.include_ai_translated)"' 2>&1)"
   check md.bazarr-profiles '^(2[2-9]|[3-9][0-9]) profiles$' "$(md_bz /system/languages/profiles | jq -r '"\(length) profiles"' 2>&1)"
   check md.bazarr-ignore-pgs '^true$' "$(md_bz /system/settings | jq -r .general.ignore_pgs_subs 2>&1)"
+  check md.bazarr-pgs-languages '^kept: [a-z ]*; missing: none$' "$(md_bz /system/languages | jq -r --arg keep "$(cat /srv/appdata/pgs-subtitles/bazarr-languages.txt 2>/dev/null)" '[.[] | select(.enabled) | .code2] as $on | ($keep | split("\n") | map(select(length > 0))) as $k | "kept: \($k | join(" ")); missing: \(($k - $on) | if length == 0 then "none" else join(" ") end)"' 2>&1)"
   check md.bazarr-min-score '^80 90$' "$(md_bz /system/settings | jq -r '.general | "\(.minimum_score_movie) \(.minimum_score)"' 2>&1)"
   check md.bazarr-forced-audio-only '^forced=audio-only full=always$' "$(md_bz /system/languages/profiles | jq -r '[.[].items[]] | "forced=\(if all(.[] | select(.forced == "True"); .audio_only_include == "True") then "audio-only" else "ALWAYS" end) full=\(if any(.[] | select(.forced != "True"); .audio_only_include == "True" or .audio_exclude == "True") then "AUDIO-BOUND" else "always" end)"' 2>&1)"
 fi
