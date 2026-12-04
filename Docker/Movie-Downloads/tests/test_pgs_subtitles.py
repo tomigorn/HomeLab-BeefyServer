@@ -59,6 +59,18 @@ class Selection(unittest.TestCase):
         p = run_plan(info(sub(2, "eng")), [STEM + ".en.sub", STEM + ".en.idx", STEM + ".en.sup"])
         self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
 
+    def test_translated_srt_is_no_twin(self):
+        p = run_plan(info(sub(2, "ger"), sub(3, "eng")), [STEM + ".German (translated).de.srt", STEM + ".English (translated).en.srt"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.srt"), (3, "ocr", STEM + ".en.srt")])
+
+    def test_translated_hi_srt_is_no_twin_of_an_sdh_picture(self):
+        p = run_plan(info(sub(2, "ger", hi=True)), [STEM + ".German (translated).de.hi.srt"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.sdh.srt")])
+
+    def test_human_srt_next_to_a_translated_one_is_a_twin(self):
+        p = run_plan(info(sub(2, "ger")), [STEM + ".German (translated).de.srt", STEM + ".de.srt"])
+        self.assertEqual(ops(p), [(2, "drop", None)])
+
     def test_no_twin_is_ocred(self):
         p = run_plan(info(sub(2, "ger"), sub(3, "eng")))
         self.assertEqual(ops(p), [(2, "ocr", STEM + ".de.srt"), (3, "ocr", STEM + ".en.srt")])
