@@ -35,6 +35,7 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 - 2026-12-03: not inside the maintenance window: it has no free 45 min for a QSV/CPU job (Intro Skipper 04:13, trickplay 04:24, backup 04:26 and the mover share it).
 - 2026-12-03 ~00:00 (owner): (1) low tariff only (22:00–06:00, all Sunday), lowest priority (Nice 19, idle I/O); (2) night start 01:55 with a fastpi wake 01:50 (not 02:00–03:00, DST), beefy stays up into the window; (3) pause for the window: no file ending after 03:55, resume 04:47 until 05:50; (4) Sunday on until 22:00, no new file while Jellyfin plays something; (5) no file cap, only the windows; (6) no file while upscale runs (GPU), subtitle-translate alongside is fine. Built as one service with two timer times, the start time picks the window. Armed the same night.
 - 2026-12-04 (owner): the 01:50 wake only when chapters files wait; beefy counts them every 15 min (`scripts/waiting-files.py`, SSD titles of the library list), fastpi pulls the count; unknown or stale (26 h) count wakes (fail open).
+- 2026-12-04 (owner): the run remembers "no breaks found" per file (`/srv/appdata/chapters/state.json`: path, size, mtime) and skips those until they change; the files-waiting count leaves them out, so a count of 0 really skips the 01:50 wake.
 - 2026-12-01 research: no live chapter database (ChapterDB offline, Plex mirror frozen; TheIntroDB/introdb.app hold only intro/credits markers); Sonarr/Radarr can't see chapters.
 
 ## Test run 2026-12-03 (done-list 1–3; chapters replaced by the gap fix rerun below)

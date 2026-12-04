@@ -105,6 +105,7 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 - Audio and video data, text subtitles already in the file, Bazarr's language profiles, Nosferatu.
 
 ## Decisions
+- 2026-12-04 (owner): the files-waiting count leaves out what the run never converts: `refused()` (partly converted, not mkv, Nosferatu; opens only files with a backup) and failed-check files unchanged since (`state.json`). Live: 303 → 301 (Sirāt, Eminence S01E01 partly converted).
 - 2026-12-04 (owner): fastpi wakes beefy at 22:10 for the run every night, but only when PGS files wait (`scripts/waiting-files.py`: SSD files with PGS not handled since they changed); unknown or stale (26 h) count wakes (fail open). After a 22:05 downloads wake it does nothing. Installed off, armed with this timer.
 - 2026-12-03 (owner): "checked" = the automatic check (OCR confidence, line count vs. picture events, timing coverage, no garbage characters); a failed check keeps the PGS.
 - 2026-12-03 (owner): languages outside the Bazarr profile are OCR'd too, so no PGS is left.
