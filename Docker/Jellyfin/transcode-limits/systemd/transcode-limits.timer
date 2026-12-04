@@ -1,0 +1,10 @@
+[Unit]
+Description=Transcode limits measured again on the first Sunday of the month at 04:48, right after the maintenance window (Server/9-Night-Schedule.md)
+
+[Timer]
+# beefy is awake after the window; the run holds it awake itself, waits until nobody watches and the night jobs are done (until 07:18), stops by 08:48. No boot trigger, no Persistent: a daytime wake never runs it.
+OnCalendar=Sun *-*-01..07 04:48:00 Europe/Zurich
+Persistent=false
+
+[Install]
+WantedBy=timers.target
