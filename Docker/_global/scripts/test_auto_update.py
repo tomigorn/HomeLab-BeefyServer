@@ -519,7 +519,7 @@ def test_state_and_prom_are_written_after_each_apply_not_only_at_the_end():
             "decide": lambda *a: ("apply", {"digest": "sha256:new"}),
             "resources_ok": lambda: "",
             "apply": lambda row, refs, images: ({"img:1": "rolled_back"}, "check failed"),
-            "write_stale_prom": lambda: None,
+            "write_stale_prom": lambda: None, "registry_login": lambda: "stored",
         }
         saved = {k: getattr(auto_update, k) for k in fakes}
         for k, v in fakes.items():
@@ -552,6 +552,25 @@ def test_unit_hard_stop_outlasts_the_failed_updates_of_one_night():
     # update-project.sh: WAIT 45 s, 6 checks (curl -m 60 + 10 s), 6 custom checks (10 s apart), the rollback repeats both after ROLLBACK_WAIT 20 s; plus pull and recreates.
     failed_update = 45 + 6 * 70 + 6 * 10 + 20 + 6 * 70 + 6 * 10 + 300
     assert timeout >= max_apply * failed_update, (timeout, max_apply * failed_update)
+
+
+def test_a_run_logs_in_to_docker_hub_first():
+    import tempfile
+    calls = []
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        (tmp / "conf").write_text("")
+        patch = {"CONF": tmp / "conf", "STATE": tmp / "state", "TEXTFILE": tmp / "tf", "registry_login": lambda: calls.append(1) or "anonymous",
+                 "fix_stale": lambda rows, state, results, applied, dry, skip=frozenset(): applied, "write_stale_prom": lambda: None}
+        saved = {k: getattr(auto_update, k) for k in patch}
+        for k, v in patch.items():
+            setattr(auto_update, k, v)
+        try:
+            assert auto_update.main(["--dry-run"]) == 0
+        finally:
+            for k, v in saved.items():
+                setattr(auto_update, k, v)
+    assert calls == [1]
 
 
 def test_bump_flag_hands_over_to_version_bump():

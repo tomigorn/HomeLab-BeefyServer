@@ -221,6 +221,64 @@ def test_lock_dockerfile_uses_the_native_release_age_gates():
     assert 'uv lock --upgrade --exclude-newer "3 days"' in u
 
 
+def _cargo_lock(**pkgs):
+    return "version = 4\n" + "".join(f'\n[[package]]\nname = "{n.replace("_", "-")}"\nversion = "{v}"\n' for n, vs in pkgs.items() for v in vs.split(","))
+
+
+def test_lock_downgrades_and_upgrades():
+    old = _cargo_lock(tokio="1.54.1", cc="1.11.3", mio="1.2.5", socket2="0.4.10,0.6.5", gone="1.0.0")
+    new = _cargo_lock(tokio="1.28.2", cc="1.12.0", mio="1.2.5", socket2="0.6.6", winapi="0.3.9")
+    assert vb.lock_downgrades("Cargo.lock", old, new) == ["tokio 1.54.1 -> 1.28.2"]
+    assert vb.lock_upgrades("Cargo.lock", old, new) == [("cc", "1.11.3", "1.12.0")]
+    assert vb.lock_downgrades("Cargo.lock", old, old) == []
+    assert vb.version_key("1.10.0") > vb.version_key("1.9.9") and vb.version_key("0.2.19") > vb.version_key("0.2.6")
+
+
+def test_lock_dockerfile_precise_keeps_the_gate_and_only_named_steps():
+    c = vb.lock_dockerfile("Cargo.lock", 7, [("cc", "1.11.3", "1.12.0"), ("pin-project-lite", "0.2.18", "0.2.19")])
+    assert 'CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days"' in c and "CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny" in c
+    assert "cargo update -p 'cc@1.11.3' --precise '1.12.0'" in c and "cargo update -p 'pin-project-lite@0.2.18' --precise '0.2.19'" in c
+    assert "cargo update &&" not in c and "cargo update\n" not in c
+    try:
+        vb.lock_dockerfile("Cargo.lock", 7, [("x';rm -rf /;'", "1", "2")])
+        raise AssertionError("unsafe name accepted")
+    except ValueError:
+        pass
+
+
+def test_settle_lock_takes_only_the_gated_upgrades():
+    old = _cargo_lock(tokio="1.54.1", cc="1.11.3")
+    gated = _cargo_lock(tokio="1.28.2", cc="1.12.0")
+    calls = []
+
+    def rerun(precise):
+        calls.append(precise)
+        return _cargo_lock(tokio="1.54.1", cc="1.12.0"), ""
+    assert vb.settle_lock("Cargo.lock", old, gated, rerun) == (_cargo_lock(tokio="1.54.1", cc="1.12.0"), "")
+    assert calls == [[("cc", "1.11.3", "1.12.0")]]
+    # no downgrade: the gated result as it is, no second build
+    calls.clear()
+    assert vb.settle_lock("Cargo.lock", old, _cargo_lock(tokio="1.54.2", cc="1.11.3"), rerun)[1] == "" and not calls
+    # only downgrades: nothing to take
+    assert vb.settle_lock("Cargo.lock", old, _cargo_lock(tokio="1.28.2", cc="1.11.3"), rerun) == (old, "")
+    # other tools have no precise step: refused
+    pl = lambda **v: '{"packages": {' + ",".join(f'"node_modules/{k}": {{"version": "{x}"}}' for k, x in v.items()) + "}}"
+    new, why = vb.settle_lock("package-lock.json", pl(a="2.0.0", b="1.0.0"), pl(a="1.9.0", b="1.1.0"), rerun)
+    assert new == "" and "would downgrade a 2.0.0 -> 1.9.0" in why
+    # the precise run still downgrades: refused
+    new, why = vb.settle_lock("Cargo.lock", old, gated, lambda precise: (gated, ""))
+    assert new == "" and "would downgrade tokio 1.54.1 -> 1.28.2" in why
+
+
+def test_build_error_names_the_tool_message_not_the_command():
+    err = ('#7 [upd 4/4] RUN v=$(cargo --version); echo "cargo $v is older than 1.100: no min-publish-age gate" >&2\n'
+           '#7 0.392 cargo 1.99.1 is older than 1.100: no min-publish-age gate\n'
+           'ERROR: failed to solve: process "/bin/sh -c v=... echo \\"cargo $v is older than 1.100\\"" did not complete successfully: exit code: 3\n')
+    assert vb.build_error(err) == "cargo 1.99.1 is older than 1.100: no min-publish-age gate"
+    assert vb.build_error("x\nERROR: failed to solve: something broke\n") == "ERROR: failed to solve: something broke"
+    assert vb.build_error("") == "build failed"
+
+
 def test_lock_build_cmd_network():
     c = vb.lock_build_cmd(Path("/t/d"), Path("/src"), "")
     assert c == ["buildx", "build", "--pull", "--no-cache", "-q", "-f", "/t/d", "--output", "type=tar,dest=-", "/src"]
@@ -271,8 +329,74 @@ def test_render_prom_has_one_line_per_result_and_no_help():
     out = vb.render_prom([{"project": "Feishin", "kind": "tag", "file": "Docker/Feishin/docker-compose.yaml", "name": "ghcr.io/jeffvli/feishin",
                            "from": "1.17.0", "to": "1.18.0", "age": 5, "result": "applied"}], 1000, "fastpi")
     assert "# HELP" not in out
-    assert 'version_bump_result{host="fastpi",project="Feishin",kind="tag",name="ghcr.io/jeffvli/feishin",from="1.17.0",to="1.18.0",age_days="5",result="applied"} 1' in out
+    assert 'version_bump_result{host="fastpi",project="Feishin",kind="tag",name="ghcr.io/jeffvli/feishin",from="1.17.0",to="1.18.0",age_days="5",result="applied",where=""} 1' in out
     assert 'version_bump_last_run_timestamp_seconds{host="fastpi"} 1000' in out
+
+
+def test_render_prom_has_no_type_lines_and_names_the_edit():
+    # beefy-idle-pull copies beefy's file next to fastpi's: shared families carry no HELP/TYPE
+    out = vb.render_prom([{"project": "Traefik", "kind": "tag", "name": "traefik", "from": "v3.6.1", "to": "v4.0.0", "age": 9,
+                           "result": "major", "where": "docker-compose.yaml line 12"}], 1000, "fastpi", auth="anonymous")
+    assert "# TYPE" not in out and "# HELP" not in out
+    assert 'where="docker-compose.yaml line 12"' in out
+    assert 'version_bump_registry_auth{host="fastpi",mode="anonymous"} 1' in out
+
+
+def test_lockfiles_wait_longer_than_images_by_default():
+    import os
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BUMP_")}
+    code = "import version_bump as v; print(v.MIN_AGE, v.LOCK_MIN_AGE)"
+    here = str(Path(__file__).parent)
+    out = subprocess.run([sys.executable, "-c", code], cwd=here, env=env, capture_output=True, text=True).stdout.split()
+    assert out == ["3.0", "7.0"], out
+    env["BUMP_LOCK_MIN_AGE_DAYS"] = "10"
+    out = subprocess.run([sys.executable, "-c", code], cwd=here, env=env, capture_output=True, text=True).stdout.split()
+    assert out == ["3.0", "10.0"], out
+
+
+class Runs:
+    def __init__(self, rc=0):
+        self.rc, self.calls = rc, []
+
+    def __call__(self, cmd, stdin):
+        self.calls.append((cmd, stdin))
+        return self.rc
+
+
+def test_registry_login_with_a_token_file_logs_in_skopeo_and_docker_via_stdin():
+    with tempfile.TemporaryDirectory() as t:
+        home, sec = Path(t) / "home", Path(t) / "dockerhub.env"
+        sec.write_text("DOCKERHUB_USER=someone\nDOCKERHUB_TOKEN=TKN-1\n")
+        run = Runs(0)
+        assert vb.registry_login(sec, home, run, ["sudo", "-n", "docker"]) == "token"
+        cmds = [c for c, _ in run.calls]
+        assert cmds[0][:2] == ["skopeo", "login"] and "--authfile" in cmds[0] and str(home / ".config/containers/auth.json") in cmds[0]
+        assert cmds[1][:4] == ["sudo", "-n", "docker", "login"]
+        for cmd, stdin in run.calls:
+            assert "--password-stdin" in cmd and "someone" in cmd
+            assert not any("TKN-1" in x for x in cmd) and stdin == "TKN-1"
+
+
+def test_registry_login_failure_and_fallbacks():
+    with tempfile.TemporaryDirectory() as t:
+        home, sec = Path(t) / "home", Path(t) / "dockerhub.env"
+        sec.write_text("DOCKERHUB_USER=someone\nDOCKERHUB_TOKEN=x\n")
+        assert vb.registry_login(sec, home, Runs(1), ["docker"]) == "failed"
+        sec.write_text("DOCKERHUB_USER=\nDOCKERHUB_TOKEN=\n")
+        run = Runs(0)
+        assert vb.registry_login(sec, home, run, ["docker"]) == "anonymous" and not run.calls
+        sec.unlink()
+        assert vb.registry_login(sec, home, run, ["docker"]) == "anonymous" and not run.calls
+        (home / ".docker").mkdir(parents=True)
+        (home / ".docker/config.json").write_text('{"auths": {"https://index.docker.io/v1/": {"auth": "eA=="}}}')
+        assert vb.registry_login(sec, home, run, ["docker"]) == "stored" and not run.calls
+
+
+def test_where_paths_are_relative_to_docker_or_the_repo():
+    assert vb._rel(vb.DOCKER / "Activity" / "Dockerfile") == "Activity/Dockerfile"
+    assert vb._rel(vb.REPO / "Server" / "x" / "Cargo.lock") == "Server/x/Cargo.lock"
+    assert vb._rel(Path("/elsewhere/Dockerfile")) == "/elsewhere/Dockerfile"
 
 
 def test_commit_message():
