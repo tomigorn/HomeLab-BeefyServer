@@ -126,3 +126,30 @@ class Template(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Show(unittest.TestCase):
+    def show(self, state, active, prom=None):
+        import contextlib, importlib.util, io, pathlib, tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        if prom:
+            (d / "limits.prom").write_text(prom)
+        spec = importlib.util.spec_from_file_location("tl", pathlib.Path(__file__).with_name("transcode-limits.py"))
+        tl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tl)
+        tl.STATE = d
+        tl.run_active = lambda: active
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tl.show()
+        return out.getvalue()
+
+    def test_no_file_and_no_run_says_no_run_yet(self):
+        self.assertEqual(self.show(None, False).strip(), "no run yet")
+
+    def test_no_file_while_running_says_running(self):
+        self.assertEqual(self.show(None, True).strip(), "running")
+
+    def test_running_lists_the_parts_measured_so_far(self):
+        prom = 'beefy_transcode_limit_streams{part="4k"} 5\nbeefy_transcode_limit_capped{part="4k"} 0\nbeefy_transcode_limit_measured_timestamp_seconds{part="4k"} 1796344647\n'
+        self.assertEqual(self.show(None, True, prom).strip().splitlines(), ["running", "4k: limit 5"])
