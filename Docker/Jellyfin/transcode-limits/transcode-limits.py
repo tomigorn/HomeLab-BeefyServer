@@ -5,7 +5,7 @@
       of the Jellyfin image, output to null); stops a step at once when someone starts watching and repeats it when free again;
       writes /var/lib/transcode-limits/limits.prom (pulled by fastpi for the Activity page and the digest) and steps.json (every step)
   transcode-limits.py capture PART    starts one real test play of that part (canary-test), copies Jellyfin's ffmpeg command into commands.json
-  transcode-limits.py show            the last result as a table"""
+  transcode-limits.py show            the last result as a table; during a run: running + parts done so far; no result: no run yet"""
 import datetime
 import grp
 import json
@@ -261,8 +261,22 @@ def capture(part):
     print(f"{part}: captured (reasons {reasons})")
 
 
+def run_active():
+    return subprocess.run(["systemctl", "is-active", "--quiet", "transcode-limits.service"]).returncode == 0
+
+
 def show():
-    data = json.loads((STATE / "steps.json").read_text())
+    f = STATE / "steps.json"
+    if not f.exists():
+        if not run_active():
+            print("no run yet")
+            return
+        print("running")
+        prom = STATE / "limits.prom"
+        for p, v in (L.parse(prom.read_text()) if prom.exists() else {}).items():
+            print(f"{p}: limit {v['n']}{'+' if v['capped'] else ''}")
+        return
+    data = json.loads(f.read_text())
     run = data["run"]
     print(f"run {datetime.datetime.fromtimestamp(run['at']):%Y-%m-%d %H:%M} · {run['result']} {run['reason']} · Jellyfin {run['jellyfin']} · {run['driver']}")
     print("| part | at once | step | slowest copy | CPU % | GPU % | RAM GiB |")
