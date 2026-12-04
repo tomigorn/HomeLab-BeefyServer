@@ -31,6 +31,8 @@ JELLYFIN = os.environ.get("PS_JELLYFIN", "http://127.0.0.1:8096")
 JELLYFIN_KEY = pathlib.Path(os.environ.get("PS_JELLYFIN_KEY", pathlib.Path(__file__).resolve().parent.parent.parent / "Jellyfin" / "secrets" / "api-key"))
 OCR_IMAGE = os.environ.get("PS_OCR_IMAGE", "pgs-ocr:local")
 OCR_USER = "65534:65534"
+BEST_TESSDATA = "/usr/share/tessdata_best"
+FAST_TESSDATA = "/usr/share/tesseract-ocr/5/tessdata"   # Debian's fast English, the second pass
 TEST_FILM_TMDB = "653"
 
 PAD = 10            # white border around each subtitle picture
@@ -38,8 +40,9 @@ MIN_CONF = 75       # mean Tesseract word confidence, weighted by characters
 MIN_LINES = 0.95    # picture events that gave text
 MIN_COVER = 0.95    # display time of the events that gave text
 MAX_GARBAGE = 0.005 # characters no subtitle uses
+MAX_SUSPECT = 0.01  # word-final l/I that are a known word plus one letter (an unread !), per picture event
 LAST_EVENT = 5.0    # display time of a last event that is never cleared
-OCR_SEC_PER_EVENT = 0.025          # test run 2026-12-04: 694 events in 14-16 s
+OCR_SEC_PER_EVENT = 0.025          # per picture and model pass, tessdata_best (test runs 2026-12-04)
 IO_BYTES_PER_SEC = 250_000_000     # extract (read) + remux (read + write) = 3 passes over the file
 TRACK_BYTES = 11_500_000           # test run average per PGS track, for tracks without statistics
 TRACK_EVENTS = 700
@@ -62,7 +65,15 @@ TESS = {c: c for c in ("eng deu fra spa por ita nld dan swe nor fin pol ces slk 
 TESS.update({"nob": "nor", "nno": "nor", "zho": "chi_sim+chi_tra", "und": "eng"})
 TEXT_EXT = (".srt", ".ass", ".ssa", ".vtt")
 SECONDARY = re.compile(r"sdh|\bcc\b|hearing|signs|songs|commentary", re.I)
-SDH = re.compile(r"sdh|\bcc\b|hearing", re.I)
+SDH = re.compile(r"sdh|\bcc\b|hearing|hörgeschädigt", re.I)
+VARIANTS = [(re.compile(r"castilian|castellano|españa|spain|iberian|european|portugal", re.I), "europe"),
+            (re.compile(r"latin[ -]?american?|latino|latam|mexic\w*", re.I), "latam"), (re.compile(r"brazil\w*|brasil\w*", re.I), "brazil"),
+            (re.compile(r"parisian", re.I), "france"), (re.compile(r"canad\w*|qu[eé]bec\w*", re.I), "canada"), (re.compile(r"simplified", re.I), "simplified"),
+            (re.compile(r"traditional", re.I), "traditional"), (re.compile(r"cantonese", re.I), "cantonese"), (re.compile(r"mandarin", re.I), "mandarin"),
+            (re.compile(r"flemish", re.I), "flemish")]
+REGIONS = {"es": "europe", "419": "latam", "mx": "latam", "la": "latam", "br": "brazil", "pt": "europe", "ca": "canada", "fr": "france",
+           "hans": "simplified", "cn": "simplified", "sg": "simplified", "hant": "traditional", "tw": "traditional", "hk": "traditional"}
+LATIN = set("eng deu fra spa por ita nld dan swe nor nob nno fin pol ces slk hun ron hrv slv est lav lit isl cat glg eus ind msa vie tur".split())
 ALLOWED = set(".,!?;:'\"-–—…()[]♪♫#&%/*+=«»„“”‘’‚¡¿$€£°`´")
 
 
@@ -87,6 +98,15 @@ def lang_token(token):
     return t if t in KNOWN3 else None
 
 
+def variant_of(title):
+    """(variant key, slug of the matched words) named in a track title, or (None, None)."""
+    for rx, key in VARIANTS:
+        m = rx.search(title or "")
+        if m:
+            return key, slug(m.group(0))
+    return None, None
+
+
 def parse_tracks(info):
     out = []
     for tr in info.get("tracks", []):
@@ -94,13 +114,15 @@ def parse_tracks(info):
             continue
         p = tr.get("properties", {})
         codec = p.get("codec_id") or ""
-        out.append({"id": tr["id"], "codec_id": codec, "lang": norm_lang(p.get("language")), "forced": bool(p.get("forced_track")),
-                    "name": p.get("track_name") or "", "pgs": codec == "S_HDMV/PGS", "text": codec.startswith("S_TEXT")})
+        name = p.get("track_name") or ""
+        out.append({"id": tr["id"], "codec_id": codec, "lang": norm_lang(p.get("language")), "forced": bool(p.get("forced_track")), "name": name,
+                    "sdh": bool(p.get("flag_hearing_impaired")) or bool(SDH.search(name)), "variant": variant_of(name)[0],
+                    "pgs": codec == "S_HDMV/PGS", "text": codec.startswith("S_TEXT")})
     return out
 
 
 def external_subs(path, names):
-    """(language, forced) of every external text subtitle of the video among names (full paths)."""
+    """(language, forced, sdh, variant) of every external text subtitle of the video among names (full paths)."""
     stem = str(path)[:-len(pathlib.Path(path).suffix)] + "."
     out = []
     for n in names:
@@ -109,9 +131,11 @@ def external_subs(path, names):
         if not n.startswith(stem) or ext not in TEXT_EXT:
             continue
         tokens = n[len(stem):-len(ext)].split(".")
+        low = [t.lower() for t in tokens]
         lang = next((x for x in map(lang_token, tokens) if x), None)
+        region = next((t.split("-", 1)[1] for t in low if "-" in t and lang_token(t)), None)
         if lang:
-            out.append((lang, any(t.lower() == "forced" for t in tokens)))
+            out.append((lang, "forced" in low, any(t in ("sdh", "hi", "cc") for t in low), REGIONS.get(region)))
     return out
 
 
@@ -119,12 +143,14 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", re.sub(r"\bpgs\b", "", title, flags=re.I).lower()).strip("-")
 
 
-def srt_name(path, lang, forced, taken, title="", tid=None):
-    """<stem>.<lang>[.forced].srt; a second track of that language and flag gets its title (sdh for SDH/CC) or track<id> before the flag."""
+def srt_name(path, lang, forced, taken, title="", tid=None, sdh=None):
+    """<stem>.<lang>[.<variant>][.sdh][.forced].srt; a second track with the same name gets its title or track<id> before the flag."""
     stem = str(path)[:-len(pathlib.Path(path).suffix)]
     lang = norm_lang(lang)
     code, flag = TWO.get(lang, lang), ".forced" if forced else ""
-    cand = f"{stem}.{code}{flag}.srt"
+    variant = variant_of(title)[1]
+    sdh = bool(SDH.search(title or "")) if sdh is None else sdh
+    cand = f"{stem}.{code}{'.' + variant if variant else ''}{'.sdh' if sdh else ''}{flag}.srt"
     if cand not in taken:
         return cand
     s = "sdh" if SDH.search(title or "") else slug(title or "")
@@ -147,14 +173,14 @@ def plan(path, tracks, externals, tmdb, nlink, playing):
     pics = [t for t in tracks if t["pgs"]]
     if not pics:
         return {"action": "skip", "reason": "no PGS tracks"}
-    have = {(t["lang"], t["forced"]) for t in tracks if t["text"]} | set(external_subs(path, externals))
+    have = {(t["lang"], t["forced"], t["sdh"], t["variant"]) for t in tracks if t["text"]} | set(external_subs(path, externals))
     taken = {str(x) for x in externals}
     planned = {}
     for t in sorted(pics, key=lambda t: bool(SECONDARY.search(t["name"]))):
-        if (t["lang"], t["forced"]) in have:
+        if (t["lang"], t["forced"], t["sdh"], t["variant"]) in have:
             planned[t["id"]] = dict(t, op="drop")
         else:
-            name = srt_name(path, t["lang"], t["forced"], taken, t["name"], t["id"])
+            name = srt_name(path, t["lang"], t["forced"], taken, t["name"], t["id"], t["sdh"])
             taken.add(name)
             planned[t["id"]] = dict(t, op="ocr", srt=name)
     return {"action": "do", "tracks": [planned[t["id"]] for t in pics]}
@@ -172,8 +198,32 @@ def fix_ocr(text):
     return text.replace("|", "I")
 
 
-def check(events, cues):
-    """The automatic SRT check: cues are the OCR results per picture event (empty text where nothing was read)."""
+def second_pass(lang):
+    """The fast English model reads ! where the best models (English included) sometimes read l or I; only for Latin-script languages."""
+    return "eng" if norm_lang(lang) in LATIN else None
+
+
+def bang_fix(primary, english):
+    """A word that ends in l/I in the primary reading and in ! in the English reading of the same picture (same line, same word position, same length) gets the !."""
+    pl, el = primary.split("\n"), english.split("\n")
+    if len(pl) != len(el):
+        return primary
+    out = []
+    for x, y in zip(pl, el):
+        xs, ys = x.split(" "), y.split(" ")
+        if len(xs) == len(ys):
+            xs = [u[:-1] + "!" if len(u) == len(v) > 1 and u[-1] in "lI" and v[-1] == "!" else u for u, v in zip(xs, ys)]
+        out.append(" ".join(xs))
+    return "\n".join(out)
+
+
+def suspects(text, words):
+    """Words ending in l/I that are not in the word list while the word without that letter is: most likely an unread !."""
+    return [w for w in re.findall(r"[^\W\d_]+", text) if len(w) > 1 and w[-1] in "lI" and w.lower() not in words and w[:-1].lower() in words]
+
+
+def check(events, cues, words=None):
+    """The automatic SRT check: cues are the OCR results per picture event (empty text where nothing was read); words: the language's word list."""
     if not events:
         return {"ok": False, "reasons": ["no picture events"], "metrics": {}}
     texted = [c for c in cues if c["text"].strip()]
@@ -184,6 +234,7 @@ def check(events, cues):
     total = sum(max(0.0, e["end"] - e["start"]) for e in events)
     cover = sum(max(0.0, c["end"] - c["start"]) for c in texted) / total if total else 0.0
     garbage = garbage_ratio("".join(c["text"] for c in texted))
+    sus = [w for c in texted for w in suspects(c["text"], words)] if words else []
     reasons = []
     if conf < MIN_CONF:
         reasons.append(f"OCR confidence {conf:.0f} < {MIN_CONF}")
@@ -193,8 +244,10 @@ def check(events, cues):
         reasons.append(f"timing coverage {cover:.0%}")
     if garbage > MAX_GARBAGE:
         reasons.append(f"garbage characters {garbage:.1%}")
+    if len(sus) / len(events) > MAX_SUSPECT:
+        reasons.append(f"word-final l/I for ! in {len(sus)} words ({', '.join(sus[:5])})")
     return {"ok": not reasons, "reasons": reasons,
-            "metrics": {"events": len(events), "lines": len(texted), "conf": round(conf, 1), "cover": round(cover, 3), "garbage": round(garbage, 4)}}
+            "metrics": {"events": len(events), "lines": len(texted), "conf": round(conf, 1), "cover": round(cover, 3), "garbage": round(garbage, 4), "suspects": len(sus)}}
 
 
 def rle_decode(data, w, h):
@@ -337,8 +390,18 @@ def parse_tsv(text, pages):
     return out
 
 
-def ocr(images, lang, work):
-    """Tesseract over all pictures of one track in one throw-away container."""
+def container(work, *args, entrypoint=None):
+    cmd = ["docker", "run", "--rm", "--network", "none", "--user", OCR_USER, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges", "--cpu-shares", "2", "-e", "OMP_THREAD_LIMIT=1", "-v", f"{work}:/w:ro"]
+    cmd += (["--entrypoint", entrypoint] if entrypoint else []) + [OCR_IMAGE, *args]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+    if r.returncode != 0:
+        raise ToolError(f"{entrypoint or 'tesseract'}: {r.stderr.strip()[-400:]}")
+    return r.stdout
+
+
+def ocr(images, langs, work):
+    """Tesseract over all pictures of one track, one throw-away container per (model, tessdata folder); a list of pages per model."""
     names = []
     for i, img in enumerate(images):
         (work / f"{i:05d}.pgm").write_bytes(pgm(img))
@@ -346,12 +409,21 @@ def ocr(images, lang, work):
     (work / "list.txt").write_text("\n".join(names) + "\n")
     for p in work.iterdir():
         p.chmod(0o644)
-    cmd = ["docker", "run", "--rm", "--network", "none", "--user", OCR_USER, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
-           "--security-opt", "no-new-privileges", "--cpu-shares", "2", "-e", "OMP_THREAD_LIMIT=1", "-v", f"{work}:/w:ro", OCR_IMAGE, "/w/list.txt", "stdout", "-l", lang, "--psm", "6", "tsv"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-    if r.returncode != 0:
-        raise ToolError(f"tesseract: {r.stderr.strip()[-400:]}")
-    return parse_tsv(r.stdout, len(images))
+    return [parse_tsv(container(work, "/w/list.txt", "stdout", "--tessdata-dir", folder, "-l", lang, "--psm", "6", "-c", "tessedit_create_tsv=1"), len(images)) for lang, folder in langs]
+
+
+_WORDS = {}
+
+
+def word_list(lang, work):
+    """The word list of the Tesseract model (extracted at image build), lower case."""
+    first = lang.split("+")[0]
+    if first not in _WORDS:
+        try:
+            _WORDS[first] = set(container(work, f"/usr/share/tessdata_best/words/{first}.words", entrypoint="cat").lower().split())
+        except ToolError:
+            _WORDS[first] = set()
+    return _WORDS[first]
 
 
 def stamp(sec):
@@ -363,15 +435,9 @@ def stamp(sec):
 
 
 def srt_text(cues):
-    merged = []
-    for c in cues:
-        if not c["text"].strip():
-            continue
-        if merged and merged[-1]["text"] == c["text"] and c["start"] - merged[-1]["end"] <= 0.1:
-            merged[-1]["end"] = c["end"]
-        else:
-            merged.append({"start": c["start"], "end": c["end"], "text": c["text"]})
-    return "\n".join(f"{i}\n{stamp(c['start'])} --> {stamp(c['end'])}\n{c['text']}\n" for i, c in enumerate(merged, 1))
+    """One cue per picture event with text, at the picture's own timing."""
+    kept = [c for c in cues if c["text"].strip()]
+    return "\n".join(f"{i}\n{stamp(c['start'])} --> {stamp(c['end'])}\n{c['text']}\n" for i, c in enumerate(kept, 1))
 
 
 def remux_args(src, out, ids):
@@ -480,12 +546,21 @@ def read_track(t, work):
     ocr_dir = work / f"ocr{t['id']}"
     ocr_dir.mkdir(mode=0o755)
     ocr_dir.chmod(0o755)
-    pages = ocr([e["image"] for e in events], lang, ocr_dir) if events else []
+    second = second_pass(t["lang"])
+    models = [(lang, BEST_TESSDATA)] + ([(second, FAST_TESSDATA)] if second else [])
+    passes = ocr([e["image"] for e in events], models, ocr_dir) if events else [[]]
+    words = word_list(lang, ocr_dir)
     for p in ocr_dir.iterdir():
         p.unlink()
     ocr_dir.rmdir()
-    cues = [{"start": e["start"], "end": e["end"], "text": fix_ocr(p["text"]), "conf": p["conf"]} for e, p in zip(events, pages)]
-    return cues, check(events, cues)
+    pages, english = passes[0], (passes[1] if len(passes) > 1 else None)
+    cues = []
+    for i, (e, p) in enumerate(zip(events, pages)):
+        text = fix_ocr(p["text"])
+        if english:
+            text = bang_fix(text, fix_ocr(english[i]["text"]))
+        cues.append({"start": e["start"], "end": e["end"], "text": text, "conf": p["conf"]})
+    return cues, check(events, cues, words)
 
 
 def same_owner(path, st):
@@ -502,9 +577,19 @@ def save_backup(path, info, tracks, work):
         if out.stat().st_size != src.stat().st_size or out.stat().st_size == 0:
             raise ToolError(f"backup {out}: size differs from the extracted track")
     meta = dest / "tracks.json"
-    if not meta.exists():
-        meta.write_text(json.dumps({"file": str(path), "mkvmerge": info, "removed": [{k: t[k] for k in ("id", "lang", "forced", "name", "op")} | {"sup": sup_name(t), "srt": t.get("srt")} for t in tracks]}, indent=1))
+    removed = [{k: t[k] for k in ("id", "lang", "forced", "name", "op")} | {"sup": sup_name(t), "srt": t.get("srt")} for t in tracks]
+    new = backup_meta(json.loads(meta.read_text()) if meta.exists() else None, info, removed, path)
+    tmp = meta.with_suffix(".tmp")
+    tmp.write_text(json.dumps(new, indent=1))
+    os.replace(tmp, meta)
     return dest, sum((dest / sup_name(t)).stat().st_size for t in tracks)
+
+
+def backup_meta(existing, info, removed, path):
+    """tracks.json content: new, or refreshed when a restored file is converted again; a file already partly converted is refused (restore it first)."""
+    if existing and len(existing["mkvmerge"].get("tracks", [])) != len(info.get("tracks", [])):
+        raise ToolError(f"{path} was partly converted before: restore it first, then convert it again")
+    return {"file": str(path), "mkvmerge": info, "removed": removed}
 
 
 def remux(path, info, remove, srts):
@@ -632,13 +717,15 @@ def restore(path):
 def estimate(info, tracks, size):
     """Minutes and backup bytes of one file from mkvmerge's track statistics (events = frames / 2: show and clear); without them the test run average."""
     by_id = {t["id"]: t.get("properties", {}) for t in info.get("tracks", [])}
-    events, backup = 0, 0
+    events, pages, backup = 0, 0, 0
     for t in tracks:
         p = by_id.get(t["id"], {})
         backup += int(p.get("tag_number_of_bytes") or TRACK_BYTES)
         if t["op"] == "ocr":
-            events += int(p["tag_number_of_frames"]) // 2 if p.get("tag_number_of_frames") else TRACK_EVENTS
-    sec = events * OCR_SEC_PER_EVENT + 3 * size / IO_BYTES_PER_SEC
+            n = int(p["tag_number_of_frames"]) // 2 if p.get("tag_number_of_frames") else TRACK_EVENTS
+            events += n
+            pages += n * (2 if second_pass(t["lang"]) else 1)
+    sec = pages * OCR_SEC_PER_EVENT + 3 * size / IO_BYTES_PER_SEC
     return {"ocr": sum(1 for t in tracks if t["op"] == "ocr"), "drop": sum(1 for t in tracks if t["op"] == "drop"), "events": events, "backup_bytes": backup, "minutes": sec / 60}
 
 
