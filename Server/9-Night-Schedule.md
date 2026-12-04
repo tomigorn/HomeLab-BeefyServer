@@ -26,6 +26,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 | 04:45 | window releases (after the listed jobs), idle watcher powers off ~15 min later |
 | 04:46-05:50 | subtitle-translate (`Docker/Subtitle-Translate`): translated German/English subtitles, one title at a time, no new title after 05:50; holds beefy awake while it runs (only when nobody holds it) |
 | 04:47-05:50 | chapters, second part (`Docker/Movie-Downloads/README.md` "Chapters"): no file that would end after 05:50; **Sunday until 22:00**, no new file while someone watches |
+| first Sunday 04:48 | transcode-limits (`Docker/Jellyfin/transcode-limits`): how many transcodes of each kind beefy takes at once; waits until nobody watches and chapters/pgs-subtitles/upscale/subtitle-translate are done (until 07:18), holds `beefy-keep-awake on transcode-limits`, stops by 08:48; fastpi pulls the result with beefy-idle-pull |
 
 fastpi pulls from beefy at 04:02-04:20 (never wakes it: `fetch_nowake`).
 
