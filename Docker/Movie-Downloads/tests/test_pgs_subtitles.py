@@ -139,6 +139,36 @@ class Variants(unittest.TestCase):
         self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
 
 
+class SignsSongs(unittest.TestCase):
+    def test_signs_songs_titles(self):
+        for t in ("Signs", "Songs", "Signs & Songs", "Signs / Songs", "S&S", "English (Signs/Songs)", "signs-songs"):
+            self.assertTrue(pgs.signs_songs(t), t)
+        for t in ("", "Dialogue", "English", "Full Subtitles", "SDH", "Castilian"):
+            self.assertFalse(pgs.signs_songs(t), t)
+
+    def test_dialogue_picture_is_no_twin_of_signs_text(self):
+        p = run_plan(info(sub(2, "eng", name="Dialogue"), sub(3, "eng", "SubStationAlpha", name="Signs & Songs")))
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
+
+    def test_dialogue_picture_is_no_twin_of_an_external_signs_srt(self):
+        p = run_plan(info(sub(2, "eng", name="Dialogue")), [STEM + ".en.signs-songs.srt"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.srt")])
+
+    def test_signs_picture_is_no_twin_of_dialogue_text(self):
+        p = run_plan(info(sub(2, "eng", name="Signs / Songs"), sub(3, "eng", "SubRip/SRT")), [STEM + ".en.srt"])
+        self.assertEqual(ops(p), [(2, "ocr", STEM + ".en.signs-songs.srt")])
+
+    def test_signs_srt_is_always_named_signs_songs(self):
+        p = run_plan(info(sub(4, "eng", name="Full Subtitles [USBD]"), sub(5, "eng", "SubStationAlpha", name="Full Subtitles"),
+                          sub(6, "eng", name="Signs & Songs [USBD]"), sub(7, "eng", "SubStationAlpha", forced=True, name="Signs & Songs")))
+        self.assertEqual(ops(p), [(4, "drop", None), (6, "ocr", STEM + ".en.signs-songs.srt")])
+        self.assertEqual(pgs.srt_name(MKV, "eng", True, set(), "S&S"), STEM + ".en.signs-songs.forced.srt")
+
+    def test_signs_picture_has_a_signs_twin(self):
+        self.assertEqual(ops(run_plan(info(sub(2, "eng", name="Signs / Songs"), sub(3, "eng", "SubRip/SRT", name="S&S")))), [(2, "drop", None)])
+        self.assertEqual(ops(run_plan(info(sub(2, "eng", name="Signs / Songs")), [STEM + ".en.signs-songs.srt"])), [(2, "drop", None)])
+
+
 class Naming(unittest.TestCase):
     def test_two_letter_code_like_bazarr(self):
         self.assertEqual(pgs.srt_name(MKV, "ger", False, set()), STEM + ".de.srt")
