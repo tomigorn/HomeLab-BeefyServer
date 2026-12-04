@@ -105,6 +105,7 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 - Audio and video data, text subtitles already in the file, Bazarr's language profiles, Nosferatu.
 
 ## Decisions
+- 2026-12-04 (owner): fastpi wakes beefy at 22:10 for the run every night, but only when PGS files wait (`scripts/waiting-files.py`: SSD files with PGS not handled since they changed); unknown or stale (26 h) count wakes (fail open). After a 22:05 downloads wake it does nothing. Installed off, armed with this timer.
 - 2026-12-03 (owner): "checked" = the automatic check (OCR confidence, line count vs. picture events, timing coverage, no garbage characters); a failed check keeps the PGS.
 - 2026-12-03 (owner): languages outside the Bazarr profile are OCR'd too, so no PGS is left.
 - 2026-12-03 (owner): Bazarr `ignore_pgs_subs: true` now, as step 0.
@@ -119,7 +120,7 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 - 2026-12-04 (owner): slot 22:15–01:45 nightly, with a fastpi wake at 22:10; the owner arms the timer after his look at the test files.
 
 ## Open questions
-- ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look; it needs fastpi's 22:10 wake (being built in the fastpi repo) for a run every night.
+- ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look, together with fastpi's `sudo systemctl enable --now beefy-pgs-wake.timer` (22:10, built 2026-12-04, installed and off).
 - `/` limit: 1 % of the picture events (build choice, like the suspects), or any single `/`?
 - Machine-translated SRTs (`… (translated).<lang>.srt`) count as text twins, so the original PGS of that language is dropped without OCR (6 tracks in the dry run): keep, or not count translated SRTs as twins?
 - HDD files: none today; later only while the HDD spins (like chapters)?

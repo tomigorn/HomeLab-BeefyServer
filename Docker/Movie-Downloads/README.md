@@ -1081,7 +1081,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 
 | | |
 |---|---|
-| Runs | `systemd/chapters.timer` 01:55 and 04:47 → `chapters.service` → `scripts/chapters.py --library`; the start time picks the window (Europe/Zurich, real elapsed time, so a DST night is 1 h or 3 h): 01:55–03:55 (fastpi wakes beefy 01:50), 04:47–05:50, Sunday 04:47–22:00; started elsewhere it does nothing. No file cap. The stop time is checked against the estimate, so a slow file can overrun by a few minutes |
+| Runs | `systemd/chapters.timer` 01:55 and 04:47 → `chapters.service` → `scripts/chapters.py --library`; the start time picks the window (Europe/Zurich, real elapsed time, so a DST night is 1 h or 3 h): 01:55–03:55 (fastpi wakes beefy 01:50 when chapters files wait, see "Night jobs: files waiting"), 04:47–05:50, Sunday 04:47–22:00; started elsewhere it does nothing. No file cap. The stop time is checked against the estimate, so a slow file can overrun by a few minutes |
 | Jellyfin | after the wake it waits up to 5 min for Jellyfin to answer (never past the window end); no answer: one log line, nothing done, the next window tries again |
 | Order and waits | SSD titles first, HDD titles only while the HDD already spins (`smartctl -n standby`, never wakes it); no new file while `upscale.service` runs (GPU) or, on Sunday, while Jellyfin has a playing session (checked every minute); holds beefy awake while files run; when the run ends early (list done, HDD parked, Jellyfin down), beefy may go to sleep and the 03:55 wake wakes it again; one log line per file (`journalctl -u chapters`) |
 | Priority | unit `Nice=19`, `IOSchedulingClass=idle`; the detection container `--cpu-shares 2` (outside the unit's nice) |
@@ -1112,8 +1112,20 @@ Picture subtitles (PGS) force a transcode with burn-in in the web and TV apps. E
 | Restore | `sudo scripts/pgs-subtitles.py restore FILE…`: the PGS tracks back in their place (language, name, flags), mtime kept, the SRTs written for them removed, Jellyfin refreshed |
 | Library | `sudo scripts/pgs-subtitles.py library [--dry-run] [--until HH:MM] [--limit N]`: every film/episode with PGS (from Jellyfin), one at a time, media lock per file, no file whose estimate ends after `--until`; files with a failed check are read again only when changed (`/srv/appdata/pgs-subtitles/state.json`). `--dry-run`: file, tracks to OCR / drop, est. minutes, est. backup, totals (2026-12-04: 303 files, 743 OCR, 157 drop, ~923 min, ~12.2 GB); a partly converted file is refused until restored |
 | Estimate | 0.025 s per picture event and model pass (frames / 2 from mkvmerge's statistics) + 3 passes over the file at 250 MB/s (test runs 2026-12-04) |
-| Timer | `systemd/pgs-subtitles.timer` 22:15 → `pgs-subtitles.service` → `library --until 01:45` (before chapters 01:55); skipped while `upscale.service` runs; `Nice=19`, idle I/O; holds beefy awake while it runs. Installed, **disabled**; arm: `sudo systemctl enable --now pgs-subtitles.timer` (beefy needs to be awake at 22:15: fastpi's 22:10 wake; the stop time is Zurich wall clock, safe across a clock change) |
+| Timer | `systemd/pgs-subtitles.timer` 22:15 → `pgs-subtitles.service` → `library --until 01:45` (before chapters 01:55); skipped while `upscale.service` runs; `Nice=19`, idle I/O; holds beefy awake while it runs. Installed, **disabled**; arm: `sudo systemctl enable --now pgs-subtitles.timer` (beefy needs to be awake at 22:15: arm fastpi's `beefy-pgs-wake.timer` 22:10 with it, it wakes beefy when PGS files wait, see "Night jobs: files waiting"; the stop time is Zurich wall clock, safe across a clock change) |
 | Tests | `python3 tests/test_pgs_subtitles.py` |
+
+### Night jobs: files waiting
+fastpi wakes beefy for the chapters run (01:50) and the PGS subtitles run (22:10) only when that job has files waiting (fastpi repo `Docker/Beefy-Waker/README.md` "Night jobs wake").
+
+| | |
+|---|---|
+| Count | `scripts/waiting-files.py` → `~/.local/state/movie-downloads/waiting-files.json` `{"updated": "<time with zone>", "chapters": n, "pgs-subtitles": n}`: chapters = SSD titles of the chapters library list; pgs-subtitles = SSD files with PGS not handled since they last changed (`state.json`). Jellyfin + a stat on the SSD branches only, never the HDD (~0.4 s CPU, ~6 s) |
+| Runs | `systemd/waiting-files.timer` every 15 min while beefy is awake (`User=buntu`, sandboxed); fastpi's `beefy-night-jobs-poll` copies the file every 5 min, never wakes beefy |
+| fastpi decides | count > 0: wake; fresh 0: no wake (logged); no count, a job left out (its count failed here) or older than 26 h: wake (fail open). The 03:55 wake refreshes it every night; a file imported after the last count waits at most one more night |
+| Over-count | a file the run never finishes (chapters "no breaks found", a partly converted PGS file) stays in the count: the wake then still happens (safe side) |
+| Install | `sudo install -m 0644 systemd/waiting-files.service systemd/waiting-files.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now waiting-files.timer` |
+| Tests | `python3 tests/test_waiting_files.py`, `bash tests/test_unit_hardening.sh` |
 
 ### Per-request audio and subtitles
 

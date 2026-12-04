@@ -4,7 +4,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 
 | Part | What |
 |---|---|
-| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`); fastpi `beefy-chapters-wake` 01:50 for the chapters run; beefy stays up while files run, when the run ends early it may sleep and the 03:55 wake wakes it again |
+| Wake | fastpi `beefy-maintenance-wake` 03:55 (`Docker/Beefy-Waker`); fastpi `beefy-chapters-wake` 01:50 for the chapters run and `beefy-pgs-wake` 22:10 (off until the PGS run is armed), each only when its job has files waiting (`waiting-files`, `Docker/Movie-Downloads/README.md` "Night jobs: files waiting"); beefy stays up while files run, when the run ends early it may sleep and the 03:55 wake wakes it again |
 | Hold | `beefy-maintenance-window.timer` 03:58 → `.service` holds `beefy-keep-awake on maintenance-window` (its own file, other holds stay), sleeps 47 min (to 04:45), then waits until none of the window jobs runs (cap 45 min) and releases. Cost about 0.50 CHF/year |
 | Install | `Server/9-Night-Schedule/install.sh` (idempotent; drop-ins `dropins/<unit>.d/night-window.conf`, user ones in `user-dropins/`). A timer restart may run its job once at install time |
 | Test | `Server/9-Night-Schedule/test-beefy-maintenance-window` |
@@ -68,6 +68,6 @@ Details: `Docker/Movie-Downloads/README.md` "Can wait: downloads at night".
 | `snap.firmware-updater.firmware-notifier.timer` (user, masked) | desktop notifier |
 | `pro config set apt_news=false` | ads in `apt upgrade` |
 
-Kept on purpose: the live pollers (`upscale-detect.path` on new imports, `request-tags`, `night-downloads`, `clear-data-wipe`, `indexer-usage`, `hdd-spinstate`, `queue-watchdog`, `sysstat-collect`, `jellyfin-user-defaults`, `request-state` 15 s, `media-metrics` 5 min (library sizes hourly, from the Radarr/Sonarr DB), `retention` 30 min, `floppy-abs-push` 15 min, `smart-exporter` 30 min, never spins up a parked HDD) run only while beefy is awake and never wake it. `snapd.snap-repair` (snapd default 05/11/17/23 h, only while awake) is left as shipped. Radarr/Sonarr internal tasks and Bazarr's scheduler have fixed intervals and stay.
+Kept on purpose: the live pollers (`upscale-detect.path` on new imports, `request-tags`, `night-downloads`, `clear-data-wipe`, `indexer-usage`, `hdd-spinstate`, `queue-watchdog`, `sysstat-collect`, `jellyfin-user-defaults`, `request-state` 15 s, `media-metrics` 5 min (library sizes hourly, from the Radarr/Sonarr DB), `waiting-files` 15 min (files waiting for chapters and PGS, read by fastpi's night-job wakes), `retention` 30 min, `floppy-abs-push` 15 min, `smart-exporter` 30 min, never spins up a parked HDD) run only while beefy is awake and never wake it. `snapd.snap-repair` (snapd default 05/11/17/23 h, only while awake) is left as shipped. Radarr/Sonarr internal tasks and Bazarr's scheduler have fixed intervals and stay.
 
 Floppy snapshots its SQLite itself at 04:20 inside the container (no systemd timer).
