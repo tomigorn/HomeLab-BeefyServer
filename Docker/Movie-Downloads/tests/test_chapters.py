@@ -3,6 +3,7 @@
 Usage: python3 tests/test_chapters.py"""
 import datetime
 import importlib.util
+import os
 import pathlib
 import tempfile
 import unittest
@@ -505,6 +506,61 @@ class Restore(unittest.TestCase):
     def test_without_backup_nothing_happens(self):
         with self.assertRaises(ch.ToolError):
             ch.restore_args("/srv/video/media/tv/A/Season 01/b.mkv", "/tmp/x.xml")
+
+
+class NoBreaksMemory(unittest.TestCase):
+    """A file whose run found no breaks is skipped until it changes (state.json, keyed like PGS's)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = ch.STATE
+        ch.STATE = pathlib.Path(self.tmp.name) / "state.json"
+        self.f = pathlib.Path(self.tmp.name) / "a.mkv"
+        self.f.write_bytes(b"x")
+
+    def tearDown(self):
+        ch.STATE = self.old
+        self.tmp.cleanup()
+
+    def test_no_breaks_is_remembered_with_size_and_mtime(self):
+        state = {}
+        self.assertTrue(ch.remember(state, {"path": str(self.f), "skip": "no breaks found"}, os.stat(self.f)))
+        st = os.stat(self.f)
+        self.assertEqual(state[str(self.f)], {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": "no breaks found"})
+
+    def test_other_skips_and_written_files_are_not_remembered(self):
+        state = {}
+        for r in ({"path": str(self.f), "skip": "still seeding (hard links), later"}, {"path": str(self.f), "starts": [0, 300]}, {"path": str(self.f), "error": "x"}):
+            self.assertFalse(ch.remember(state, r, os.stat(self.f)))
+        self.assertEqual(state, {})
+
+    def test_unchanged_no_breaks_file_is_dropped_from_the_list(self):
+        state = {}
+        ch.remember(state, {"path": str(self.f), "skip": "no breaks found"}, os.stat(self.f))
+        files = [{"path": str(self.f)}, {"path": "/other.mkv"}]
+        self.assertEqual(ch.drop_known(files, state, os.stat), [{"path": "/other.mkv"}])
+
+    def test_a_changed_file_is_read_again(self):
+        state = {}
+        ch.remember(state, {"path": str(self.f), "skip": "no breaks found"}, os.stat(self.f))
+        self.f.write_bytes(b"longer now")
+        self.assertEqual(len(ch.drop_known([{"path": str(self.f)}], state, os.stat)), 1)
+
+    def test_files_without_an_entry_are_never_stat_ed(self):
+        seen = []
+        ch.drop_known([{"path": "/srv/video/media/tv/b.mkv"}], {}, lambda p: seen.append(p))
+        self.assertEqual(seen, [])
+
+    def test_no_stat_keeps_the_file(self):
+        state = {}
+        ch.remember(state, {"path": str(self.f), "skip": "no breaks found"}, os.stat(self.f))
+        self.assertEqual(len(ch.drop_known([{"path": str(self.f)}], state, lambda p: None)), 1)
+
+    def test_state_round_trip_and_missing_file(self):
+        self.assertEqual(ch.read_state(), {})
+        ch.write_state({"/a.mkv": {"size": 1, "mtime_ns": 2, "result": "no breaks found"}})
+        self.assertEqual(ch.read_state()["/a.mkv"]["size"], 1)
+        self.assertEqual(sorted(os.listdir(self.tmp.name)), ["a.mkv", "state.json"])
 
 
 if __name__ == "__main__":
