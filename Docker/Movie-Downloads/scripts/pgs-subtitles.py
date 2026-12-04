@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Picture subtitles (PGS) to text (docs/specs/pgs-subtitles.md): every PGS track of a film or episode mkv becomes a checked SRT next to the video (<name>.<lang>[.forced].srt, Bazarr's naming), then the mkv is remuxed without those PGS tracks (mkvmerge, mtime kept) and Jellyfin re-probes the item.
-A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters, a lone / or / at a word start for an italic I); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
+A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
 Every removed PGS track is kept as .sup under BACKUP (with the original mkvmerge -J in tracks.json) before the remux; the remux is verified before it replaces the file.
 Skips: not mkv, still seeding (hard links), playing right now, the test film Nosferatu. VobSub tracks are left alone.
 Usage: scripts/pgs-subtitles.py [--dry-run] FILE...            one or more files (root: docker, file owners; host paths under /srv/video/media), under the media lock:
@@ -70,6 +70,7 @@ TESS.update({"nob": "nor", "nno": "nor", "zho": "chi_sim+chi_tra", "und": "eng"}
 TEXT_EXT = (".srt", ".ass", ".ssa", ".vtt")
 SECONDARY = re.compile(r"sdh|\bcc\b|hearing|signs|songs|commentary", re.I)
 SDH = re.compile(r"sdh|\bcc\b|hearing|hörgeschädigt", re.I)
+SIGNS = re.compile(r"\bsigns?\b|\bsongs?\b|\bs\s*&\s*s\b", re.I)
 VARIANTS = [(re.compile(r"castilian|castellano|españa|spain|iberian|european|portugal", re.I), "europe"),
             (re.compile(r"latin[ -]?american?|latino|latam|mexic\w*", re.I), "latam"), (re.compile(r"brazil\w*|brasil\w*", re.I), "brazil"),
             (re.compile(r"parisian", re.I), "france"), (re.compile(r"canad\w*|qu[eé]bec\w*", re.I), "canada"), (re.compile(r"simplified", re.I), "simplified"),
@@ -111,6 +112,11 @@ def variant_of(title):
     return None, None
 
 
+def signs_songs(title):
+    """A title that marks a signs/songs-only track (no dialogue)."""
+    return bool(SIGNS.search(title or ""))
+
+
 def parse_tracks(info):
     out = []
     for tr in info.get("tracks", []):
@@ -120,13 +126,13 @@ def parse_tracks(info):
         codec = p.get("codec_id") or ""
         name = p.get("track_name") or ""
         out.append({"id": tr["id"], "codec_id": codec, "lang": norm_lang(p.get("language")), "forced": bool(p.get("forced_track")), "name": name,
-                    "sdh": bool(p.get("flag_hearing_impaired")) or bool(SDH.search(name)), "variant": variant_of(name)[0],
+                    "sdh": bool(p.get("flag_hearing_impaired")) or bool(SDH.search(name)), "variant": variant_of(name)[0], "signs": signs_songs(name),
                     "pgs": codec == "S_HDMV/PGS", "text": codec.startswith("S_TEXT")})
     return out
 
 
 def external_subs(path, names):
-    """(language, forced, sdh, variant) of every external text subtitle of the video among names (full paths)."""
+    """(language, forced, sdh, variant, signs/songs) of every external text subtitle of the video among names (full paths)."""
     stem = str(path)[:-len(pathlib.Path(path).suffix)] + "."
     out = []
     for n in names:
@@ -139,7 +145,7 @@ def external_subs(path, names):
         lang = next((x for x in map(lang_token, tokens) if x), None)
         region = next((t.split("-", 1)[1] for t in low if "-" in t and lang_token(t)), None)
         if lang:
-            out.append((lang, "forced" in low, any(t in ("sdh", "hi", "cc") for t in low), REGIONS.get(region)))
+            out.append((lang, "forced" in low, any(t in ("sdh", "hi", "cc") for t in low), REGIONS.get(region), signs_songs(n[len(stem):-len(ext)])))
     return out
 
 
@@ -148,13 +154,13 @@ def slug(title):
 
 
 def srt_name(path, lang, forced, taken, title="", tid=None, sdh=None):
-    """<stem>.<lang>[.<variant>][.sdh][.forced].srt; a second track with the same name gets its title or track<id> before the flag."""
+    """<stem>.<lang>[.<variant>][.signs-songs][.sdh][.forced].srt; a second track with the same name gets its title or track<id> before the flag."""
     stem = str(path)[:-len(pathlib.Path(path).suffix)]
     lang = norm_lang(lang)
     code, flag = TWO.get(lang, lang), ".forced" if forced else ""
     variant = variant_of(title)[1]
     sdh = bool(SDH.search(title or "")) if sdh is None else sdh
-    cand = f"{stem}.{code}{'.' + variant if variant else ''}{'.sdh' if sdh else ''}{flag}.srt"
+    cand = f"{stem}.{code}{'.' + variant if variant else ''}{'.signs-songs' if signs_songs(title) else ''}{'.sdh' if sdh else ''}{flag}.srt"
     if cand not in taken:
         return cand
     s = "sdh" if SDH.search(title or "") else slug(title or "")
@@ -177,11 +183,11 @@ def plan(path, tracks, externals, tmdb, nlink, playing):
     pics = [t for t in tracks if t["pgs"]]
     if not pics:
         return {"action": "skip", "reason": "no PGS tracks"}
-    have = {(t["lang"], t["forced"], t["sdh"], t["variant"]) for t in tracks if t["text"]} | set(external_subs(path, externals))
+    have = {(t["lang"], t["forced"], t["sdh"], t["variant"], t["signs"]) for t in tracks if t["text"]} | set(external_subs(path, externals))
     taken = {str(x) for x in externals}
     planned = {}
     for t in sorted(pics, key=lambda t: bool(SECONDARY.search(t["name"]))):
-        if (t["lang"], t["forced"], t["sdh"], t["variant"]) in have:
+        if (t["lang"], t["forced"], t["sdh"], t["variant"], t["signs"]) in have:
             planned[t["id"]] = dict(t, op="drop")
         else:
             name = srt_name(path, t["lang"], t["forced"], taken, t["name"], t["id"], t["sdh"])
