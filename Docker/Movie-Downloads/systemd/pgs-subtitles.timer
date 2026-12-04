@@ -3,7 +3,7 @@ Description=PGS subtitles library run 22:15 (until 01:45, before chapters 01:55)
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Timer]
-# Low tariff, between the night-downloads wake (22:05) and chapters (01:55); runs only when beefy is awake (no own wake yet). No boot trigger, no Persistent.
+# Low tariff, between the night-downloads wake (22:05) and chapters (01:55); needs fastpi's 22:10 wake (Beefy-Waker) to run every night. No boot trigger, no Persistent.
 OnCalendar=*-*-* 22:15:00 Europe/Zurich
 Persistent=false
 
