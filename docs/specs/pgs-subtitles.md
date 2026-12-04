@@ -120,7 +120,7 @@ A PGS track that fails the check keeps its PGS today. If its language is outside
 - Language not enabled in Bazarr → enable it, the others kept (`POST /api/system/settings`, `languages-enabled` = all enabled + the new one), and add it to `/srv/appdata/pgs-subtitles/bazarr-languages.txt`.
 - Search: `PATCH /api/movies/subtitles` (`radarrid`) or `/api/episodes/subtitles` (`seriesid`, `episodeid`) with `language` (2 letters), `forced` and `hi` from the track's flags. Bazarr runs it as a job; a found subtitle is synced and checked like every download.
 - `language-policy.sh` keeps every language in `bazarr-languages.txt` enabled (today it disables everything outside en, de and `languages.tsv`).
-- A downloaded subtitle is a twin: the next run drops that PGS (backup `.sup` stays, `restore` brings it back).
+- A downloaded subtitle is a twin: the next run drops that PGS (backup `.sup` stays, `restore` brings it back). Not yet for partly converted or unchanged files, see Open questions.
 
 ### Done-list
 1. ✅ (2026-12-04, 8 tests) Tests first: failed track outside the profile → one call with language, forced, hi; inside the profile → no call; searched before → no call; disabled language → enabled, the others unchanged.
