@@ -1,6 +1,6 @@
 # Subtitles: picture subtitles (PGS) to text, then out of the files
 
-Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 85 tests; verifier findings fixed 2026-12-04; italic I as `/` caught by the check and signs/songs its own kind 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
+Status: 🔨 built 2026-12-04 (`Docker/Movie-Downloads/scripts/pgs-subtitles.py`, 92 tests; verifier findings fixed 2026-12-04; italic I as `/` caught by the check and signs/songs its own kind 2026-12-04; machine-translated SRTs no twin 2026-12-04); test run on 5 files done, waiting for the owner's look; library timer installed, off until the owner arms it
 
 ## Goal
 Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in in the web and TV apps. Each picture track becomes a checked text subtitle (SRT) once; then the mkv is remuxed without the picture tracks, so no player can pick one.
@@ -34,7 +34,7 @@ Picture subtitles (PGS, some VobSub) force a full video transcode with burn-in i
 ## Built (2026-12-04)
 | | |
 |---|---|
-| Twin | same language, forced flag, SDH flag (track flag or SDH/CC in the title, `.sdh/.hi/.cc` in an external name) **and** variant (when either title names one: Castilian/European/Iberian, Latin American, Brazilian, Parisian, Canadian, Simplified, Traditional, Cantonese, Mandarin, Flemish; region codes like `pt-BR`, `es-419` in external names) **and** signs/songs (title with Signs, Songs, S&S, e.g. "Signs / Songs"; `signs`/`songs` in an external name): a signs/songs text track is no twin of a dialogue PGS and the other way round; embedded text track or external `.srt/.ass/.ssa/.vtt` (`.sup/.sub/.idx` are pictures, no twin). Anything else is OCR'd |
+| Twin | same language, forced flag, SDH flag (track flag or SDH/CC in the title, `.sdh/.hi/.cc` in an external name) **and** variant (when either title names one: Castilian/European/Iberian, Latin American, Brazilian, Parisian, Canadian, Simplified, Traditional, Cantonese, Mandarin, Flemish; region codes like `pt-BR`, `es-419` in external names) **and** signs/songs (title with Signs, Songs, S&S, e.g. "Signs / Songs"; `signs`/`songs` in an external name): a signs/songs text track is no twin of a dialogue PGS and the other way round; embedded text track or external `.srt/.ass/.ssa/.vtt` (`.sup/.sub/.idx` are pictures, no twin). Subtitle-Translate's machine translations are no twin: `<name>.German (translated).de[.hi].srt` / `<name>.English (translated).en[.hi].srt`, matched with the translator's own name pattern (its `MARK`; it writes only external files, no embedded tracks). Anything else is OCR'd |
 | Naming | `<name>.<2-letter>[.<variant>][.signs-songs][.sdh][.forced].srt` (Bazarr's codes, 3 letters where none exists; variant = the word in the title, e.g. `.es.castilian.sdh.srt`); a name already taken: `<name>.<lang>.<title slug>[.forced].srt`, else `track<id>`; Jellyfin shows the variant/slug as the title and `.sdh` as hearing impaired |
 | OCR | own PGS decoder (bright fill → dark ink on white, outline and transparency → paper, objects composed at their positions), Tesseract 5.5 `--psm 6` with the **tessdata_best** models (pinned commit, 1.19 GB image size) in `pgs-ocr:local` (nobody, no network, read-only, `OMP_THREAD_LIMIT=1`, `--cpu-shares 2`); `|` → `I`; Latin-script languages get a **second pass with Debian's fast English model**: a word that ends in l/I in the main reading and in `!` in the second one (same line, same position, same length) gets the `!` |
 | Check | confidence ≥ 75 (character-weighted), lines ≥ 95 % of the picture events, timing coverage ≥ 95 %, garbage ≤ 0.5 %, **suspects ≤ 1 % of the picture events** (word ending in l/I that is not in the model's word list while the word without that letter is: an unread `!`; real words missing from the list, like "Spitzel", count too), **`/` garbage ≤ 1 % of the picture events** (a lone `/` or a `/` at a word start, after no letter or digit: an italic capital I; `and/or`, `1/2`, `km/h` don't count); failed: PGS stays, `track<id>….rejected.srt` in the backup folder |
@@ -95,7 +95,16 @@ Eminence S01E01 restored from its backup and converted again with the `/` check.
 
 Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and keeps its PGS.
 
-## Library dry run (2026-12-04, after signs/songs as its own kind)
+## Library dry run (2026-12-04, after translated SRTs left out of the twins)
+303 files, **749 tracks to OCR, 151 to drop**, est. 928 min, est. backup 12.22 GB disk space (SSD), 0 errors. Against the run below: 6 files changed, 6 tracks from drop to OCR, exactly the ones the translated SRTs had dropped: Aftersun, Starship Troopers, The Godfather Part II, United 93 (deu → `.de.srt`), Pearl (deu SDH → `.de.sdh.srt`), Westworld S01E02 (eng → `.en.srt`). List: beefy `~/.cache/claude-work/pgs/dry-run4.jsonl`.
+
+| Translated SRT next to the OCR'd one | |
+|---|---|
+| Names | no clash: the OCR'd SRT gets the plain name (`.de.srt`, `.de.sdh.srt`, `.en.srt`), the translation keeps `.German (translated).de.srt`; the taken-name rule (title slug, `track<id>`) is not needed |
+| Jellyfin | lists both as external subtitles of that language: the OCR'd one as plain German/English, the translation with the title `German (translated)` / `English (translated)` |
+| Afterwards | Subtitle-Translate's existing rule (a human subtitle wins) deletes its translation in its next night run once Bazarr lists the OCR'd SRT; this feature deletes no SRT |
+
+### Dry run after signs/songs as its own kind (2026-12-04)
 303 files, **743 tracks to OCR, 157 to drop**, est. 923 min, est. backup 12.22 GB disk space (SSD), 0 errors. Against the run below: 25 files changed, 25 tracks from drop to OCR: Slime S03E01–E24 (the "Signs & Songs [USBD]" PGS was dropped against the full-dialogue ASS; its only signs text twin is flagged forced, the PGS not, so it is OCR'd to `.en.signs-songs.srt`) and Eminence S01E01 (the Dialogue PGS was dropped against our `.en.signs-songs.srt`; refused anyway as partly converted). List: beefy `~/.cache/claude-work/pgs/dry-run3.jsonl`.
 
 ### Dry run after the `/` check (2026-12-04)
@@ -118,10 +127,11 @@ Sirāt: Galician still fails (suspects 1.05 %, no special case in the code) and 
 - 2026-12-04 (owner): italic I read as `/`: the check counts a lone `/` and a `/` at a word start as garbage; a track failing it keeps its PGS (limit 1 % of the picture events, like the suspects: build choice).
 - 2026-12-04 (owner): Sirāt's Galician track keeps its PGS (failed check), no special case.
 - 2026-12-04 (coordinator): signs/songs is its own kind in the twin rule (like forced, SDH, variant), and a signs/songs SRT is always named `.signs-songs`.
+- 2026-12-04 (owner): machine-translated SRTs (Subtitle-Translate's `… (translated).<lang>[.hi].srt`) are no text twins: the PGS of that language is OCR'd.
+- 2026-12-04 (owner): the `/` limit stays at 1 % of the picture events.
 - 2026-12-04 (owner): slot 22:15–01:45 nightly, with a fastpi wake at 22:10; the owner arms the timer after his look at the test files.
 
 ## Open questions
 - ✋ Owner arms the library timer (`sudo systemctl enable --now pgs-subtitles.timer`) after his look, together with fastpi's `sudo systemctl enable --now beefy-pgs-wake.timer` (22:10, built 2026-12-04, installed and off).
-- `/` limit: 1 % of the picture events (build choice, like the suspects), or any single `/`?
-- Machine-translated SRTs (`… (translated).<lang>.srt`) count as text twins, so the original PGS of that language is dropped without OCR (6 tracks in the dry run): keep, or not count translated SRTs as twins?
+- Translation removed after OCR: once Bazarr lists the OCR'd SRT, Subtitle-Translate deletes its `… (translated)` SRT of that language (its rule: a human subtitle wins). Fine, or keep the translation next to the OCR'd one (needs a change in Subtitle-Translate)? Until then Jellyfin lists both.
 - HDD files: none today; later only while the HDD spins (like chapters)?
