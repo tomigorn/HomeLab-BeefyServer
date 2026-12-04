@@ -228,7 +228,7 @@ class PolicyCheck(unittest.TestCase):
               DISABLE_PASSWORD_AUTH: "true"
               USE_REFRESH_TOKEN: "false"
               OAUTH_TOKEN_URL: https://sso.example/token
-              AzureAd__ClientSecretExpiration: 2027-01-01""")) ], env="FROM_ENV=s3cr3tfromenv\n")
+              AzureAd__ClientSecretExpiration: '2027-01-01'""")) ], env="FROM_ENV=s3cr3tfromenv\n")
         rc, out, err = self.run_check()
         self.assertEqual(self.lines(out), ["P/app: env_secret (APIKEY)", "P/app: env_secret (API_KEY)",
                                            "P/app: env_secret (DB_PASSWORD)", "P/app: env_secret (SECRET_KEY_BASE)"])
