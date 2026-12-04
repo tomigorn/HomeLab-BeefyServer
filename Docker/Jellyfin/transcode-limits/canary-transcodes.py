@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Real test transcodes as the canary-test Jellyfin user, for checking the Activity page (README.md in this folder).
-  test-transcodes.py start [KIND...] [--minutes N]   default: hdr-subs audio, 15 min; runs as the user unit jf-test-transcodes, returns once Jellyfin transcodes
-  test-transcodes.py stop                            ends the plays, signs the devices out, disables the canary again, checks all of it
-  test-transcodes.py status                          the canary's playing sessions (kind, play method, reasons)
+  canary-transcodes.py start [KIND...] [--minutes N]   default: hdr-subs audio, 15 min; runs as the user unit jf-test-transcodes, returns once Jellyfin transcodes
+  canary-transcodes.py stop                            ends the plays, signs the devices out, disables the canary again, checks all of it
+  canary-transcodes.py status                          the canary's playing sessions (kind, play method, reasons)
   KIND: hdr-subs (4K HDR + picture subtitles), audio (audio only), hdr, 4k, subtitles
 The canary is enabled only while the plays run; it is disabled again on stop, on the time limit and on any failure."""
 import pathlib
@@ -50,9 +50,9 @@ def keep(kinds, minutes):
 
 def start(kinds, minutes):
     if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode == 0:
-        sys.exit(f"{UNIT} already runs: test-transcodes.py stop first")
+        sys.exit(f"{UNIT} already runs: canary-transcodes.py stop first")
     subprocess.run(["systemd-run", "--user", f"--unit={UNIT}", "--collect", "-p", "TimeoutStopSec=60", f"--working-directory={HERE}",
-                    sys.executable, str(HERE / "test-transcodes.py"), "keep", *kinds, "--minutes", str(minutes)], check=True)
+                    sys.executable, str(HERE / "canary-transcodes.py"), "keep", *kinds, "--minutes", str(minutes)], check=True)
     jf = jfplay.Jellyfin()
     uid = jf.canary()["Id"]
     for _ in range(45):
@@ -61,7 +61,7 @@ def start(kinds, minutes):
         if len(ss) >= len(kinds):
             for s in ss:
                 print(describe(s))
-            print(f"transcoding; ends by itself after {minutes} min. Stop: test-transcodes.py stop")
+            print(f"transcoding; ends by itself after {minutes} min. Stop: canary-transcodes.py stop")
             return
         if subprocess.run(["systemctl", "--user", "is-active", "-q", UNIT]).returncode != 0:
             break

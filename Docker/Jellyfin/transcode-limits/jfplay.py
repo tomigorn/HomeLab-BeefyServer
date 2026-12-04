@@ -1,5 +1,5 @@
 """Real Jellyfin transcodes through the API, as the canary-test user: a device profile that cannot play one part of the file makes Jellyfin transcode exactly that part.
-Used by test-transcodes.py (the verifier's test plays) and transcode-limits.py capture (Jellyfin's own ffmpeg command per part)."""
+Used by canary-transcodes.py (the verifier's test plays) and transcode-limits.py capture (Jellyfin's own ffmpeg command per part)."""
 import json
 import pathlib
 import sys
