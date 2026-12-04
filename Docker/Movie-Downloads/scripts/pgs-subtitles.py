@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Picture subtitles (PGS) to text (docs/specs/pgs-subtitles.md): every PGS track of a film or episode mkv becomes a checked SRT next to the video (<name>.<lang>[.forced].srt, Bazarr's naming), then the mkv is remuxed without those PGS tracks (mkvmerge, mtime kept) and Jellyfin re-probes the item.
 A PGS track with a text twin (same language and forced flag, embedded or external) is only dropped, no OCR. Without one it is decoded here and read by Tesseract (image pgs-ocr:local, throw-away container: nobody, no network, read-only). The SRT is kept only if the automatic check passes (OCR confidence, lines vs. picture events, timing coverage, garbage characters); otherwise the PGS track stays and the rejected SRT goes to the backup folder for a look.
+A failed track whose language is outside the title's Bazarr profile gets one Bazarr search for that language (enabled in Bazarr first if needed and listed in BAZARR_LANGS for language-policy.sh), recorded in state.json so it is never repeated for the same file and track.
 Every removed PGS track is kept as .sup under BACKUP (with the original mkvmerge -J in tracks.json) before the remux; the remux is verified before it replaces the file.
 Skips: not mkv, still seeding (hard links), playing right now, the test film Nosferatu. VobSub tracks are left alone.
 Usage: scripts/pgs-subtitles.py [--dry-run] FILE...            one or more files (root: docker, file owners; host paths under /srv/video/media), under the media lock:
@@ -31,6 +32,10 @@ BACKUP = pathlib.Path(os.environ.get("PS_BACKUP", "/srv/appdata/pgs-subtitles/ba
 WORK = pathlib.Path(os.environ.get("PS_WORK", "/srv/appdata/pgs-subtitles/work"))
 JELLYFIN = os.environ.get("PS_JELLYFIN", "http://127.0.0.1:8096")
 JELLYFIN_KEY = pathlib.Path(os.environ.get("PS_JELLYFIN_KEY", pathlib.Path(__file__).resolve().parent.parent.parent / "Jellyfin" / "secrets" / "api-key"))
+BAZARR = os.environ.get("PS_BAZARR", "http://127.0.0.1:6767")
+BAZARR_KEY = pathlib.Path(os.environ.get("PS_BAZARR_KEY", pathlib.Path(__file__).resolve().parent.parent / "secrets" / "hook" / "bazarr.apikey"))
+BAZARR_LANGS = pathlib.Path(os.environ.get("PS_BAZARR_LANGS", "/srv/appdata/pgs-subtitles/bazarr-languages.txt"))
+BAZARR_DATA = "/data"   # DATA_HOST inside the Bazarr container
 OCR_IMAGE = os.environ.get("PS_OCR_IMAGE", "pgs-ocr:local")
 OCR_USER = "65534:65534"
 BEST_TESSDATA = "/usr/share/tessdata_best"
@@ -785,6 +790,98 @@ def refresh(item_id):
     jellyfin("POST", f"/Items/{item_id}/Refresh?MetadataRefreshMode=FullRefresh&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false")
 
 
+def update_state(change):
+    """Read state.json, apply change(state), write it back, so the library run and the Bazarr searches keep each other's entries."""
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    change(state)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, STATE)
+
+
+class Bazarr:
+    """Bazarr's API (key as the hooks use it)."""
+
+    def call(self, method, path, form=None):
+        data = urllib.parse.urlencode(form, doseq=True).encode() if form is not None else None
+        headers = {"X-API-KEY": BAZARR_KEY.read_text().strip()}
+        if data is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        req = urllib.request.Request(BAZARR + "/api" + path, data=data, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                body = r.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            raise ToolError(f"Bazarr {method} {path}: {e}") from None
+        return json.loads(body) if body.strip() else None
+
+    def title(self, host_path, movie):
+        """Ids and profile languages of the film or episode at host_path."""
+        path = BAZARR_DATA + str(host_path)[len(DATA_HOST):]
+        if movie:
+            hit = next((m for m in self.call("GET", "/movies?start=0&length=-1")["data"] if m["path"] == path), None)
+            ids = hit and {"radarrid": hit["radarrId"]}
+            profile = hit and hit["profileId"]
+        else:
+            series = next((s for s in self.call("GET", "/series?start=0&length=-1")["data"] if path.startswith(s["path"].rstrip("/") + "/")), None)
+            ep = series and next((e for e in self.call("GET", f"/episodes?seriesid%5B%5D={series['sonarrSeriesId']}")["data"] if e["path"] == path), None)
+            ids = ep and {"seriesid": ep["sonarrSeriesId"], "episodeid": ep["sonarrEpisodeId"]}
+            profile = series and series["profileId"]
+        if not ids:
+            raise ToolError(f"not in Bazarr: {path}")
+        profiles = {p["profileId"]: {i["language"] for i in p["items"]} for p in self.call("GET", "/system/languages/profiles")}
+        return {"ids": ids, "profile": profiles.get(profile, {"en", "de"})}
+
+    def languages(self):
+        return self.call("GET", "/system/languages")
+
+    def enable(self, codes):
+        self.call("POST", "/system/settings", {"languages-enabled": list(codes)})
+
+    def search(self, title, lang, forced, hi):
+        kind = "movies" if "radarrid" in title["ids"] else "episodes"
+        self.call("PATCH", f"/{kind}/subtitles", dict(title["ids"], language=lang, forced=str(forced), hi=str(hi)))
+
+
+def bazarr_search(path, st, track, title, state, api, langs_file, today):
+    """One Bazarr search for a track that failed the check when its language is outside the title's profile; never twice for the same file and track."""
+    code = TWO.get(norm_lang(track["lang"]))
+    out = {"track": track["id"], "lang": code or track["lang"]}
+    known = {lang["code2"]: lang["enabled"] for lang in api.languages()} if code else {}
+    if code not in known:
+        return dict(out, search=f"skipped: no Bazarr language for {track['lang']}")
+    if code in title["profile"]:
+        return dict(out, search="skipped: in the title's profile, Bazarr searches it itself")
+    entry = {"path": str(path), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "track": track["id"]}
+    if any({k: e.get(k) for k in entry} == entry for e in state.get("bazarr-searches", [])):
+        return dict(out, search="skipped: searched before")
+    out["enabled"] = not known[code]
+    if out["enabled"]:
+        api.enable(sorted({c for c, on in known.items() if on} | {code}))
+    listed = langs_file.read_text().split() if langs_file.exists() else []
+    if code not in listed:
+        with open(langs_file, "a", encoding="utf-8") as f:
+            f.write(code + "\n")
+        os.chmod(langs_file, 0o644)
+    api.search(title, code, track["forced"], track["sdh"])
+    state.setdefault("bazarr-searches", []).append(dict(entry, lang=code, date=today))
+    return dict(out, search="searched")
+
+
+def search_failed(path, item, failed):
+    """bazarr_search for every track that failed the check, against the file as it is now; errors are reported, the conversion stands."""
+    try:
+        api = Bazarr()
+        title = api.title(path, item.get("Type") == "Movie")
+        st = os.stat(path)
+        today = datetime.datetime.now(TZ).date().isoformat()
+        out = []
+        update_state(lambda state: out.extend(bazarr_search(path, st, t, title, state, api, BAZARR_LANGS, today) for t in failed))
+        return out
+    except (ToolError, OSError, KeyError, TypeError, ValueError) as e:
+        return [{"error": f"Bazarr search: {e}"}]
+
+
 def summary(t):
     return {k: t[k] for k in ("id", "lang", "forced", "name", "op") if k in t} | ({"srt": pathlib.Path(t["srt"]).name} if t.get("srt") else {}) | ({"check": t["check"]} if "check" in t else {})
 
@@ -824,12 +921,15 @@ def handle(path, dry):
         out["tracks"] = [summary(t) for t in tracks]
         if not remove:
             out["result"] = "nothing removed"
-            return out
-        dest, out["backup_bytes"] = save_backup(path, info, remove, work)
-        out["backup"] = str(dest)
-        out["size_after"] = remux(path, info, [t["id"] for t in remove], srts)
-        refresh(item["Id"])
-        out["result"] = "remuxed"
+        else:
+            dest, out["backup_bytes"] = save_backup(path, info, remove, work)
+            out["backup"] = str(dest)
+            out["size_after"] = remux(path, info, [t["id"] for t in remove], srts)
+            refresh(item["Id"])
+            out["result"] = "remuxed"
+        failed = [t for t in tracks if t["op"] == "keep"]
+        if failed:
+            out["bazarr"] = search_failed(path, item, failed)
         return out
     finally:
         for f in work.iterdir():
@@ -904,10 +1004,7 @@ def library(dry, until, limit):
             print(json.dumps(res, ensure_ascii=False), flush=True)
             if res.get("result"):
                 st = os.stat(path)
-                state[path] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": res["result"]}
-                tmp = STATE.with_suffix(".tmp")
-                tmp.write_text(json.dumps(state, indent=1))
-                os.replace(tmp, STATE)
+                update_state(lambda s: s.__setitem__(path, {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": res["result"]}))
                 done += 1
             if limit and done >= limit:
                 break

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/pgs-subtitles.py: track selection (text twin, OCR, forced, skips), SRT naming, the automatic SRT check, PGS decoding, Tesseract TSV, SRT output, the remux verification.
+"""scripts/pgs-subtitles.py: track selection (text twin, OCR, forced, skips), SRT naming, the automatic SRT check, PGS decoding, Tesseract TSV, SRT output, the remux verification, the Bazarr search for failed tracks.
 Usage: python3 tests/test_pgs_subtitles.py"""
 import datetime
 import importlib.util
@@ -577,6 +577,111 @@ class Refused(unittest.TestCase):
     def test_not_mkv_and_the_test_film_are_refused(self):
         self.assertTrue(pgs.refused(STEM + ".mp4"))
         self.assertTrue(pgs.refused("/srv/video/media/movies/Nosferatu (1922) [tmdbid-653]/Nosferatu (1922) [tmdbid-653].mkv"))
+
+
+class FakeBazarr:
+    def __init__(self, enabled=("en", "de", "es"), disabled=("gl", "fr")):
+        self.langs = [{"code2": c, "enabled": True} for c in enabled] + [{"code2": c, "enabled": False} for c in disabled]
+        self.calls = []
+
+    def languages(self):
+        return self.langs
+
+    def enable(self, codes):
+        self.calls.append(("enable", sorted(codes)))
+        for lang in self.langs:
+            lang["enabled"] = lang["code2"] in codes
+
+    def search(self, title, lang, forced, hi):
+        self.calls.append(("search", title["ids"], lang, forced, hi))
+
+
+class BazarrSearch(unittest.TestCase):
+    """A track that failed the check: one Bazarr search when its language is outside the title's profile (spec "Bazarr search for failed tracks")."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.langs = pathlib.Path(self.tmp.name) / "bazarr-languages.txt"
+        self.st = type("St", (), {"st_size": 5, "st_mtime_ns": 9})()
+        self.title = {"ids": {"radarrid": 25}, "profile": {"en", "de", "es"}}
+        self.state = {}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def track(self, lang="glg", forced=False, sdh=False, i=15):
+        return {"id": i, "lang": lang, "forced": forced, "sdh": sdh, "name": ""}
+
+    def run_search(self, api, track, today="2026-12-04"):
+        return pgs.bazarr_search(MKV, self.st, track, self.title, self.state, api, self.langs, today)
+
+    def test_failed_track_outside_the_profile_is_searched_once_with_its_flags(self):
+        api = FakeBazarr(enabled=("en", "de", "es", "gl"), disabled=())
+        self.run_search(api, self.track(forced=True, sdh=True))
+        self.assertEqual(api.calls, [("search", {"radarrid": 25}, "gl", True, True)])
+
+    def test_failed_track_inside_the_profile_is_not_searched(self):
+        api = FakeBazarr()
+        res = self.run_search(api, self.track(lang="spa"))
+        self.assertEqual(api.calls, [])
+        self.assertIn("profile", res["search"])
+        self.assertEqual(self.state, {})
+
+    def test_search_is_recorded_and_never_repeated(self):
+        api = FakeBazarr(enabled=("en", "de", "es", "gl"), disabled=())
+        self.run_search(api, self.track())
+        self.assertEqual(self.state["bazarr-searches"], [{"path": MKV, "size": 5, "mtime_ns": 9, "track": 15, "lang": "gl", "date": "2026-12-04"}])
+        api.calls.clear()
+        res = self.run_search(api, self.track(), today="2026-12-05")
+        self.assertEqual(api.calls, [])
+        self.assertIn("searched before", res["search"])
+        self.assertEqual(len(self.state["bazarr-searches"]), 1)
+
+    def test_changed_file_or_other_track_is_searched_again(self):
+        api = FakeBazarr(enabled=("en", "de", "es", "gl"), disabled=())
+        self.run_search(api, self.track())
+        self.st = type("St", (), {"st_size": 6, "st_mtime_ns": 9})()
+        self.run_search(api, self.track())
+        self.run_search(api, self.track(i=16))
+        self.assertEqual(len([c for c in api.calls if c[0] == "search"]), 3)
+
+    def test_disabled_language_is_enabled_with_the_others_kept_and_listed(self):
+        api = FakeBazarr(enabled=("en", "de", "es"), disabled=("gl", "fr"))
+        res = self.run_search(api, self.track())
+        self.assertEqual(api.calls, [("enable", ["de", "en", "es", "gl"]), ("search", {"radarrid": 25}, "gl", False, False)])
+        self.assertEqual(self.langs.read_text().split(), ["gl"])
+        self.assertTrue(res["enabled"])
+
+    def test_enabled_language_is_listed_once_without_enabling(self):
+        self.langs.write_text("gl\n")
+        api = FakeBazarr(enabled=("en", "de", "es", "gl", "ca"), disabled=())
+        self.run_search(api, self.track(lang="cat"))
+        self.run_search(api, self.track(i=16))
+        self.assertEqual([c[0] for c in api.calls], ["search", "search"])
+        self.assertEqual(self.langs.read_text().split(), ["gl", "ca"])
+
+    def test_language_unknown_to_bazarr_is_not_searched(self):
+        api = FakeBazarr()
+        res = self.run_search(api, self.track(lang="und"))
+        self.assertEqual(api.calls, [])
+        self.assertIn("no Bazarr language", res["search"])
+
+
+class State(unittest.TestCase):
+    def test_update_keeps_what_another_writer_added(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            old = pgs.STATE
+            pgs.STATE = pathlib.Path(d) / "state.json"
+            try:
+                pgs.update_state(lambda s: s.setdefault("bazarr-searches", []).append({"track": 15}))
+                pgs.update_state(lambda s: s.__setitem__(MKV, {"size": 5, "mtime_ns": 9, "result": "nothing removed"}))
+                got = json.loads(pgs.STATE.read_text())
+            finally:
+                pgs.STATE = old
+        self.assertEqual(got, {"bazarr-searches": [{"track": 15}], MKV: {"size": 5, "mtime_ns": 9, "result": "nothing removed"}})
 
 
 if __name__ == "__main__":
