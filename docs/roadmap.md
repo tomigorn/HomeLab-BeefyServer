@@ -8,7 +8,7 @@
 - 🔨 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (built, documented and deployed 2026-12-01; next: live check on a natural "not an upgrade" download)
 
 ## Server
-- 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`, `docker-engine-update.timer` 04:44, weekly version bump Sun 04:27 (2026-11-30); Docker engine 29.10.1 installed 2026-12-01; next batch: version-bump and engine-update lines in the digest, skopeo Docker Hub login → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
+- 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`, `docker-engine-update.timer` 04:44, weekly version bump Sun 04:27 (2026-11-30); Docker engine 29.10.1 installed 2026-12-01; digest lines (pulled to fastpi), Docker Hub login, lockfiles wait 7 days 2026-12-04; next: first real run Sun 6 Dec 04:27, ✋ Docker Hub token in Docker/_global/secrets/dockerhub.env (read-only access token) → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
 
 ## Open questions
 - Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
