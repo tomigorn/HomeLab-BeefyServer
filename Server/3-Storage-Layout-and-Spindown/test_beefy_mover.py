@@ -486,5 +486,20 @@ class EndToEnd(Tree):
         self.assertEqual((res["moved_titles"], res["skipped_titles"], res["failed_titles"]), (1, 1, 0))
 
 
+class TierMoveOutput(unittest.TestCase):
+    """The log keeps tier-move's reason; a crash of the helper (traceback, no keyword) puts the exception line first, the log shows only the first line."""
+
+    def test_keyword_lines_only(self):
+        out = "  copying:\n    VERIFY FAILED for a.mkv - copy discarded\ntier-move: stopped at a.mkv, its source left untouched\n"
+        self.assertEqual(bm.tier_move_lines(1, out), "    VERIFY FAILED for a.mkv - copy discarded\ntier-move: stopped at a.mkv, its source left untouched")
+
+    def test_helper_crash_keeps_the_exception(self):
+        out = "  copying:\nTraceback (most recent call last):\n  File \"/usr/local/sbin/tier-helper\", line 140, in move\nPermissionError: [Errno 1] Operation not permitted: 'x'\ntier-move: stopped at a.mkv, its source left untouched\n"
+        self.assertEqual(bm.tier_move_lines(1, out), "PermissionError: [Errno 1] Operation not permitted: 'x'\ntier-move: stopped at a.mkv, its source left untouched")
+
+    def test_success_unchanged(self):
+        self.assertEqual(bm.tier_move_lines(0, "  moved 1 file(s).\n"), "  moved 1 file(s).\n")
+
+
 if __name__ == "__main__":
     unittest.main()
