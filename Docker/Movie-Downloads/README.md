@@ -1091,6 +1091,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
 | Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import), playing now, Nosferatu; file changed during detection; "no breaks found" is remembered in `/srv/appdata/chapters/state.json` (path, size, mtime) and the file is left out of later runs until it changes |
 | Estimate | 15 s + 3.0 s per video minute (≤ 1920 wide) or 9.5 s (wider), QSV measured 2026-12-03 |
+| Decoding | Quick Sync first; when that pass fails (QSV cannot decode H.264 High 10, 10-bit anime releases) the same pass runs in software, `"qsv": false` in the JSON line |
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |
 | Backup | old chapters per file in `/srv/appdata/chapters/backup/<path>.xml` (`none` = had none), written once, before the first change |
 | Lock | the shared media lock (`/run/lock/beefy-media.lock`) only around the header edit |
