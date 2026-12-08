@@ -484,15 +484,18 @@ def docker_cmd(path, qsv, image):
 
 
 def detect(path, qsv, image):
-    cmd = docker_cmd(path, qsv, image)
     t0 = time.monotonic()
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(docker_cmd(path, qsv, image), capture_output=True, text=True)
+    if r.returncode != 0 and qsv:
+        # QSV cannot decode H.264 High 10 (10-bit anime releases): software pass
+        qsv = False
+        r = subprocess.run(docker_cmd(path, qsv, image), capture_output=True, text=True)
     wall = time.monotonic() - t0
     if r.returncode != 0:
         raise ToolError(f"ffmpeg {path}: {r.stderr.strip()[-400:]}")
     b = BENCH.search(r.stderr)
     cpu = float(b.group(1)) + float(b.group(2)) if b else None
-    return {"blacks": parse_blackdetect(r.stderr), "cuts": parse_scdet(r.stderr), "silences": parse_silence(r.stderr)}, {"wall": round(wall, 1), "cpu": None if cpu is None else round(cpu, 1)}
+    return {"blacks": parse_blackdetect(r.stderr), "cuts": parse_scdet(r.stderr), "silences": parse_silence(r.stderr)}, {"wall": round(wall, 1), "cpu": None if cpu is None else round(cpu, 1), "qsv": qsv}
 
 
 def backup_path(path):
@@ -577,7 +580,7 @@ def handle(path, dry, qsv, image, item=None):
     blacks = found["blacks"]
     starts = select_breaks(duration, segments, blacks, found["cuts"], found["silences"])
     out = {"path": path, "item": item["Id"], "duration": round(duration, 1), "segments": segments, "blacks": [round((a + b) / 2, 1) for a, b in blacks],
-           "dense": [[round(a, 1), round(b, 1)] for a, b in dense_runs(blacks)], "cuts": len(found["cuts"]), "silences": len(found["silences"]), "starts": [round(s, 2) for s in starts], "timing": timing, "qsv": qsv}
+           "dense": [[round(a, 1), round(b, 1)] for a, b in dense_runs(blacks)], "cuts": len(found["cuts"]), "silences": len(found["silences"]), "starts": [round(s, 2) for s in starts], "timing": timing, "qsv": timing["qsv"]}
     if not starts:
         out["skip"] = NO_BREAKS
         return out

@@ -563,5 +563,38 @@ class NoBreaksMemory(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.tmp.name)), ["a.mkv", "state.json"])
 
 
+class QsvFallback(unittest.TestCase):
+    """QSV cannot decode every file (H.264 High 10): the software pass takes over, so one file does not fail every night."""
+
+    def run_detect(self, codes):
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            rc = codes[len(calls) - 1]
+            return ch.subprocess.CompletedProcess(cmd, rc, "", "bench: utime=1.0s stime=0.5s rtime=2.0s\n" if rc == 0 else "Decoding error: Invalid argument\n")
+        orig, ch.subprocess.run = ch.subprocess.run, fake
+        try:
+            return ch.detect("/srv/video/media/a/a.mkv", True, "img"), calls
+        finally:
+            ch.subprocess.run = orig
+
+    def test_qsv_failure_retries_in_software(self):
+        (found, timing), calls = self.run_detect([69, 0])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("vpp_qsv", " ".join(calls[0]))
+        self.assertNotIn("qsv", " ".join(calls[1]))
+        self.assertFalse(timing["qsv"])
+
+    def test_qsv_success_runs_once(self):
+        (found, timing), calls = self.run_detect([0])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(timing["qsv"])
+
+    def test_both_failing_is_an_error(self):
+        with self.assertRaises(ch.ToolError):
+            self.run_detect([69, 1])
+
+
 if __name__ == "__main__":
     unittest.main()
