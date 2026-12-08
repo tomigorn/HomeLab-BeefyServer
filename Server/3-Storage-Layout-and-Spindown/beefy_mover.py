@@ -373,6 +373,18 @@ def tier_env(conf, branch):
     return dict(os.environ, HOT=str(branch), COLD=str(conf.cold), TIER_LOCK_WAIT=str(conf.lock_wait))
 
 
+TIER_KEYS = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at")
+EXCEPTION_LINE = re.compile(r"^\w+(Error|Exception)\b")
+
+
+def tier_move_lines(rc, out):
+    """tier-move output for the log: its keyword lines; on a failure the helper's exception line first (a traceback has no keyword, the log shows the first line)."""
+    lines = [l for l in out.splitlines() if any(k in l for k in TIER_KEYS)]
+    if rc != 0:
+        lines = [l for l in out.splitlines() if EXCEPTION_LINE.match(l)][-1:] + lines
+    return "\n".join(lines) or out
+
+
 def classify(rc, out):
     """tier-move result -> (kind, line): moved, skip (lock busy, source changed, guard refused) or failed."""
     first = next((l.strip() for l in out.splitlines() if l.strip()), "no output")
@@ -575,9 +587,7 @@ def main(argv=None):
 
     def tier_move(rel, branch):
         r = subprocess.run([conf.tier_move, "demote", rel, "--apply", "--any-time"], capture_output=True, text=True, env=tier_env(conf, branch))
-        out = r.stdout + r.stderr
-        keys = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at")
-        return r.returncode, "\n".join(l for l in out.splitlines() if any(k in l for k in keys)) or out
+        return r.returncode, tier_move_lines(r.returncode, r.stdout + r.stderr)
     with keep_awake(conf.keep_awake):
         try:
             res = run(conf, now, os.statvfs, tier_move, fuser_open, snap, lambda l: print(l, flush=True), only=a.only, use_deadline=not a.no_deadline)
