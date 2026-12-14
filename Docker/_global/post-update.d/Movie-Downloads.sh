@@ -15,6 +15,7 @@ md_ladder() { jq -r --arg p "$1" --argjson n "$MD_LADDER" '.[] | select(.name ==
 md_policy() { jq -r --arg b "$1" 'def u(f): [.[].formatItems[] | select(.name | f) | .score] | unique | join(","); [.[] | select((.name | test("^Swiss German")) != ($b == "bonus"))] | "step=\([.[].minUpgradeFormatScore] | unique | join(",")) dub=\(u(startswith("Extra audio: "))) extras=\(u(. == "Extras: included")) pack=\(u(. == "Season Pack"))\(if $b == "bonus" then " repack=\(u(test("^Repack")))" else "" end)"' 2>&1; }
 md_dirs() { docker exec "movie-$1" sh -c 'b=; for d in "$@"; do [ -d "$d" ] && [ -w "$d" ] || b="$b $d"; done; echo "${b:-ok}"' sh "${@:2}" 2>&1; }
 # The wrong-film guard year rule run with the container's own jq: <app> <fixed facts> <year that fits> <year that does not>.
+md_guard_season() { printf '{"today":"2026-12-14","season":2,"quality":"%s","full":false,"rel":["2026-10-31"],"eps":["2026-10-03","2026-10-31"]}\n' Bluray-1080p WEBDL-1080p | docker exec -i movie-sonarr jq -c -f /scripts/guard-season.jq 2>&1 | jq -r .ok 2>&1 | tr "\n" " " | sed "s/ $//"; }
 md_guard_size() { printf '{"quality":"WEBDL-1080p","title":"F.%s-G","size":2097152000,"runtime":100}\n' x264 x265 | docker exec -i "movie-$1" jq -c -f /scripts/guard-size.jq 2>&1 | jq -r .ok 2>&1 | tr "\n" " " | sed "s/ $//"; }
 md_size_env() { local n=${1^}; docker exec "movie-$1" cat "/app/$1/bin/$n.Core.dll" | strings -el | grep -cx "${n}_Release_Size\|${n}_Release_Quality\|${n}_Release_EpisodeCount" | sed "s/^$2$/ok/"; }
 md_qsizes() { md_arr "$1" "$2" /api/v3/qualitydefinition | jq -r '[.[] | select(.quality.name == "Bluray-720p" or .quality.name == "Bluray-1080p") | .minSize] | join(" ")' 2>&1; }
@@ -82,6 +83,7 @@ if want sonarr; then
   check md.sonarr-backup-daily '^1 14$' "$(md_arr sonarr 8989 /api/v3/config/host | jq -r '"\(.backupInterval) \(.backupRetention)"' 2>&1)"
   check md.sonarr-quality-sizes '^15 15$' "$(md_qsizes sonarr 8989)"
   check md.sonarr-guard-size '^false true$' "$(md_guard_size sonarr)"
+  check md.sonarr-guard-season '^false true$' "$(md_guard_season)"
   check md.sonarr-grab-size-env '^ok$' "$(md_size_env sonarr 3)"
   check md.sonarr-guard-year '^true false$' "$(md_guard_year sonarr '"app":"sonarr","year":2019,"second":0,"first":2019,"last":2023,"ended":false' 2024 1985)"
   check md.sonarr-id-parse '^The Boys 2024 4$' "$(md_arr sonarr 8989 '/api/v3/parse?title=The.Boys.2024.S04.2160p.AMZN.WEB-DL-GRP' | jq -r '.parsedEpisodeInfo | "\(.seriesTitleInfo.titleWithoutYear) \(.seriesTitleInfo.year) \(.seasonNumber)"' 2>&1)"

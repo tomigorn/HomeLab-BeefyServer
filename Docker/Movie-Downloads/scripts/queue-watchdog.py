@@ -278,7 +278,8 @@ def event_text(ev):
     manual = ev.get("action") == "manual"
     dub = ev.get("reason") == "dub-only"
     small = ev.get("reason") == "size"
-    head = "Dub-only release" if dub else "Undersized release" if small else None
+    numbering = ev.get("reason") == "numbering"
+    head = "Dub-only release" if dub else "Undersized release" if small else "Wrong-numbered release" if numbering else None
     lines = [
         f"{'🔴' if manual else '🟠'} <b>{(head if manual else head + ' removed') if head else 'Wrong-film guard'}: {app}</b>",
         "",
@@ -289,6 +290,8 @@ def event_text(ev):
         lines.append(f"• 🗣 Languages: {html.escape(', '.join(ev.get('languages') or []))} (original {html.escape(str(ev.get('original', '?')))} missing)")
     if small:
         lines.append(f"• 📦 {html.escape(str(ev.get('codec', '?')))} at {ev.get('perMin', '?')} MB/min, minimum {ev.get('min', '?')} MB/min")
+    if numbering:
+        lines.append(f"• 🔢 {html.escape(str(ev.get('why', '?')))}")
     lines.append(f"• Result: {ACTIONS.get(ev.get('action'), 'check by hand')}")
     if manual:
         lines.append(f"<blockquote expandable>{app} → Activity → Queue</blockquote>")
