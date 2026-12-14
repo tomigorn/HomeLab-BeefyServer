@@ -17,6 +17,7 @@ fi
 WAIT=${GG_WAIT:-300}
 RULE=${GG_YEAR_RULE:-$(dirname "$0")/guard-year.jq}
 SIZE_RULE=${GG_SIZE_RULE:-$(dirname "$0")/guard-size.jq}
+SEASON_RULE=${GG_SEASON_RULE:-$(dirname "$0")/guard-season.jq}
 LOG=${GG_LOG:-/config/grab-guard.log}
 EVENTS=${GG_EVENTS:-/config/guard-events}
 DUBONLY=${GG_DUBONLY:-/config/dub-only.json}
@@ -37,14 +38,20 @@ case $app in
     ;;
   sonarr)
     noun=series; qparam=includeUnknownSeriesItems; hparam=seriesId; second=0
-    got=$(api "/parse?title=$enc" | jq -r '.parsedEpisodeInfo.seriesTitleInfo.year // 0')
+    parsed=$(api "/parse?title=$enc")
+    got=$(jq -r '.parsedEpisodeInfo.seriesTitleInfo.year // 0' <<<"$parsed")
+    full=$(jq '.parsedEpisodeInfo.fullSeason // false' <<<"$parsed")
     meta=$(api "/series/$id")
     first=$(jq -r '(.firstAired // "")[0:4] | tonumber? // 0' <<<"$meta")
     last=$(jq -r '(.lastAired // "")[0:4] | tonumber? // 0' <<<"$meta")
     ended=$(jq '.status == "ended"' <<<"$meta")
     airyears=$(printf '%s' "${sonarr_release_episodeairdates:-}" | tr ',' '\n' | sed -n 's/^\([0-9]\{4\}\)-.*/\1/p')
-    if [ -z "$airyears" ] && [ -n "${sonarr_release_seasonnumber:-}" ]; then
-      airyears=$(api "/episode?seriesId=$id&seasonNumber=$sonarr_release_seasonnumber" | jq -r '.[].airDate // empty | .[0:4]') || airyears=
+    seps='[]'
+    if [ -n "${sonarr_release_seasonnumber:-}" ]; then
+      seps=$(api "/episode?seriesId=$id&seasonNumber=$sonarr_release_seasonnumber" | jq -c '[.[] | select(.seasonNumber == ($n | tonumber)) | .airDate]' --arg n "$sonarr_release_seasonnumber") || seps='[]'
+    fi
+    if [ -z "$airyears" ]; then
+      airyears=$(jq -r '.[] // empty | .[0:4]' <<<"$seps")
     fi
     ;;
 esac
@@ -58,6 +65,13 @@ fits() {
     --argjson ended "$ended" --argjson now "$(date +%Y)" --argjson air "$(printf '%s\n' $airyears | jq -s .)" \
     '{app: $app, got: $got, year: $year, second: $second, first: $first, last: $last, ended: $ended, now: $now, air: $air}')"
 }
+# Sonarr: why the release's season numbering cannot be the series' own (guard-season.jq), empty when it fits or the season is unknown.
+numbering() {
+  [ -n "${sonarr_release_seasonnumber:-}" ] || return 0
+  jq -n --arg today "${GG_TODAY:-$(date +%F)}" --argjson season "$sonarr_release_seasonnumber" --arg q "$quality" --argjson full "$full" \
+    --argjson rel "$(printf '%s' "${sonarr_release_episodeairdates:-}" | jq -Rc 'split(",")')" --argjson eps "$seps" \
+    '{today: $today, season: $season, quality: $q, full: $full, rel: $rel, eps: $eps}' | jq -r -f "$SEASON_RULE" | jq -r '.why // empty'
+}
 # The exact release title, the same title id and at least two listed languages, younger than 30 days; no list or an unreadable one = no match.
 dub=$(jq -c --arg t "$title" --argjson id "$tid" --argjson min "$(( $(date +%s) - 30 * 86400 ))" \
   '[.[] | select(.title == $t and (.langs | length) >= 2 and .at > $min and (.titleId == $id or .titleId == null or $id == 0))][0] // empty' "$DUBONLY" 2>/dev/null) || dub=
@@ -66,6 +80,8 @@ if [ -n "$dub" ]; then
   why="lists only dubbed audio ($langs), not the original $orig"
 elif ! fits; then
   why="is from $got, not $year"
+elif [ "$app" = sonarr ] && numbering=$(numbering) && [ -n "$numbering" ]; then
+  why=$numbering
 else
   sz=$(jq -n --arg q "$quality" --arg t "$title" --arg s "$size" --argjson r "$(jq '.runtime // 0' <<<"$meta")" --arg e "$episodes" \
     '{quality: $q, title: $t, size: $s, runtime: $r, episodes: $e}' | jq -c -f "$SIZE_RULE") || sz=
@@ -83,10 +99,11 @@ fi
 # queue-watchdog.py turns the event file into the Telegram: the container holds no bot token.
 event() {
   ( umask 002; mkdir -p "$EVENTS"; f=$EVENTS/$(date +%s)-$$.json
-    jq -n --arg app "$app" --arg action "$1" --arg title "$mtitle" --argjson year "$year" --arg release "$title" --argjson releaseYear "$got" --argjson dub "${dub:-null}" --argjson size "${sz:-null}" \
+    jq -n --arg app "$app" --arg action "$1" --arg title "$mtitle" --argjson year "$year" --arg release "$title" --argjson releaseYear "$got" --argjson dub "${dub:-null}" --argjson size "${sz:-null}" --arg numbering "${numbering:-}" \
       '{app: $app, action: $action, title: $title, year: $year, release: $release, releaseYear: $releaseYear}
        + (if $dub then {reason: "dub-only", languages: $dub.langs, original: $dub.original} else {} end)
-       + (if $size then {reason: "size", codec: $size.codec, perMin: $size.perMin, min: $size.min} else {} end)' > "$f.tmp" && mv "$f.tmp" "$f" ) || true
+       + (if $size then {reason: "size", codec: $size.codec, perMin: $size.perMin, min: $size.min} else {} end)
+       + (if $numbering != "" then {reason: "numbering", why: $numbering} else {} end)' > "$f.tmp" && mv "$f.tmp" "$f" ) || true
 }
 
 if [ "${GG_DETACH:-1}" != 0 ] && [ -z "${GG_DETACHED:-}" ]; then

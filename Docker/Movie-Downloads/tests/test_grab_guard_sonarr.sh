@@ -31,7 +31,7 @@ class H(http.server.BaseHTTPRequestHandler):
         p = u.path.removeprefix("/api/v3")
         q = dict(urllib.parse.parse_qsl(u.query))
         if self.command == "GET" and p == "/parse":
-            return self.reply(200, {"title": q["title"], "parsedMovieInfo": {"year": state["parsed_year"]}, "parsedEpisodeInfo": {"seriesTitleInfo": {"year": state["parsed_year"]}}})
+            return self.reply(200, {"title": q["title"], "parsedMovieInfo": {"year": state["parsed_year"]}, "parsedEpisodeInfo": {"seriesTitleInfo": {"year": state["parsed_year"]}, "fullSeason": state.get("full", False)}})
         if self.command == "GET" and p == "/series/4":
             body = {"id": 4, "title": "Money Heist", "year": state["series_year"], "tvdbId": 327417}
             for k in ("firstAired", "lastAired", "status", "runtime", "tags"):
@@ -193,6 +193,39 @@ size "{\"series_year\": 2017, \"parsed_year\": 0, \"runtime\": 24, \"queue\": $Q
 assert_eq "picked by hand: kept" "|series 4: grabbed '$PACK' is x265 at 10.7 MB/min, below 15 MB/min: kept, picked by hand" "$(cat "$T/deletes")|$(cat "$T/out")"
 size "{\"series_year\": 2017, \"parsed_year\": 0, \"runtime\": 24, \"tags\": [3], \"queue\": $Q, \"history\": $HS}" "$PACK" $((3072 * MIB)) 12
 assert_eq "series tagged override: kept" "|series 4: grabbed '$PACK' is x265 at 10.7 MB/min, below 15 MB/min: kept, title tagged override" "$(cat "$T/deletes")|$(cat "$T/out")"
+
+echo "grab-guard season numbering (Sonarr)"
+# Black Clover 2017, TVDB season 2 airing weekly from 2026-10-03; an old Blu-ray pack numbers episodes 52-102 as "S02".
+BC='"series_year": 2017, "parsed_year": 0, "firstAired": "2017-10-03T00:00:00Z", "status": "continuing"'
+S2EPS=$(python3 -c 'import json,datetime as d;b=d.date(2026,10,3);print(json.dumps([{"seasonNumber":2,"episodeNumber":i+1,"airDate":(b+d.timedelta(weeks=i)).isoformat() if i<13 else None} for i in range(24)]+[{"seasonNumber":1,"episodeNumber":1,"airDate":"2017-10-03"}]))')
+num() { local state=$1 title=$2; shift 2; run "{$BC, \"episodes\": $S2EPS, \"queue\": $Q, $state}" "$title" GG_TODAY=2026-12-14 sonarr_release_seasonnumber=2 "$@"; }
+GONE="/api/v3/queue/42?removeFromClient=true&blocklist=true&skipRedownload=false"
+num '"x": 0' Black.Clover.S02E12.German.ML.ANiME.1080p.WEB.H264-WAREZCX sonarr_release_quality=WEBDL-1080p sonarr_release_episodeairdates=2026-12-19
+assert_eq "episode not aired yet (airs 2026-12-19, today 2026-12-14) is removed" "$GONE" "$(cat "$T/deletes")"
+assert_eq "  log" "series 4: grabbed 'Black.Clover.S02E12.German.ML.ANiME.1080p.WEB.H264-WAREZCX' is S02 not aired yet (airs 2026-12-19): removed, blocklisted, searching again" "$(cat "$T/out")"
+assert_eq "  event reason" "numbering" "$(cut -f1 "$T/event2")"
+num '"x": 0' Yellowjackets.S04E03.HDR.2160p.WEB.H265-CAKES sonarr_release_quality=WEBDL-2160p sonarr_release_episodeairdates=2026-12-17
+assert_eq "streaming release 3 days before the TV air date (Paramount+ Fridays) is kept" "" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S02E12.1080p.WEB.H264-EARLY sonarr_release_quality=WEBDL-1080p sonarr_release_episodeairdates=2026-12-18
+assert_eq "4 days before airing is removed" "$GONE" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S02E11.1080p.CR.WEB-DL.AAC2.0.H.264-VARYG sonarr_release_quality=WEBDL-1080p sonarr_release_episodeairdates=2026-12-12
+assert_eq "an aired episode as WEB-DL is kept" "" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S02E05.1080p.Blu-Ray.10-Bit.Dual-Audio.TrueHD.x265-iAHD sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31
+assert_eq "Blu-ray of a season that started 72 days ago is removed" "$GONE" "$(cat "$T/deletes")"
+assert_eq "  log" "series 4: grabbed 'Black.Clover.S02E05.1080p.Blu-Ray.10-Bit.Dual-Audio.TrueHD.x265-iAHD' is a Blu-ray of S02, which started 2026-10-03 (72 days ago, no Blu-ray within 90): removed, blocklisted, searching again" "$(cat "$T/out")"
+num '"x": 0' Black.Clover.S02E05.1080p.BluRay.REMUX.AVC.TrueHD-GRP "sonarr_release_quality=Bluray-1080p Remux" sonarr_release_episodeairdates=2026-10-31
+assert_eq "a Remux counts as Blu-ray" "$GONE" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31 GG_TODAY=2027-01-02
+assert_eq "Blu-ray 91 days after the season start is kept" "" "$(cat "$T/deletes")"
+num '"full": true' Black.Clover.S02.1080p.WEB.H264-GRP sonarr_release_quality=WEBDL-1080p sonarr_release_episodecount=11 sonarr_release_episodeairdates=2026-10-03,2026-12-12
+assert_eq "whole-season pack while the season still airs is removed" "$GONE" "$(cat "$T/deletes")"
+assert_eq "  log" "series 4: grabbed 'Black.Clover.S02.1080p.WEB.H264-GRP' is a whole-season pack of S02, which is still airing: removed, blocklisted, searching again" "$(cat "$T/out")"
+run "{$BC, \"full\": true, \"episodes\": [{\"seasonNumber\": 1, \"airDate\": \"2017-10-03\"}, {\"seasonNumber\": 1, \"airDate\": \"2021-03-30\"}], \"queue\": $Q}" Black.Clover.S01.1080p.BluRay.x265-GRP GG_TODAY=2026-12-14 sonarr_release_seasonnumber=1 sonarr_release_quality=Bluray-1080p
+assert_eq "whole finished season as Blu-ray is kept" "" "$(cat "$T/deletes")"
+run "{$BC, \"episodes\": [], \"queue\": $Q}" Black.Clover.S03E01.1080p.BluRay.x265-GRP GG_TODAY=2026-12-14 sonarr_release_seasonnumber=3 sonarr_release_quality=Bluray-1080p
+assert_eq "season without known air dates is kept" "" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S00E05.1080p.BluRay.x265-GRP sonarr_release_quality=Bluray-1080p sonarr_release_seasonnumber=0 sonarr_release_episodeairdates=2026-12-30
+assert_eq "specials (season 0) are not checked" "" "$(cat "$T/deletes")"
 
 run "{}" "x" sonarr_eventtype=Test
 assert_eq "Test event exits 0 and calls nothing" "0|" "$RC|$(cat "$T/requests")"

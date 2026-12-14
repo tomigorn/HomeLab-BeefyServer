@@ -286,6 +286,16 @@ class Run(unittest.TestCase):
         self.assertNotIn("release year", text)
         self.assertTrue(qw.event_text(dict(ev, action="removed")).startswith("🟠 <b>Undersized release removed: Sonarr</b>"))
 
+    def test_numbering_event_message(self):
+        ev = {"app": "sonarr", "action": "removed", "reason": "numbering", "why": "is a Blu-ray of S02, which started 2026-10-03 (72 days ago, no Blu-ray within 90)",
+              "release": "Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD", "title": "Black Clover", "year": 2017, "releaseYear": 0}
+        text = qw.event_text(ev)
+        self.assertTrue(text.startswith("🟠 <b>Wrong-numbered release removed: Sonarr</b>\n\n• "), text)
+        for part in ("Black Clover (2017)", "<code>Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD</code>", "🔢 is a Blu-ray of S02, which started 2026-10-03"):
+            self.assertIn(part, text)
+        self.assertNotIn("release year", text)
+        self.assertTrue(qw.event_text(dict(ev, action="manual")).startswith("🔴 <b>Wrong-numbered release: Sonarr</b>"))
+
     def test_size_event_removed_goes_to_the_digest(self):
         self.event("3.json", reason="size", action="removed", codec="x265", perMin=10.7, min=15)
         self.assertEqual(self.go({"radarr": fake()}, T0), 0)
