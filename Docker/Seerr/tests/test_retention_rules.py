@@ -185,6 +185,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan(entry=entry(protected=True))["refused"], "protected")
         self.assertEqual(self.plan(entry=entry(default=True))["refused"], "kept")
 
+    def test_a_suggested_title_nobody_ticked_can_be_deleted(self):
+        self.assertEqual(self.plan(entry=entry(default=False, suggested=True, reasons=["old"])), {"refused": None, "asks": []})
+
     def test_not_on_the_server(self):
         self.assertEqual(self.plan(entry=None)["refused"], "library")
 

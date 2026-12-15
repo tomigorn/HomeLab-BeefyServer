@@ -214,3 +214,32 @@ test("dialog texts name the reset by watching", async () => {
   await settle();
   assert.match(w.document.querySelector("#hg-keep-forever").textContent, /3 months after the download or the last play/);
 });
+
+const SUGG = { ...TEMP, suggested: true, reasons: ["old"], markQuota: { used: 5, max: 5 } };
+
+test("request dialog: a title the rules suggest starts unticked, can be ticked, and names the reason", async () => {
+  const w = load("retention.js", modal("Request Movie"), fakeXHR({ [D("type=movie&tmdb=1")]: SUGG }, []));
+  await settle();
+  const box = w.document.querySelector("#hg-keep-forever");
+  assert.equal(box.querySelector("input").checked, false);
+  assert.equal(box.querySelector("input").disabled, false);
+  assert.match(box.textContent, /Suggested: released 12 or more years ago\. Tick to keep it forever \(uses none of your weekly marks\)\./);
+  const de = load("retention.js", `<a href="/discover/tv">Serien</a>` + modal("Film anfragen"), fakeXHR({ [D("type=movie&tmdb=1")]: SUGG }, []));
+  await settle();
+  assert.match(de.document.querySelector("#hg-keep-forever").textContent, /Vorschlag: /);
+});
+
+test("request dialog: the unknown-state text no longer promises an automatic keep", async () => {
+  const w = load("retention.js", modal("Request Movie"), fakeXHR({}, []));
+  await settle();
+  assert.doesNotMatch(w.document.querySelector("#hg-keep-forever").textContent, /unless it is old/);
+});
+
+test("title page: a suggested title says so next to its date", async () => {
+  const w = load("retention.js", FACTS, fakeXHR({ [T("type=movie&tmdb=1")]: SUGG }, []));
+  await settle();
+  const row = w.document.querySelector("[data-hg-keep-fact]");
+  assert.match(row.textContent, /🗑 Leaves on 15 Feb 2027/);
+  assert.match(row.querySelector("[data-hg-keep-suggested]").textContent, /💡 Suggested to keep forever/);
+  assert.match(row.querySelector("button[data-hg-keep-toggle]").textContent, /⭐ Fan favourite/);
+});

@@ -18,7 +18,8 @@
       boxTemp: "Leaves the server 3 months after the download or the last play (watching resets the clock). Tick to mark it ⭐ fan favourite and keep it for good ({left} of {max} marks left this week).",
       boxTheirs: "Kept for good: {why}. Tick to add your own mark ({left} of {max} marks left this week).",
       boxFull: "You used your {max} fan-favourite marks this week.",
-      boxUnknown: "Tick to mark it ⭐ fan favourite and keep it for good. Otherwise it leaves 3 months after the download or the last play, unless it is old, niche or top-rated.",
+      boxUnknown: "Tick to mark it ⭐ fan favourite and keep it for good. Otherwise it leaves 3 months after the download or the last play.",
+      boxSuggest: "Suggested: {why}. Tick to keep it forever (uses none of your weekly marks).", suggested: "💡 Suggested to keep forever",
       fact: "On the server", kept: "♾️ Kept forever", leaves: "🗑 Leaves on {d}", afterPlay: "(3 months after the last play)", afterImport: "(3 months after the download)", played: "Last played:", soon: "Leaving soon · {d}", short: "🗑 {d}", soonShort: "Leaving soon",
       keep: "⭐ Fan favourite", unkeep: "Remove my mark", busy: "…", failed: "❌ Not saved", fanPill: "⭐ Fan favourite",
       why: { old: "released 12 or more years ago", niche: "niche", goated: "top-rated on IMDb", fan: "fan favourite", protected: "the permanent test film" }, fanOf: "fan favourite of {names}", you: "you",
@@ -39,7 +40,8 @@
       boxTemp: "Geht 3 Monate nach dem Download oder dem letzten Abspielen vom Server (Schauen setzt die Frist zurück). Anwählen, um es als ⭐ Fan-Liebling für immer zu behalten (noch {left} von {max} Markierungen diese Woche).",
       boxTheirs: "Bleibt für immer: {why}. Anwählen, um es auch zu markieren (noch {left} von {max} Markierungen diese Woche).",
       boxFull: "Du hast diese Woche alle {max} Fan-Liebling-Markierungen gebraucht.",
-      boxUnknown: "Anwählen, um es als ⭐ Fan-Liebling für immer zu behalten. Sonst geht es 3 Monate nach dem Download oder dem letzten Abspielen, ausser es ist alt, eine Nische oder top bewertet.",
+      boxUnknown: "Anwählen, um es als ⭐ Fan-Liebling für immer zu behalten. Sonst geht es 3 Monate nach dem Download oder dem letzten Abspielen.",
+      boxSuggest: "Vorschlag: {why}. Anwählen, um es für immer zu behalten (braucht keine deiner Wochen-Markierungen).", suggested: "💡 Vorschlag: für immer behalten",
       fact: "Auf dem Server", kept: "♾️ Für immer behalten", leaves: "🗑 Geht am {d}", afterPlay: "(3 Monate nach dem letzten Abspielen)", afterImport: "(3 Monate nach dem Download)", played: "Zuletzt geschaut:", soon: "Geht bald · {d}", short: "🗑 {d}", soonShort: "Geht bald",
       keep: "⭐ Fan-Liebling", unkeep: "Meine Markierung entfernen", busy: "…", failed: "❌ Nicht gespeichert", fanPill: "⭐ Fan-Liebling",
       why: { old: "vor 12 oder mehr Jahren erschienen", niche: "Nische", goated: "top bewertet auf IMDb", fan: "Fan-Liebling", protected: "der feste Testfilm" }, fanOf: "Fan-Liebling von {names}", you: "dir",
@@ -147,6 +149,7 @@
     box.__hg = { key: key, initial: input.checked };
     if (locked) hint.textContent = fill(t.boxKeep, { why: whyText(st, l) });
     else if (own) hint.textContent = t.boxMine;
+    else if (st.suggested && st.canMark) hint.textContent = fill(t.boxSuggest, { why: whyText(st, l) });
     else if (!st.canMark && q.max && left === 0) hint.textContent = fill(t.boxFull, { max: q.max });
     else if ((st.marks || []).length) hint.textContent = fill(t.boxTheirs, { why: whyText(st, l), left: left, max: q.max || 5 });
     else hint.textContent = fill(t.boxTemp, { left: left, max: q.max || 5 });
@@ -304,7 +307,7 @@
     if (!panel || !st || !st.known) { if (row) row.parentNode.removeChild(row); return; }
     var anchor = factAnchor(panel);
     if (!anchor) { if (row) row.parentNode.removeChild(row); return; }
-    var sig = [key, st.state, st.deleteOn, st.soon, st.canMark, st.canUnmark, st.source, JSON.stringify(st.marks || [])].join("|");
+    var sig = [key, st.state, st.deleteOn, st.soon, st.canMark, st.canUnmark, st.source, !!st.suggested, JSON.stringify(st.marks || [])].join("|");
     if (row && row.getAttribute("data-hg-keep-fact") !== sig) { row.parentNode.removeChild(row); row = null; }
     if (!row) {
       var l = lang(doc);
@@ -314,6 +317,11 @@
       var pill = pillFor(doc, st, l, "data-hg-keep-pill");
       value.appendChild(pill);
       tip(pill, hintContent(st, l, !st.deleteEnabled));
+      if (st.suggested && st.state !== "keep") {
+        var sug = el(doc, "span", { "class": "hg-keep-pill hg-keep-temp", "data-hg-keep-suggested": "", tabindex: "0" }, TEXT[l].suggested);
+        tip(sug, whyText(st, l));
+        value.appendChild(sug);
+      }
       var own = mine(st), want = own ? false : st.canMark ? true : null;
       if (want !== null && (want || st.canUnmark)) {
         var btn = el(doc, "button", { type: "button", "class": "hg-keep-toggle", "data-hg-keep-toggle": "" }, want ? TEXT[l].keep : TEXT[l].unkeep);

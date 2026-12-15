@@ -107,6 +107,15 @@ class List(Base):
         self.assertEqual((t["movie/11"]["canMark"], t["movie/11"]["del"]["reason"]), (False, "kept"))
         self.assertEqual(t["movie/653"]["del"]["reason"], "protected")
 
+    def test_a_suggested_title_is_markable_with_the_weekly_marks_used_up(self):
+        full = [{"by": 7, "key": f"movie/{i}", "at": "2026-12-19T10:00:00+00:00"} for i in range(100, 105)]
+        self.w.keep.write_text(json.dumps({"titles": {}, "marked": full}))
+        doc = json.loads((self.w.d / "retention.json").read_text())
+        doc["titles"]["movie/12"].update(suggested=True, reasons=["old"])
+        (self.w.d / "retention.json").write_text(json.dumps(doc))
+        t = self.by_key(self.w.get("jane")[1])
+        self.assertEqual((t["movie/10"]["canMark"], t["movie/12"]["canMark"], t["movie/12"]["suggested"]), (False, True, True))
+
     def test_without_the_group_nothing_is_allowed(self):
         r = self.w.get("jane", groups=None)[1]
         t = self.by_key(r)
