@@ -147,13 +147,20 @@ class Title(Base):
         r = self.w.get("jane", "title?type=tv&tmdb=20")[1]
         self.assertEqual((r["postponed"], r["deleteOn"], r["why"]), ("in-progress", "2027-03-31", "postponed"))
 
-    def test_not_in_the_library_yet_default_from_radarr_lookup(self):
+    def test_not_in_the_library_yet_the_radarr_lookup_only_suggests(self):
         code, r = self.w.get("jane", "title?type=movie&tmdb=30&default=1")
-        self.assertEqual((code, r["known"], r["default"], r["reasons"], r["keep"], r["deleteOn"]), (200, False, True, ["old"], True, None))
+        self.assertEqual((code, r["known"], r["default"], r["suggested"], r["reasons"], r["keep"], r["canMark"]), (200, False, False, True, ["old"], False, True))
 
-    def test_not_in_the_library_series_default_from_sonarr_lookup(self):
+    def test_not_in_the_library_series_the_sonarr_lookup_only_suggests(self):
         r = self.w.get("jane", "title?type=tv&tmdb=40&default=1")[1]
-        self.assertEqual((r["known"], r["reasons"], r["keep"]), (False, ["goated"], True))
+        self.assertEqual((r["known"], r["reasons"], r["suggested"], r["keep"]), (False, ["goated"], True, False))
+
+    def test_a_suggested_library_title_is_temporary_and_markable(self):
+        doc = json.loads(self.w.data.read_text())
+        doc["titles"]["movie/10"].update(suggested=True, reasons=["old"])
+        self.w.data.write_text(json.dumps(doc))
+        r = self.w.get("jane", "title?type=movie&tmdb=10")[1]
+        self.assertEqual((r["state"], r["suggested"], r["reasons"], r["canMark"], r["deleteOn"]), ("temporary", True, ["old"], True, "2026-12-30"))
 
     def test_title_page_never_asks_radarr_and_lookups_are_cached(self):
         r = self.w.get("jane", "title?type=movie&tmdb=30")[1]
@@ -165,7 +172,7 @@ class Title(Base):
     def test_lookup_failure_is_temporary_by_default(self):
         self.w.media["movie/31"] = media("movie", 31, [], "2025-01-01")
         r = self.w.get("jane", "title?type=movie&tmdb=31&default=1")[1]
-        self.assertEqual((r["known"], r["default"], r["keep"]), (False, False, False))
+        self.assertEqual((r["known"], r["default"], r["suggested"], r["keep"]), (False, False, False, False))
 
     def test_unreadable_data_file(self):
         self.w.data.write_text("{")
@@ -340,6 +347,16 @@ class Keep(Base):
         r = self.w.get("jane", "title?type=movie&tmdb=10")[1]
         self.assertEqual((r["canMark"], r["markQuota"]), (False, {"used": 5, "max": 5}))
         self.assertEqual(self.w.mark("joe", "movie", 10)[0], 200)
+
+    def test_ticking_a_suggestion_uses_no_weekly_mark(self):
+        full = [{"by": 7, "key": f"movie/{i}", "at": "2026-12-19T10:00:00+01:00"} for i in range(100, 105)]
+        self.w.keep.write_text(json.dumps({"titles": {}, "marked": full}))
+        self.assertEqual(self.w.mark("jane", "movie", 10), (429, {"error": "mark-quota"}), "not suggested: the quota applies")
+        r = self.w.get("jane", "title?type=movie&tmdb=30")[1]
+        self.assertEqual((r["suggested"], r["canMark"], r["markQuota"]), (True, True, {"used": 5, "max": 5}))
+        code, r = self.w.mark("jane", "movie", 30)
+        self.assertEqual((code, r["state"], r["source"]), (200, "keep", "fan"))
+        self.assertEqual(len(json.loads(self.w.keep.read_text())["marked"]), 5, "a suggestion is not logged as a weekly mark")
 
     def test_marks_older_than_seven_days_free_their_slot(self):
         old = [{"by": 7, "key": f"movie/{i}", "at": "2026-12-12T10:00:00+01:00"} for i in range(5)]

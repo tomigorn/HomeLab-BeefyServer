@@ -77,7 +77,8 @@ def build(dn, deps, me, auth, headers, now):
         locked = st["source"] == "protected" or (st["source"] == "default" and st["keep"])
         used = rr.marks_used(store.get("marked"), uid, now)
         out["marks"] = [{"name": m.get("name"), "mine": u == uid} for u, m in sorted(marks.items(), key=lambda x: (str(x[1].get("at") or ""), str(x[1].get("name") or "")))]
-        out["canMark"] = not locked and uid not in marks and act and used < rr.MARK_WEEK_MAX
+        out["suggested"] = bool(e.get("suggested"))
+        out["canMark"] = not locked and uid not in marks and act and (used < rr.MARK_WEEK_MAX or out["suggested"])
         out["canUnmark"] = st["source"] != "protected" and uid in marks
         out["items"] = [de.public(it, me, now) for it in items_by.pop(k, [])]
         why = de.refusal(me, headers, kind, tmdb, e)

@@ -257,17 +257,19 @@ def title_state(dn, deps, me, kind, tmdb, media, today, lookup=True, headers=Non
     out = {"key": k, "entryKey": ek, "known": isinstance(entry, dict), "deleteEnabled": bool(doc.get("deleteEnabled")), "updated": doc.get("updated")}
     if out["known"]:
         out.update({f: entry.get(f) for f in ("imported", "lastPlayed", "anchor", "anchorBy", "ssdUntil", "hddFrom", "tier", "reasons", "default")})
+        out["suggested"] = bool(entry.get("suggested"))
         out.update(card(entry, ov, today, enabled_on(doc)))
     else:
         why = lookup_default(dn, deps, kind, tmdb, media, today, me.get("id")) if lookup else rr.reasons(kind, year_of(media, kind), today.year)
-        out.update(reasons=why, default=bool(why))
-        out.update(card({"default": bool(why), "due": None, "protected": rr.protected(k, [])}, ov, today, None))
+        # since 2026-12-15 the rules only suggest Keep forever: the requester ticks it or not (spec keep-forever-suggestion)
+        out.update(reasons=why, default=False, suggested=bool(why))
+        out.update(card({"default": False, "due": None, "protected": rr.protected(k, [])}, ov, today, None))
     now = now or datetime.datetime.combine(today, datetime.time(12), datetime.timezone.utc)
     uid = me.get("id")
     used = rr.marks_used(store.get("marked"), uid, now)
     out["marks"] = [{"name": m.get("name"), "mine": u == uid} for u, m in sorted(marks.items(), key=lambda x: (str(x[1].get("at") or ""), str(x[1].get("name") or "")))]
     out["markQuota"] = {"used": used, "max": rr.MARK_WEEK_MAX}
-    out["canMark"] = not locked(out) and uid not in marks and may_act(me, headers) and used < rr.MARK_WEEK_MAX
+    out["canMark"] = not locked(out) and uid not in marks and may_act(me, headers) and (used < rr.MARK_WEEK_MAX or out["suggested"])
     out["canUnmark"] = out["source"] != "protected" and uid in marks
     return out
 
@@ -364,7 +366,7 @@ def keep(dn, deps, me, req, auth, today, headers=None, now=None):
                 rec["tvdb"] = tvdb
             store["titles"][k] = rec
             cut = now - datetime.timedelta(days=MARK_LOG_DAYS)
-            store["marked"] = [m for m in store.get("marked") or [] if isinstance(m, dict) and (rr._when(m.get("at")) or cut) > cut] + [{"by": uid, "key": k, "at": at}]
+            store["marked"] = [m for m in store.get("marked") or [] if isinstance(m, dict) and (rr._when(m.get("at")) or cut) > cut] + ([] if before["suggested"] else [{"by": uid, "key": k, "at": at}])
         else:
             for rk, rec in records(store, k, tvdb) + records(store, before["entryKey"], tvdb):
                 ms = {str(u): m for u, m in rr.marks(rec).items() if u != uid}
