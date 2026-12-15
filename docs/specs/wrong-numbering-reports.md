@@ -25,7 +25,7 @@ Status: 🔨 guard live 2026-12-14 (extended 2026-12-15); reports a + c live 202
 1. ✅ Black Clover S02E05–E11 releases blocked and searched again, E12 (not aired) removed from the queue (2026-12-14).
 2. ✅ Guard rules with tests (`tests/test_grab_guard_sonarr.sh` 61, `tests/test_queue_watchdog.py` 170), live run in `movie-sonarr`: Blu-ray and not-aired caught, the correct CR release kept; post-update check `md.sonarr-guard-season`.
 3. ✅ Library scan: no other series hit (Yellowjackets' early streaming releases are correct).
-4. 🔨 Black Clover S02E05–E11: marking failed did not replace them ("existing file meets cutoff: Bluray-1080p"); 2026-12-15 the 7 wrong files moved to Sonarr's recycle bin (`/srv/video/.recyclebin/Black Clover (2017) [tvdbid-331753]/Season 02/`) and searched; check they import.
+4. ✅ Black Clover S02E05–E11: correct Crunchyroll WEB-DL versions imported 2026-12-15 (the 7 wrong files had to go to the recycle bin first: an existing Bluray file "meets cutoff" and blocks every replacement).
 5. ✅ Multi-episode report (a) + limit 5 per day counted per report (c): 53 backend + 9 page tests, Seerr post-update 108/108; real canary login on report.holy-grail.ch in test mode (2026-12-15): tick/untick, Select all/Clear, 3 episodes = 1 report (5 → 4 left), an already reported episode skipped and named, a repeat 409 at no cost; test reports closed.
 6. ✅ Wiki "Report a problem" + What's new 15 December (fastpi).
 7. 📋 Whole-season check (b).
