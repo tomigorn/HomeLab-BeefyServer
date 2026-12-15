@@ -16,7 +16,8 @@ import manual
 
 NOW = time.time
 LOCAL = time.localtime
-DAILY = 2
+DAILY = 5
+MANY_MAX = 50  # episodes in one report (a long anime season)
 NOTE_MAX = 300
 SEARCH_MAX = 20
 BROWSE_PAGE = 50
@@ -82,8 +83,7 @@ def reports(deps):
 
 
 def used_today(deps, user):
-    today = day_of(NOW())
-    return sum(1 for r in reports(deps).values() if (r.get("details") or {}).get("user") == user and day_of(manual.epoch(r.get("firstSeen")) or 0) == today)
+    return reports_today(reports(deps).values(), user, NOW())
 
 
 # ---------- library ----------
@@ -221,42 +221,77 @@ def is_open(r):
 
 
 def create(dn, deps, user, admin, req):
+    """One record per film or episode; several episodes sent together share details.group and count as one report against DAILY."""
     reason, note = req.get("reason"), req.get("note") or ""
     if reason not in REASONS or not isinstance(note, str) or len(note) > NOTE_MAX or reason == "other" and not note.strip():
         raise Refused(400, "bad request")
     app, t = title_of(deps, req.get("ref"))
-    ep = None
+    many = req.get("episodeIds")
+    eps = [None]
     if app == "sonarr":
-        eid = req.get("episodeId")
-        ep = next((e for e in episodes(deps, t) if e["id"] == eid), None) if manual.is_int(eid) else None
-        if ep is None:
+        if many is not None:
+            if "episodeId" in req or not isinstance(many, list) or not 1 <= len(many) <= MANY_MAX or not all(manual.is_int(x) for x in many):
+                raise Refused(400, "bad request")
+            want = list(dict.fromkeys(many))
+        elif manual.is_int(req.get("episodeId")):
+            want = [req["episodeId"]]
+        else:
             raise Refused(400, "bad request")
+        known = {e["id"]: e for e in episodes(deps, t)}
+        if any(i not in known for i in want):
+            raise Refused(400, "bad request")
+        eps = [known[i] for i in want]
+    elif many is not None:
+        raise Refused(400, "bad request")
     now = NOW()
-    item = item_key(app, t["id"], ep and ep["id"])
     with CREATE_LOCK:
         mine = reports(deps)
-        same = next((r for r in mine.values() if is_open(r) and (r.get("details") or {}).get("item") == item), None)
-        if same:
-            raise Refused(409, "already reported", id=same["id"])
-        if not admin and sum(1 for r in mine.values() if (r.get("details") or {}).get("user") == user and day_of(manual.epoch(r.get("firstSeen")) or 0) == day_of(now)) >= DAILY:
+        open_items = {(r.get("details") or {}).get("item"): r["id"] for r in mine.values() if is_open(r)}
+        todo, skipped = [], []
+        for ep in eps:
+            item = item_key(app, t["id"], ep and ep["id"])
+            if item in open_items:
+                skipped.append({"episodeId": ep["id"], "id": open_items[item]} if ep else {"id": open_items[item]})
+            else:
+                todo.append((ep, item))
+        if not todo:
+            raise Refused(409, "already reported", id=skipped[0]["id"])
+        if not admin and reports_today(mine.values(), user, now) >= DAILY:
             raise Refused(429, "limit")
-        ident = f"report|{user}|{manual.ts(now)}|{secrets.token_hex(4)}"
-        pid = manual.pid_of("report", f"{app}:{t['id']}", ident)
-        details = {"reason": "report", "report": reason, "note": note.strip(), "user": user, "item": item, "kind": "movie" if app == "radarr" else "tv",
-                   "problems": []}
-        if ep:
-            details.update(season=ep.get("seasonNumber"), episode=ep.get("episodeNumber"), episodeId=ep["id"], episodeTitle=str(ep.get("title") or "")[:200])
-        rec = {"id": pid, "type": "report", "key": f"{app}:{t['id']}", "ident": ident, "title": str(t.get("title") or "")[:200], "year": t.get("year"),
-               "requesters": [user], "details": details, "firstSeen": manual.ts(now), "lastSeen": manual.ts(now), "resolved": None,
-               "actions": [{"at": manual.ts(now), "user": user, "userId": None, "action": "report", "result": reason + (": " + note.strip() if note.strip() else "")}],
-               "report": {"status": "queued", "result": None}}
+        group = f"g-{manual.ts(now)}-{secrets.token_hex(4)}" if many is not None else None
+        recs = []
+        for ep, item in todo:
+            ident = f"report|{user}|{manual.ts(now)}|{secrets.token_hex(4)}"
+            pid = manual.pid_of("report", f"{app}:{t['id']}", ident)
+            details = {"reason": "report", "report": reason, "note": note.strip(), "user": user, "item": item, "kind": "movie" if app == "radarr" else "tv",
+                       "problems": []}
+            if group:
+                details["group"] = group
+            if ep:
+                details.update(season=ep.get("seasonNumber"), episode=ep.get("episodeNumber"), episodeId=ep["id"], episodeTitle=str(ep.get("title") or "")[:200])
+            recs.append({"id": pid, "type": "report", "key": f"{app}:{t['id']}", "ident": ident, "title": str(t.get("title") or "")[:200], "year": t.get("year"),
+                         "requesters": [user], "details": details, "firstSeen": manual.ts(now), "lastSeen": manual.ts(now), "resolved": None,
+                         "actions": [{"at": manual.ts(now), "user": user, "userId": None, "action": "report", "result": reason + (": " + note.strip() if note.strip() else "")}],
+                         "report": {"status": "queued", "result": None}})
         with manual.STORE_LOCK:
             records = manual.load(deps)
-            records[pid] = rec
+            for rec in recs:
+                records[rec["id"]] = rec
             manual.save(deps, records)
-    print(f"report: {user} {reason} {item} ({rec['title']})", flush=True)
-    KICK(dn, deps, pid)
-    return pid
+    for rec in recs:
+        print(f"report: {user} {reason} {rec['details']['item']} ({rec['title']})", flush=True)
+        KICK(dn, deps, rec["id"])
+    out = {"id": recs[0]["id"]}
+    if many is not None:
+        out.update(ids=[r["id"] for r in recs], skipped=skipped)
+    return out
+
+
+def reports_today(records, user, now):
+    """Reports a user sent today: records sent together (same group) count once."""
+    today = day_of(now)
+    return len({(r.get("details") or {}).get("group") or r.get("id") for r in records
+                if (r.get("details") or {}).get("user") == user and day_of(manual.epoch(r.get("firstSeen")) or 0) == today})
 
 
 # ---------- doing what the reason asks ----------
@@ -636,7 +671,7 @@ def route(dn, deps, user, admin, method, path, q, headers, body):
             raise Refused(400, "bad request") from None
         if not isinstance(req, dict):
             raise Refused(400, "bad request")
-        return {"id": create(dn, deps, user, admin, req)}
+        return create(dn, deps, user, admin, req)
     if method != "GET":
         raise Refused(404, "not found")
     if path == "/api/me":

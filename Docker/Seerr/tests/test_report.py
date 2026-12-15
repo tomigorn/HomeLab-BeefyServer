@@ -160,6 +160,10 @@ def call(w, method, path, headers=None, body=None):
     return status, (json.loads(data) if ctype.startswith("application/json") else data)
 
 
+def several(w, episodes, reason, note="", headers=None):
+    return call(w, "POST", "/api/report", headers, {"ref": "sonarr:5", "reason": reason, "note": note, "episodeIds": episodes})
+
+
 def send(w, ref, reason, episode=None, note="", headers=None):
     body = {"ref": ref, "reason": reason, "note": note}
     if episode is not None:
@@ -182,7 +186,7 @@ class Access(unittest.TestCase):
 
     def test_me(self):
         status, out = call(self.w, "GET", "/api/me")
-        self.assertEqual((status, out["user"], out["admin"], out["left"]), (200, "jane", False, 2))
+        self.assertEqual((status, out["user"], out["admin"], out["left"]), (200, "jane", False, 5))
         self.assertTrue(call(self.w, "GET", "/api/me", hdr(**ADMIN))[1]["admin"])
 
     def test_page_served_and_unknown_404(self):
@@ -303,14 +307,53 @@ class Limits(unittest.TestCase):
         self.w = World()
         report.KICK = lambda dn_, deps, pid: None
 
-    def test_two_per_day(self):
+    def test_five_per_day(self):
         self.assertEqual(send(self.w, "radarr:12", "other", note="the dog barks")[0], 200)
         self.assertEqual(send(self.w, "sonarr:5", "other", episode=501, note="x")[0], 200)
+        self.w.movies.append(dict(self.w.movies[0], id=15, title="Film B", tmdbId=4243))
+        self.w.movies.append(dict(self.w.movies[0], id=16, title="Film C", tmdbId=4244))
+        self.w.movies.append(dict(self.w.movies[0], id=17, title="Film D", tmdbId=4245))
+        report.LIB.clear()
+        for ref in ("radarr:15", "radarr:16", "radarr:17"):
+            self.assertEqual(send(self.w, ref, "other", note="x")[0], 200, ref)
+        self.assertEqual(call(self.w, "GET", "/api/me")[1], {"user": "jane", "admin": False, "left": 0, "daily": 5})
         status, out = send(self.w, "sonarr:5", "other", episode=502, note="x")
         self.assertEqual((status, out["error"]), (429, "limit"))
-        self.assertEqual(call(self.w, "GET", "/api/me")[1]["left"], 0)
         report.NOW = lambda: T + DAY
         self.assertEqual(send(self.w, "sonarr:5", "other", episode=502, note="x")[0], 200)
+
+    def test_several_episodes_are_one_report(self):
+        status, out = several(self.w, [501, 502], "wrong")
+        self.assertEqual(status, 200, out)
+        self.assertEqual((len(out["ids"]), out["skipped"], out["id"]), (2, [], out["ids"][0]))
+        recs = [r for r in report.reports(self.w.deps()).values()]
+        self.assertEqual(sorted(r["details"]["episodeId"] for r in recs), [501, 502], "one record per episode: each tracked on its own")
+        self.assertEqual(len({r["details"]["group"] for r in recs}), 1, "sent together: one group")
+        self.assertEqual(call(self.w, "GET", "/api/me")[1]["left"], 4, "a report of several episodes counts once")
+
+    def test_several_episodes_skip_the_ones_already_reported(self):
+        status, joe = send(self.w, "sonarr:5", "video", episode=502, headers=hdr(user="joe"))
+        status, out = several(self.w, [501, 502, 501], "wrong")
+        self.assertEqual(status, 200, out)
+        self.assertEqual((len(out["ids"]), out["skipped"]), (1, [{"episodeId": 502, "id": joe["id"]}]), "duplicates dropped, the open one skipped")
+        status, out = several(self.w, [501, 502], "wrong")
+        self.assertEqual((status, out["error"]), (409, "already reported"), "every episode already open")
+
+    def test_several_episodes_validation(self):
+        self.assertEqual(several(self.w, [], "wrong")[0], 400)
+        self.assertEqual(several(self.w, [501, "x"], "wrong")[0], 400)
+        self.assertEqual(several(self.w, [501, 503], "wrong")[0], 400, "an episode without a file cannot be reported")
+        self.assertEqual(several(self.w, list(range(1, 52)), "wrong")[0], 400, "at most 50 at once")
+        self.assertEqual(call(self.w, "POST", "/api/report", None, {"ref": "radarr:12", "reason": "wrong", "note": "", "episodeIds": [501]})[0], 400, "films have no episodes")
+        self.assertEqual(call(self.w, "POST", "/api/report", None, {"ref": "sonarr:5", "reason": "wrong", "note": "", "episodeIds": [501], "episodeId": 502})[0], 400, "one or the other")
+
+    def test_limit_counts_reports_not_episodes(self):
+        self.assertEqual(several(self.w, [501, 502], "wrong")[0], 200)
+        self.w.movies.extend(dict(self.w.movies[0], id=i, title=f"Film {i}", tmdbId=5000 + i) for i in (15, 16, 17, 18))
+        report.LIB.clear()
+        for ref in ("radarr:15", "radarr:16", "radarr:17", "radarr:18"):
+            self.assertEqual(send(self.w, ref, "other", note="x")[0], 200, ref)
+        self.assertEqual(send(self.w, "radarr:12", "other", note="x")[0], 429)
 
     def test_admins_unlimited(self):
         for ep in (501, 502):
