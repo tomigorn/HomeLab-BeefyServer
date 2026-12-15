@@ -1,6 +1,6 @@
 # Keep forever: the automatic rules only suggest
 
-Status: 📋 spec OK 2026-12-15 (owner: "as you suggest", all ⭐), not built yet.
+Status: ✅ built and verified 2026-12-15 (owner: "as you suggest", all ⭐).
 
 ## Why
 Today a title that meets the automatic rules (`retention_rules.reasons`: old ≥ 12 y, niche, IMDb ≥ 8.0 with ≥ 25k votes) shows **♾️ Keep forever** ticked and greyed out in the request dialog, and the server keeps it for good. The owner wants the rules to be a suggestion: the requester decides.
@@ -24,11 +24,11 @@ Today a title that meets the automatic rules (`retention_rules.reasons`: old ≥
 - Tests first: `Seerr/tests/test_retention_rules.py`, `test_retention_api.py`, `test_retention_layout.py`, JS tests in `Seerr/tests/js`, `Movie-Downloads/tests/test_retention.py`.
 
 ## Done-list
-1. Tests first for every row above, watched failing, then green.
-2. `retention.py` dry run before/after: no title on the server gains a delete date (count of `kept` unchanged; new suggested titles only for titles not yet kept).
-3. Deploy (`sudo docker restart seerr-download-now`, `docker restart seerr-proxy`), post-update checks for Seerr and Movie-Downloads green; CUSTOMIZATIONS rows updated.
-4. Verifier in the browser with the canary (`streaming-requesters`): request dialog of a suggested title (old film, e.g. a 1990s classic not in the library) shows the box unticked with the hint; ticking works without using a mark; an unsuggested title still uses a mark. Screenshots 1280 and 390 px. Canary stripped and disabled after.
-5. Docs: Seerr README "Storage retention" / "My library", Movie-Downloads README "Storage retention"; wiki on fastpi `Docker/Wiki/site/docs/apps/retention.md` + What's new, `build.sh`; roadmap.
+1. ✅ Tests first, watched failing, then green: Movie-Downloads `test_retention.py` 93, `test_delete_early.py` 36; Seerr `test_retention_api.py` 45, `test_retention_rules.py` 41, `test_my_library.py` 13, `test_delete_early_api.py` 34, JS `retention.test.mjs` 16.
+2. ✅ Dry run with the new code = the last real run: 330 titles, 235 kept, 95 temporary, next would-delete 2027-01-23 (232 stored keeps, all still kept).
+3. ✅ Deployed (restart `seerr-download-now`, `seerr-proxy`); post-update Seerr 108/108, Movie-Downloads 140/141 (the one fail `md.qbit-categories` is an unrelated hand-made qBittorrent category `manual-compare`); CUSTOMIZATIONS updated.
+4. ✅ Verifier as the canary 2026-12-15: Rear Window (1954) box unticked, enabled, "Suggested: released 12 or more years ago, top-rated on IMDb…", ticks; Bad Day (2026) normal text with "5 of 5 marks left"; no request created; screenshots `~/.cache/claude-work/bc-guard/shots/keep-old-{1280,390}.png` on fastpi; canary stripped and disabled.
+5. ✅ Seerr and Movie-Downloads READMEs, wiki retention page + What's new 15 December (fastpi), roadmap.
 
 ## Decisions
 - 2026-12-15 (owner, all ⭐): unticked suggested titles are temporary (deleted after 3 months); titles already kept automatically stay kept; accepting a suggestion does not use a weekly mark.
