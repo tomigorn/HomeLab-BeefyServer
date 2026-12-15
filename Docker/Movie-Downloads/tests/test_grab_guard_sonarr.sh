@@ -71,7 +71,7 @@ printf '<Config>\n  <Port>%s</Port>\n  <UrlBase></UrlBase>\n  <ApiKey>testkey</A
 run() {
   echo "$1" > "$T/state.json"; local title=$2; shift 2
   : > "$T/requests"; rm -rf "$T/events"
-  env -i PATH="$PATH" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" GG_DUBONLY="$T/dub-only.json" sonarr_eventtype=Grab sonarr_series_id=4 \
+  env -i PATH="$PATH" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" GG_DUBONLY="$T/dub-only.json" GG_CAUGHT="$T/caught-run.json" sonarr_eventtype=Grab sonarr_series_id=4 \
     sonarr_release_title="$title" sonarr_download_id=abc "$@" bash "$GUARD" > "$T/out" 2>&1; RC=$?
   grep '^DELETE ' "$T/requests" | cut -d' ' -f2- > "$T/deletes"
   grep '^POST ' "$T/requests" | cut -d' ' -f2- > "$T/posts"
@@ -215,8 +215,22 @@ assert_eq "Blu-ray of a season that started 72 days ago is removed" "$GONE" "$(c
 assert_eq "  log" "series 4: grabbed 'Black.Clover.S02E05.1080p.Blu-Ray.10-Bit.Dual-Audio.TrueHD.x265-iAHD' is a Blu-ray of S02, which started 2026-10-03 (72 days ago, no Blu-ray within 90): removed, blocklisted, searching again" "$(cat "$T/out")"
 num '"x": 0' Black.Clover.S02E05.1080p.BluRay.REMUX.AVC.TrueHD-GRP "sonarr_release_quality=Bluray-1080p Remux" sonarr_release_episodeairdates=2026-10-31
 assert_eq "a Remux counts as Blu-ray" "$GONE" "$(cat "$T/deletes")"
-num '"x": 0' Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31 GG_TODAY=2027-01-02
-assert_eq "Blu-ray 91 days after the season start is kept" "" "$(cat "$T/deletes")"
+S13=$(python3 -c 'import json,datetime as d;b=d.date(2026,10,3);print(json.dumps([{"seasonNumber":2,"episodeNumber":i+1,"airDate":(b+d.timedelta(weeks=i)).isoformat()} for i in range(13)]))')
+run "{$BC, \"episodes\": $S13, \"queue\": $Q}" Black.Clover.S02E05.1080p.Blu-Ray.x265-GRP GG_TODAY=2027-01-02 sonarr_release_seasonnumber=2 sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31
+assert_eq "Blu-ray of a finished 13-episode season, 91 days after its start, is kept" "" "$(cat "$T/deletes")"
+num '"x": 0' Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31 GG_TODAY=2027-01-05
+assert_eq "Blu-ray while the season still airs (E14+ without a date) is removed, also after 90 days" "$GONE" "$(cat "$T/deletes")"
+rm -f "$T/caught.json"
+num '"x": 0' Black.Clover.S02E05.1080p.Blu-Ray.x265-iAHD sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-10-31 sonarr_release_releasegroup=iAHD GG_CAUGHT="$T/caught.json"
+assert_eq "a caught group is remembered per series and season" "4|iAHD|2" "$(jq -r '.[0] | "\(.seriesId)|\(.group)|\(.season)"' "$T/caught.json" 2>/dev/null)"
+FIN=$(python3 -c "import json;print(json.dumps([{\"seasonNumber\":2,\"episodeNumber\":i+1,\"airDate\":\"2026-%02d-01\" % (i%9+1)} for i in range(9)]))")
+run "{$BC, \"episodes\": $FIN, \"queue\": $Q}" Black.Clover.S02E12.1080p.Blu-Ray.x265-iAHD GG_TODAY=2027-06-01 sonarr_release_seasonnumber=2 sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-09-01 sonarr_release_releasegroup=iAHD GG_CAUGHT="$T/caught.json"
+assert_eq "the remembered group stays refused for that season after it ended" "$GONE" "$(cat "$T/deletes")"
+assert_eq "  log" "series 4: grabbed 'Black.Clover.S02E12.1080p.Blu-Ray.x265-iAHD' is from iAHD, caught numbering S02 of this series differently before: removed, blocklisted, searching again" "$(cat "$T/out")"
+run "{$BC, \"episodes\": $FIN, \"queue\": $Q}" Black.Clover.S02E12.1080p.Blu-Ray.x265-OTHER GG_TODAY=2027-06-01 sonarr_release_seasonnumber=2 sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2026-09-01 sonarr_release_releasegroup=OTHER GG_CAUGHT="$T/caught.json"
+assert_eq "another group after the season ended is kept" "" "$(cat "$T/deletes")"
+run "{$BC, \"episodes\": [{\"seasonNumber\": 1, \"airDate\": \"2017-10-03\"}], \"queue\": $Q}" Black.Clover.S01E05.1080p.Blu-Ray.x265-iAHD GG_TODAY=2027-06-01 sonarr_release_seasonnumber=1 sonarr_release_quality=Bluray-1080p sonarr_release_episodeairdates=2017-11-01 sonarr_release_releasegroup=iAHD GG_CAUGHT="$T/caught.json"
+assert_eq "the same group for season 1 is kept (its S01 numbering fits)" "" "$(cat "$T/deletes")"
 num '"full": true' Black.Clover.S02.1080p.WEB.H264-GRP sonarr_release_quality=WEBDL-1080p sonarr_release_episodecount=11 sonarr_release_episodeairdates=2026-10-03,2026-12-12
 assert_eq "whole-season pack while the season still airs is removed" "$GONE" "$(cat "$T/deletes")"
 assert_eq "  log" "series 4: grabbed 'Black.Clover.S02.1080p.WEB.H264-GRP' is a whole-season pack of S02, which is still airing: removed, blocklisted, searching again" "$(cat "$T/out")"
