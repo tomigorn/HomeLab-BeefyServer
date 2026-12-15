@@ -105,6 +105,12 @@ def library(seerr=SEERR):
     return rt.collect(rt.Apis(radarr, sonarr, None), seerr)
 
 
+def stored(lib, today=None):
+    """The kept store as on the server: every title the rules kept until 2026-12-15 (since then they only suggest)."""
+    today = today or TODAY
+    return {t.key: {"since": "2026-12-03", "reasons": rt.today_reasons(t, today)} for t in lib.titles if rt.today_reasons(t, today) and not t.unmapped}
+
+
 def keys(lib):
     return {t.key: t for t in lib.titles}
 
@@ -160,7 +166,8 @@ class Collect(unittest.TestCase):
 
 class Classify(unittest.TestCase):
     def run_it(self, overrides=None, progress=(), collections=(), hot=(), hdd=(100, 10), pending=0, plays=None):
-        return rt.classify(library().titles, overrides or {}, set(collections), set(progress), set(hot), hdd, TODAY, pending, plays or {})
+        lib = library()
+        return rt.classify(lib.titles, overrides or {}, set(collections), set(progress), set(hot), hdd, TODAY, pending, plays or {}, kept=stored(lib))
 
     def test_defaults_by_category(self):
         e = self.run_it()
@@ -353,7 +360,7 @@ class Output(unittest.TestCase):
 
     def test_summary_for_the_morning_metrics(self):
         lib = library()
-        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), datetime.date(2027, 1, 25))
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), datetime.date(2027, 1, 25), kept=stored(lib, datetime.date(2027, 1, 25)))
         s = rt.summary(e, {"movie/1001": True}, datetime.date(2027, 1, 25), None)
         self.assertEqual({k: s[k] for k in ("keep", "temporary", "leaving7d", "next")}, {"keep": 7, "temporary": 2, "leaving7d": 0, "next": "2027-02-09"})
         self.assertEqual(rt.summary(e, {}, datetime.date(2027, 1, 25), None)["leaving7d"], 1)
@@ -452,20 +459,18 @@ class KeptStore(unittest.TestCase):
         self.assertTrue(rt.rr.effective(e["movie/1001"], None, TODAY)["keep"])
         self.assertEqual(e["tv/2001"]["default"], False)
 
-    def test_new_keep_forever_titles_are_stored_once_with_date_and_reasons(self):
+    def test_the_rules_only_suggest(self):
         lib = library()
-        old = {"movie/1002": {"since": "2026-11-20", "reasons": ["old"]}}
-        got = rt.record_kept(lib.titles, old, TODAY)
-        self.assertEqual(got["movie/1002"], {"since": "2026-11-20", "reasons": ["old"]})
-        self.assertEqual(got["movie/1003"], {"since": "2026-12-20", "reasons": ["goated"]})
-        self.assertEqual(set(got), {"movie/1002", "movie/1003", "movie/653", "movie/1005", "movie/1006"})
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), TODAY, kept={})
+        self.assertEqual((e["movie/1003"]["default"], e["movie/1003"]["suggested"], e["movie/1003"]["reasons"]), (False, True, ["goated"]), "rules met, not stored: a suggestion")
+        self.assertFalse(rt.rr.effective(e["movie/1003"], None, TODAY)["keep"], "an unticked suggestion is temporary")
+        self.assertTrue(rt.rr.effective(e["movie/1003"], True, TODAY)["keep"], "ticked (a mark): kept")
+        self.assertEqual(e["tv/2001"]["suggested"], False)
 
-    def test_unmapped_series_are_not_stored(self):
+    def test_a_stored_title_is_no_suggestion(self):
         lib = library()
-        for t in lib.titles:
-            if t.key == "tv/2005":
-                t.year = 1990
-        self.assertNotIn("tv/2005", rt.record_kept(lib.titles, {}, TODAY))
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), TODAY, kept={"movie/1003": {"since": "2026-12-03", "reasons": ["goated"]}})
+        self.assertEqual((e["movie/1003"]["default"], e["movie/1003"]["suggested"]), (True, False))
 
     def test_missing_is_empty_unreadable_is_a_problem(self):
         self.assertEqual(rt.read_kept(self.p), ({}, None))
@@ -484,11 +489,10 @@ class KeptStore(unittest.TestCase):
         pathlib.Path(env["RT_COLLECTIONS"]).write_text(json.dumps({"lists": []}))
         return main_with_fakes(env, list(args))
 
-    def test_dry_run_writes_nothing_a_real_run_stores_the_keys(self):
-        self.run_main("--dry-run")
-        self.assertFalse(self.p.exists())
+    def test_a_real_run_stores_no_new_keys(self):
+        self.p.write_text(json.dumps({"titles": {"movie/1002": {"since": "2026-11-20", "reasons": ["old"]}}}))
         self.run_main()
-        self.assertIn("movie/1003", rt.read_kept(self.p)[0])
+        self.assertEqual(set(rt.read_kept(self.p)[0]), {"movie/1002"}, "since 2026-12-15 the rules only suggest: the store only shrinks by hand")
 
     def test_an_unreadable_store_is_a_problem_and_never_overwritten(self):
         self.p.write_text("{")
@@ -502,7 +506,8 @@ class LeavingMetric(unittest.TestCase):
     TODAY = datetime.date(2027, 1, 25)
 
     def entries(self):
-        e = rt.classify(library().titles, {}, set(), set(), set(), (100, 10), self.TODAY)
+        lib = library()
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), self.TODAY, kept=stored(lib, self.TODAY))
         e["movie/1005"].update(default=False, reasons=[], due="2027-01-28", t='Niche "Film"')
         return e
 
@@ -638,6 +643,9 @@ def main_with_fakes(env, argv, logs=None, **patches):
     saved = {k: getattr(rt, k) for k in fakes if hasattr(rt, k)}
     keyfile = pathlib.Path(env["RT_STATE"], "key")
     keyfile.write_text("k")
+    kept = pathlib.Path(env["RT_STATE"], "retention-kept.json")
+    if not kept.exists():
+        kept.write_text(json.dumps({"titles": stored(lib)}))
     old_env = os.environ.copy()
     os.environ.clear()
     os.environ.update({"RT_JF_KEY": str(keyfile), "RT_SEERR_KEY": str(keyfile), **env})
@@ -736,7 +744,7 @@ class Delete(unittest.TestCase):
     def setUp(self):
         lib = library()
         self.titles = lib.titles
-        self.e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), NIGHT.date())
+        self.e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), NIGHT.date(), kept=stored(lib, NIGHT.date()))
         self.logs = []
 
     def run_it(self, arr=None, switch=ON, n=None, overrides=None, when=NIGHT, **kw):
@@ -957,7 +965,7 @@ class JellyfinLists(unittest.TestCase):
     def test_leaving_soon_and_gone_as_own_list_rows(self):
         lib = library()
         today = datetime.date(2027, 1, 25)
-        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), today)
+        e = rt.classify(lib.titles, {}, set(), set(), set(), (100, 10), today, kept=stored(lib, today))
         gone = [{"key": "movie/1005", "t": "Niche Film", "y": 2022, "at": "2027-01-20"}, {"key": "bad"}]
         doc = rt.jellyfin_lists(e, {}, gone, today, datetime.date(2026, 12, 1))
         rows = {l["id"]: l for l in doc["lists"]}

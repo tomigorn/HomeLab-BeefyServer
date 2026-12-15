@@ -430,18 +430,8 @@ def today_reasons(t, today):
     return rr.reasons(t.kind, t.year, today.year, t.niche_votes, t.rating, t.votes, t.tags, t.profile)
 
 
-def record_kept(titles, kept, today):
-    """The kept store with every title whose default reasons are non-empty today added once (first day, reasons); unmapped series are left out (their key is not sure)."""
-    out = dict(kept)
-    for t in titles:
-        why = today_reasons(t, today)
-        if why and not t.unmapped and t.key not in out:
-            out[t.key] = {"since": today.isoformat(), "reasons": why}
-    return out
-
-
 def read_kept(path):
-    """({key: {since, reasons}}, problem or None): Keep forever by default once reached (owner 2026-12-03). Missing = empty; there but unreadable = a problem (deletion refused)."""
+    """({key: {since, reasons}}, problem or None): titles kept forever by the rules until 2026-12-15 (since then the rules only suggest; owner 2026-12-15: these stay kept). Missing = empty; there but unreadable = a problem (deletion refused)."""
     p = pathlib.Path(path)
     try:
         data = read_json(p)
@@ -459,14 +449,16 @@ def classify(titles, overrides, collections, progress, hot, hdd, today, pending=
     """The clock of a title starts at its import or the last play by anyone, whichever is later (owner 2026-11-16: watching resets it). pending: HDD bytes of our own deletions still in the 7-day recycle bin (counted as free). kept: read_kept, a stored title keeps its stored reasons when today's are empty."""
     entries, anchors = {}, {}
     for t in titles:
-        why = today_reasons(t, today) or list(((kept or {}).get(t.key) or {}).get("reasons") or [])
+        stored = ((kept or {}).get(t.key) or {}).get("reasons")
+        rules = today_reasons(t, today)
+        why = list(stored) if stored else rules
         played = (plays or {}).get(t.key)
         played_on = played.astimezone(TZ).date() if played else None
         anchor = max(t.imported, played_on) if played_on else t.imported
         anchors[t.key] = anchor
         e = {"t": t.title, "y": t.year, "kind": t.kind, **rr.schedule(anchor), "imported": t.imported.isoformat(), "lastPlayed": played_on.isoformat() if played_on else None,
              "anchor": anchor.isoformat(), "anchorBy": "play" if played_on and played_on > t.imported else "import", "watching": t.key in progress,
-             "default": bool(why), "reasons": why,
+             "default": bool(stored), "suggested": bool(rules) and not stored, "reasons": why,
              "protected": rr.protected(t.key, t.tags) or t.unmapped or (t.kind == "tv" and not t.tvdb), "tier": tier(t, hot), "size": t.size, "hddBytes": hdd_bytes(t, hot),
              "postponed": "collection" if t.key in collections else None}
         if t.kind == "tv":
@@ -1006,11 +998,6 @@ def main(argv=None):
     write_atomic(env.get("RT_OUT", "/srv/appdata/indexer-bar/retention.json"), doc)
     if not keep_problem and not lost:
         write_atomic(count_file, {"records": keep_records(overrides)})
-    if not kept_problem:
-        new = record_kept(lib.titles, kept, now.date())
-        if new != kept:
-            write_atomic(kept_file, {"titles": new})
-            say(f"retention: {len(new) - len(kept)} titles newly stored as Keep forever ({len(new)} stored)")
     soon = update_soon(entries, overrides, now.date(), switch.since, read_state(state / "retention-soon.json"))
     write_atomic(state / "retention-soon.json", soon)
     night_file = state / "retention-night.json"
