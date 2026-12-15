@@ -6,9 +6,10 @@
     en: {
       title: "Report a problem", intro: "Something wrong with a film or episode? Report it here and the server replaces it, no admin needed.",
       left: function (n) { return n === 1 ? "You can send 1 more report today." : "You can send " + n + " more reports today."; },
-      noneLeft: "You have used your 2 reports for today. Try again tomorrow.", admin: "Admin: no daily limit, you see every report.",
+      noneLeft: function (n) { return "You have used your " + n + " reports for today. Try again tomorrow."; }, admin: "Admin: no daily limit, you see every report.",
       find: "1. Which film or series?", search: "Search by title", searchBtn: "Search", noHits: "Nothing in the library matches.",
-      change: "Change", season: "Season", episode: "2. Which episode?", pickEpisode: "Pick the episode",
+      change: "Change", season: "Season", episode: "2. Which episodes?", pickEpisode: "Tap one or more episodes.", selectAll: "Select all", selectNone: "Clear",
+      sent: function (n, skipped) { return n + " episode" + (n === 1 ? "" : "s") + " reported, as one report." + (skipped ? " " + skipped + (skipped === 1 ? " was" : " were") + " already reported." : ""); },
       what: "What is wrong?", note: "Note (optional)", noteOther: "Please describe the problem", send: "Send report", sending: "Sending…",
       reasons: {
         start: "Doesn't start / stops", video: "Video glitches (blocks, freezes, artefacts)", audio: "Audio glitches (dropouts, crackle, out of sync)",
@@ -24,16 +25,17 @@
       browse: "Or pick from the library", films: "Films", series: "Series", sort: "Sort by", more: "Show more", noPoster: "No cover", loading: "Loading…",
       sorts: { az: "A–Z", year: "Release year", added: "Recently added", watched: "Recently watched by you" },
       mine: "Your reports", all: "All reports", none: "No reports yet.", back: "← New report", reportedBy: "by",
-      errors: { limit: "You have used your 2 reports for today.", "already reported": "This was already reported — see its status below.", "bad request": "Please check your choice.",
+      errors: { limit: "You have used today's reports.", "already reported": "This was already reported — see its status below.", "bad request": "Please check your choice.",
         forbidden: "Not signed in or no access.", origin: "Please reload the page.", "not in the library": "This title is not in the library.", generic: "Something went wrong. Try again later." },
       fileCheck: "File check", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); }
     },
     de: {
       title: "Problem melden", intro: "Stimmt etwas mit einem Film oder einer Folge nicht? Hier melden, der Server ersetzt die Datei, ohne Admin.",
       left: function (n) { return n === 1 ? "Du kannst heute noch 1 Meldung senden." : "Du kannst heute noch " + n + " Meldungen senden."; },
-      noneLeft: "Du hast deine 2 Meldungen für heute gebraucht. Morgen wieder.", admin: "Admin: kein Tageslimit, du siehst alle Meldungen.",
+      noneLeft: function (n) { return "Du hast deine " + n + " Meldungen für heute gebraucht. Morgen wieder."; }, admin: "Admin: kein Tageslimit, du siehst alle Meldungen.",
       find: "1. Welcher Film, welche Serie?", search: "Nach Titel suchen", searchBtn: "Suchen", noHits: "Nichts in der Bibliothek passt.",
-      change: "Ändern", season: "Staffel", episode: "2. Welche Folge?", pickEpisode: "Folge wählen",
+      change: "Ändern", season: "Staffel", episode: "2. Welche Folgen?", pickEpisode: "Tippe eine oder mehrere Folgen an.", selectAll: "Alle wählen", selectNone: "Keine",
+      sent: function (n, skipped) { return n + (n === 1 ? " Folge" : " Folgen") + " gemeldet, als eine Meldung." + (skipped ? " " + skipped + (skipped === 1 ? " war" : " waren") + " schon gemeldet." : ""); },
       what: "Was ist falsch?", note: "Bemerkung (freiwillig)", noteOther: "Bitte beschreibe das Problem", send: "Meldung senden", sending: "Wird gesendet…",
       reasons: {
         start: "Startet nicht / bricht ab", video: "Bildfehler (Blöcke, Standbild, Artefakte)", audio: "Tonfehler (Aussetzer, Knacken, nicht synchron)",
@@ -49,7 +51,7 @@
       browse: "Oder aus der Bibliothek wählen", films: "Filme", series: "Serien", sort: "Sortieren nach", more: "Mehr anzeigen", noPoster: "Kein Cover", loading: "Lädt…",
       sorts: { az: "A–Z", year: "Erscheinungsjahr", added: "Zuletzt hinzugefügt", watched: "Zuletzt von dir geschaut" },
       mine: "Deine Meldungen", all: "Alle Meldungen", none: "Noch keine Meldungen.", back: "← Neue Meldung", reportedBy: "von",
-      errors: { limit: "Du hast deine 2 Meldungen für heute gebraucht.", "already reported": "Das wurde schon gemeldet — Status siehe unten.", "bad request": "Bitte prüfe deine Auswahl.",
+      errors: { limit: "Du hast die Meldungen für heute gebraucht.", "already reported": "Das wurde schon gemeldet — Status siehe unten.", "bad request": "Bitte prüfe deine Auswahl.",
         forbidden: "Nicht angemeldet oder kein Zugriff.", origin: "Bitte lade die Seite neu.", "not in the library": "Dieser Titel ist nicht in der Bibliothek.", generic: "Etwas ging schief. Später nochmals versuchen." },
       fileCheck: "Dateiprüfung", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); }
     }
@@ -97,8 +99,19 @@
 
   function rowLabel(r) { return String(r.title || "") + (r.year ? " (" + r.year + ")" : ""); }
 
+  function toggle(ids, id) { return ids.indexOf(id) >= 0 ? ids.filter(function (x) { return x !== id; }) : ids.concat([id]); }
+  function reportBody(item, reason, note) {
+    var body = { ref: item.ref, reason: reason, note: note.trim() };
+    if (item.kind === "tv" && item.episodeIds.length === 1) body.episodeId = item.episodeIds[0];
+    else if (item.kind === "tv") body.episodeIds = item.episodeIds.slice();
+    return body;
+  }
+  function sentText(t, n, skipped) { return t.sent(n, skipped); }
+  function limitText(t, daily) { return t.noneLeft(daily); }
+
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { pickLang: pickLang, statusInfo: statusInfo, linkQuery: linkQuery, itemLabel: itemLabel, browseQuery: browseQuery, rowLabel: rowLabel, TEXT: TEXT, REASONS: REASONS };
+    module.exports = { pickLang: pickLang, statusInfo: statusInfo, linkQuery: linkQuery, itemLabel: itemLabel, browseQuery: browseQuery, rowLabel: rowLabel, TEXT: TEXT, REASONS: REASONS,
+      toggle: toggle, reportBody: reportBody, sentText: sentText, limitText: limitText };
     return;
   }
 
@@ -132,8 +145,10 @@
 
   function header() {
     var me = state.me;
-    var info = !me ? "" : me.admin ? t.admin : me.left > 0 ? t.left(me.left) : t.noneLeft;
-    return el("header", {}, [el("h1", { text: "⚠ " + t.title }), el("p", { class: "muted", text: t.intro }), el("p", { class: "muted", "data-left": true, text: info })]);
+    var info = !me ? "" : me.admin ? t.admin : me.left > 0 ? t.left(me.left) : limitText(t, me.daily);
+    var notice = state.notice ? el("p", { class: "status ok", "data-sent": true, role: "status", text: state.notice }) : null;
+    state.notice = null;
+    return el("header", {}, [el("h1", { text: "⚠ " + t.title }), el("p", { class: "muted", text: t.intro }), el("p", { class: "muted", "data-left": true, text: info }), notice]);
   }
 
   function render() {
@@ -145,7 +160,7 @@
     app.appendChild(findCard());
     if (!state.item) app.appendChild(browseCard());
     if (state.item && state.item.kind === "tv") app.appendChild(episodeCard());
-    if (state.item && (state.item.kind === "movie" || state.item.episodeId)) app.appendChild(reasonCard());
+    if (state.item && (state.item.kind === "movie" || state.item.episodeIds.length)) app.appendChild(reasonCard());
     app.appendChild(listCard());
   }
 
@@ -223,7 +238,7 @@
   }
 
   function choose(r, episodeId) {
-    state.item = { ref: r.ref, kind: r.kind, title: r.title, year: r.year, episodeId: episodeId || null };
+    state.item = { ref: r.ref, kind: r.kind, title: r.title, year: r.year, episodeIds: episodeId ? [episodeId] : [] };
     state.seasons = null;
     if (r.kind === "tv") {
       api("/api/episodes?ref=" + encodeURIComponent(r.ref)).then(function (j) { state.seasons = j.seasons; render(); }).catch(function () { state.seasons = []; render(); });
@@ -232,20 +247,25 @@
   }
 
   function episodeCard() {
-    var c = el("section", { class: "card", "data-episodes": true }, [el("h2", { text: t.episode })]);
+    var c = el("section", { class: "card", "data-episodes": true }, [el("h2", { text: t.episode }), el("p", { class: "muted", text: t.pickEpisode })]);
     if (!state.seasons) { c.appendChild(el("p", { class: "muted", text: "…" })); return c; }
-    var chosen = state.item.episodeId;
+    var chosen = state.item.episodeIds;
     var current = null;
-    state.seasons.forEach(function (s) { s.episodes.forEach(function (e) { if (e.id === chosen) current = s.season; }); });
+    state.seasons.forEach(function (s) { s.episodes.forEach(function (e) { if (chosen.indexOf(e.id) >= 0) current = s.season; }); });
+    if (state.item.season != null && !chosen.length) current = state.item.season;
     if (current === null && state.seasons.length) current = state.seasons[0].season;
-    var sel = el("select", { "aria-label": t.season, on: { change: function () { state.item.episodeId = null; state.item.season = Number(sel.value); render(); } } });
-    if (state.item.season != null && !chosen) current = state.item.season;
+    var sel = el("select", { "aria-label": t.season, on: { change: function () { state.item.episodeIds = []; state.item.season = Number(sel.value); render(); } } });
     state.seasons.forEach(function (s) { sel.appendChild(el("option", { value: String(s.season), selected: s.season === current, text: t.season + " " + s.season })); });
-    c.appendChild(sel);
+    var eps = (state.seasons.filter(function (s) { return s.season === current; })[0] || { episodes: [] }).episodes;
+    var all = eps.length && eps.every(function (e) { return chosen.indexOf(e.id) >= 0; });
+    var bulk = el("button", { type: "button", class: "plain", "data-select-all": true, text: all ? t.selectNone : t.selectAll, on: { click: function () {
+      state.item.episodeIds = all ? [] : eps.map(function (e) { return e.id; }); state.item.season = current; render(); } } });
+    c.appendChild(el("div", { class: "row" }, [sel, bulk]));
     var list = el("ul", { class: "pick" });
-    (state.seasons.filter(function (s) { return s.season === current; })[0] || { episodes: [] }).episodes.forEach(function (e) {
-      list.appendChild(el("li", {}, [el("button", { type: "button", "aria-pressed": e.id === chosen ? "true" : "false",
-        on: { click: function () { state.item.episodeId = e.id; state.item.season = current; render(); } }, text: t.ep(current, e.episode) + (e.title ? " · " + e.title : "") })]));
+    eps.forEach(function (e) {
+      list.appendChild(el("li", {}, [el("button", { type: "button", "aria-pressed": chosen.indexOf(e.id) >= 0 ? "true" : "false",
+        on: { click: function () { state.item.episodeIds = toggle(state.item.episodeIds, e.id); state.item.season = current; render(); } },
+        text: (chosen.indexOf(e.id) >= 0 ? "☑ " : "☐ ") + t.ep(current, e.episode) + (e.title ? " · " + e.title : "") })]));
     });
     c.appendChild(list);
     return c;
@@ -275,11 +295,12 @@
       ev.preventDefault();
       send.disabled = true;
       send.textContent = t.sending;
-      var body = { ref: state.item.ref, reason: state.reason, note: note.value.trim() };
-      if (state.item.kind === "tv") body.episodeId = state.item.episodeId;
-      api("/api/report", body).then(function (j) {
-        state.item = null; state.reason = null;
-        location.hash = "#r=" + j.id;
+      api("/api/report", reportBody(state.item, state.reason, note.value)).then(function (j) {
+        state.item = null; state.reason = null; state.seasons = null;
+        if (!j.ids) { location.hash = "#r=" + j.id; return; }
+        state.notice = sentText(t, j.ids.length, j.skipped.length);
+        api("/api/me").then(function (me) { state.me = me; render(); }).catch(render);
+        window.scrollTo(0, 0);
       }).catch(function (e) {
         msg.textContent = errText(e);
         if (e.data && e.data.id) msg.appendChild(el("a", { href: "#r=" + e.data.id, text: " →" }));

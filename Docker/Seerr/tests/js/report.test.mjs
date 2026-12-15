@@ -50,3 +50,25 @@ test("browse list: query, row text, every sort and label in both languages", () 
   }
   assert.deepEqual(Object.keys(TEXT.de).sort(), Object.keys(TEXT.en).sort());
 });
+
+const { toggle, reportBody, sentText, limitText } = createRequire(import.meta.url)("../../download-now/report-www/report.js");
+
+test("several episodes: tick and untick", () => {
+  assert.deepEqual(toggle([], 7), [7]);
+  assert.deepEqual(toggle([7, 3], 5), [7, 3, 5]);
+  assert.deepEqual(toggle([7, 3, 5], 3), [7, 5]);
+});
+
+test("report body: one episode as before, several as a list, films without", () => {
+  assert.deepEqual(reportBody({ ref: "radarr:12", kind: "movie", episodeIds: [] }, "video", " x "), { ref: "radarr:12", reason: "video", note: "x" });
+  assert.deepEqual(reportBody({ ref: "sonarr:5", kind: "tv", episodeIds: [501] }, "wrong", ""), { ref: "sonarr:5", reason: "wrong", note: "", episodeId: 501 });
+  assert.deepEqual(reportBody({ ref: "sonarr:5", kind: "tv", episodeIds: [501, 502] }, "wrong", ""), { ref: "sonarr:5", reason: "wrong", note: "", episodeIds: [501, 502] });
+});
+
+test("sent note and daily limit in both languages, with the server's number", () => {
+  assert.equal(sentText(TEXT.en, 3, 0), "3 episodes reported, as one report.");
+  assert.equal(sentText(TEXT.en, 2, 1), "2 episodes reported, as one report. 1 was already reported.");
+  assert.equal(sentText(TEXT.de, 3, 2), "3 Folgen gemeldet, als eine Meldung. 2 waren schon gemeldet.");
+  assert.equal(limitText(TEXT.en, 5), "You have used your 5 reports for today. Try again tomorrow.");
+  assert.equal(limitText(TEXT.de, 5), "Du hast deine 5 Meldungen für heute gebraucht. Morgen wieder.");
+});
