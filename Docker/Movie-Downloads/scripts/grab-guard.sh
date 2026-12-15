@@ -18,6 +18,7 @@ WAIT=${GG_WAIT:-300}
 RULE=${GG_YEAR_RULE:-$(dirname "$0")/guard-year.jq}
 SIZE_RULE=${GG_SIZE_RULE:-$(dirname "$0")/guard-size.jq}
 SEASON_RULE=${GG_SEASON_RULE:-$(dirname "$0")/guard-season.jq}
+CAUGHT=${GG_CAUGHT:-/config/numbering-caught.json}
 LOG=${GG_LOG:-/config/grab-guard.log}
 EVENTS=${GG_EVENTS:-/config/guard-events}
 DUBONLY=${GG_DUBONLY:-/config/dub-only.json}
@@ -68,9 +69,18 @@ fits() {
 # Sonarr: why the release's season numbering cannot be the series' own (guard-season.jq), empty when it fits or the season is unknown.
 numbering() {
   [ -n "${sonarr_release_seasonnumber:-}" ] || return 0
-  jq -n --arg today "${GG_TODAY:-$(date +%F)}" --argjson season "$sonarr_release_seasonnumber" --arg q "$quality" --argjson full "$full" \
-    --argjson rel "$(printf '%s' "${sonarr_release_episodeairdates:-}" | jq -Rc 'split(",")')" --argjson eps "$seps" \
-    '{today: $today, season: $season, quality: $q, full: $full, rel: $rel, eps: $eps}' | jq -r -f "$SEASON_RULE" | jq -r '.why // empty'
+  local group=${sonarr_release_releasegroup:-} caught=false why
+  [ -n "$group" ] && caught=$(jq --argjson id "$id" --argjson s "$sonarr_release_seasonnumber" --arg g "$group" \
+    'any(.[]; .seriesId == $id and .season == $s and (.group | ascii_downcase) == ($g | ascii_downcase))' "$CAUGHT" 2>/dev/null) || caught=false
+  why=$(jq -n --arg today "${GG_TODAY:-$(date +%F)}" --argjson season "$sonarr_release_seasonnumber" --arg q "$quality" --argjson full "$full" \
+    --argjson rel "$(printf '%s' "${sonarr_release_episodeairdates:-}" | jq -Rc 'split(",")')" --argjson eps "$seps" --arg group "$group" --argjson caught "${caught:-false}" \
+    '{today: $today, season: $season, quality: $q, full: $full, rel: $rel, eps: $eps, group: $group, caught: $caught}' | jq -r -f "$SEASON_RULE" | jq -r '.why // empty')
+  # remember the group for this series and season: the next one of the same pack is refused after the date rules stop applying
+  if [ -n "$why" ] && [ -n "$group" ] && [ "$caught" != true ]; then
+    ( umask 002; { cat "$CAUGHT" 2>/dev/null || echo '[]'; } | jq --argjson id "$id" --argjson s "$sonarr_release_seasonnumber" --arg g "$group" --arg t "$title" --arg at "$(date +%F)" \
+      'if any(.[]; .seriesId == $id and .season == $s and .group == $g) then . else . + [{seriesId: $id, season: $s, group: $g, example: $t, at: $at}] end' > "$CAUGHT.tmp" && mv "$CAUGHT.tmp" "$CAUGHT" ) || true
+  fi
+  printf '%s' "$why"
 }
 # The exact release title, the same title id and at least two listed languages, younger than 30 days; no list or an unreadable one = no match.
 dub=$(jq -c --arg t "$title" --argjson id "$tid" --argjson min "$(( $(date +%s) - 30 * 86400 ))" \
