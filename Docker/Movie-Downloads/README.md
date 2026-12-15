@@ -270,13 +270,13 @@ Spec `docs/working/specs/2026-11-15-storage-retention-design.md` (owner 2026-11-
 | postponed | in a household collection (Seerr **Collections**): at most 30 days, then deleted anyway (spec) |
 | switched on | the date shown is never earlier than switch-on + 14 days (grace for the existing library) |
 
-| Keep forever by default (`../Seerr/download-now/retention_rules.py`) | Rule |
+| Keep forever suggested (`../Seerr/download-now/retention_rules.py`; until 2026-12-15 kept automatically, since then only suggested in Seerr: `suggested` in `retention.json`) | Rule |
 |---|---|
 | old | released ≥ 12 years ago (year, same as the old-or-niche hook) |
 | niche | the hook's niche rule (≥ 2 years old and < 100 TMDB votes film / < 1000 votes series), tag `audio-swiss-german`, or the older-versions / Swiss German profile on a title that is not old. Rare languages: not detectable yet |
 | goated | IMDb ≥ 8.0 with ≥ 25 000 votes (Radarr `ratings.imdb`; series: Sonarr `ratings`) |
-| stays once reached | a title whose default reasons were met once stays Keep forever with those reasons, even if they vanish later (e.g. the IMDb rating drops; owner 2026-12-03): `~/.local/state/movie-downloads/retention-kept.json` (key → first day, reasons), written by every non-dry run |
-| never deleted | Keep forever (default, can't be switched off; or someone's ⭐ fan-favourite mark in Seerr; both still move SSD → HDD), the test film Nosferatu (TMDB 653, tag `keep-test`), a series without a Seerr media row (unmapped) |
+| stored before 2026-12-15 | the 232 titles the rules had kept stay Keep forever (`default` in `retention.json`): `~/.local/state/movie-downloads/retention-kept.json` (key → first day, reasons); since 2026-12-15 nothing is added (owner: the rules only suggest) |
+| never deleted | Keep forever (stored before 2026-12-15, can't be switched off; or someone's ⭐ fan-favourite mark in Seerr; both still move SSD → HDD), the test film Nosferatu (TMDB 653, tag `keep-test`), a series without a Seerr media row (unmapped) |
 | choice | Seerr ⭐ fan-favourite marks (`../Seerr/README.md` "My library"), stored in `/srv/appdata/seerr-retention/keep.json` (`keep` = any mark; a series with its TVDB id too); an old "Let it leave" record (`keep: false`) no longer frees an automatic Keep forever title |
 | ids | films by TMDB id; series by Seerr's TMDB id, mapped from Sonarr through Seerr's media rows (`externalServiceId`, else TVDB id): Sonarr and Seerr can disagree on a series' TMDB id (seen 2026-11-16: 319013 vs 312697). Protected (never temporary): a series without a TVDB id, without a Seerr row, matched by a row whose Sonarr id and TVDB id disagree, whose Sonarr or TVDB id is claimed by two rows, or that shares its key with another series. Two choices for one series under different ids: keep wins |
 
