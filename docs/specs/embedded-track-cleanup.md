@@ -1,6 +1,6 @@
 # Embedded tracks: only the languages we use
 
-Status: 📋 spec for the owner's OK (2026-12-16, extended the same day: language and sync check by reading the subtitle, on every download), not built.
+Status: 📋 spec OK 2026-12-16 (incl. language and sync check on every download), not built yet.
 
 ## Why
 - Streaming releases carry every language: 20–30 subtitle tracks and up to 29 audio tracks per episode (Vox Machina, Clone Wars, The Boys, Invincible, Ted Lasso, …). Jellyfin lists every track in the file and cannot hide any.
@@ -36,4 +36,5 @@ Status: 📋 spec for the owner's OK (2026-12-16, extended the same day: languag
 - Backup 30 days or forever (PGS backups are forever, ~11.5 MB disk space per subtitle track; audio tracks are 100–700 MB each)? ⭐ 30 days, audio is large.
 
 ## Decisions
+- 2026-12-16 owner: spec OK. Open questions above (German forced/SDH, backup 30 days, sync threshold) not answered yet: the build asks them first.
 - 2026-12-16 (owner): clean embedded subtitles and audio to English, German and the original (plus per-title choices) with a backup; Jellyfin preferred subtitle language English for every user (done); Wonder Man replaced, QHstudIo blocked (done).
