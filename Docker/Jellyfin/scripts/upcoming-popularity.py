@@ -39,19 +39,24 @@ def release_date(entry, today):
     return entry["inCinemas"][:10] if entry.get("inCinemas") else None
 
 
+def coming(entry):
+    """The web row's rule (the plugin's Upcoming sections): monitored and not downloaded yet."""
+    return entry.get("monitored", True) and not entry.get("hasFile")
+
+
 def titles(episodes, movies, today=None):
-    """{key: (kind, TMDB id, TVDB id, IMDb id, date, (season, episode) | None)} for the calendar entries; one per series (its first episode)."""
+    """{key: (kind, TMDB id, TVDB id, IMDb id, date, (season, episode) | None)} for the calendar entries still coming (coming()); one per series (its first episode)."""
     today = today or datetime.date.today()
     out = {}
     for e in episodes or []:
         s = e.get("series") or {}
-        if e.get("seriesId") and s.get("tmdbId"):
+        if e.get("seriesId") and s.get("tmdbId") and coming(e):
             key, date = f"s:{e['seriesId']}", release_date(e, today)
             if key not in out or (date and (not out[key][4] or date < out[key][4])):
                 ep = (e["seasonNumber"], e.get("episodeNumber")) if isinstance(e.get("seasonNumber"), int) else None
                 out[key] = ("tv", s["tmdbId"], s.get("tvdbId"), s.get("imdbId"), date, ep)
     for m in movies or []:
-        if m.get("id") and m.get("tmdbId"):
+        if m.get("id") and m.get("tmdbId") and coming(m):
             out[f"m:{m['id']}"] = ("movie", m["tmdbId"], None, m.get("imdbId"), release_date(m, today), None)
     return out
 
