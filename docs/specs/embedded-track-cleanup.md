@@ -1,6 +1,6 @@
 # Embedded tracks: only the languages we use
 
-Status: 📋 spec for the owner's OK (2026-12-16), not built.
+Status: 📋 spec for the owner's OK (2026-12-16, extended the same day: language and sync check by reading the subtitle, on every download), not built.
 
 ## Why
 - Streaming releases carry every language: 20–30 subtitle tracks and up to 29 audio tracks per episode (Vox Machina, Clone Wars, The Boys, Invincible, Ted Lasso, …). Jellyfin lists every track in the file and cannot hide any.
@@ -18,6 +18,9 @@ Status: 📋 spec for the owner's OK (2026-12-16), not built.
 | Backup | removed tracks + the original track list per file in `/srv/appdata/track-cleanup/backup/<path>/` (like `pgs-subtitles`), kept 30 days; `restore FILE…` puts them back |
 | When | night job in a free slot of the night schedule, idle priority, only files with tracks to drop, a per-night limit; new downloads after import |
 | Order with PGS job | after `pgs-subtitles` (OCR first, then the language cleanup) |
+| Language check (owner 2026-12-16) | every kept text subtitle is read (language detection on its lines), embedded and external; a track whose text is another language than its tag is re-tagged or, if not a wanted language, dropped; picture subtitles after the PGS OCR |
+| Sync check (owner 2026-12-16) | every kept subtitle is checked against the picture/audio timing (ffsubsync offset estimate); off by more than a threshold → re-synced (Bazarr already syncs its own downloads) or reported |
+| On download (owner 2026-12-16) | all of the above runs automatically right after import, not only in the night pass over the old library |
 
 ## Done-list
 1. Tests first: keep/drop rules per track (language, forced, hi, commentary, original, `subs-`/`audio-` tags), names, flags, never the last audio, MP4 → MKV.
@@ -27,6 +30,8 @@ Status: 📋 spec for the owner's OK (2026-12-16), not built.
 5. Wiki "Audio & subtitles": fewer tracks, which ones stay.
 
 ## Open questions
+- Language detection tool: a small offline detector over the subtitle text (no cloud). Which one, and its accuracy on short lines, is the first research step of the build.
+- Sync threshold: re-sync above ±0.5 s? ⭐ yes, report above ±5 s instead of guessing.
 - Keep German forced/hi tracks when German is not the original and nobody asked for German? ⭐ yes (household language).
 - Backup 30 days or forever (PGS backups are forever, ~11.5 MB disk space per subtitle track; audio tracks are 100–700 MB each)? ⭐ 30 days, audio is large.
 
