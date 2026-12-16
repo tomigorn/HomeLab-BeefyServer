@@ -42,6 +42,7 @@ fastpi pulls from beefy at 04:02-04:20 (never wakes it: `fetch_nowake`).
 | 22:05 | Jellyfin Intro Skipper analysis (only when beefy is awake; new episodes only) |
 | 22:10 | own conversions: `upscale.timer` (only when beefy is awake; 2160p upscale of queued MPEG-2/VC-1/XviD/WMV/interlaced titles, one at a time, none that would end after 06:00; holds beefy awake while it runs; `Docker/Movie-Downloads/README.md` "Own conversions") |
 | 22:15-01:45 | PGS subtitles (`Docker/Movie-Downloads/README.md` "PGS subtitles"): **timer off until the owner arms it**; OCR of picture subtitles to SRT + remux, one file at a time, no file whose estimate ends after 01:45 (before chapters 01:55), skipped while upscale runs, lowest priority, holds beefy awake while it runs; needs fastpi's 22:10 wake (fastpi repo, `Docker/Beefy-Waker`) |
+| 22:16-01:50 | Embedded track cleanup (`Docker/Movie-Downloads/README.md` "Embedded tracks"): **timer off until the owner arms it**; removes embedded audio/subtitle tracks outside the wanted languages, one SSD file at a time, at most 40 a night, no file whose estimate ends after 01:50; waits for a running PGS run (OCR first), skipped while upscale runs, lowest priority, holds beefy awake while it runs; runs only when beefy is awake at 22:16 |
 | 22:20 | Jellyfin popular lists and region rows (only when beefy is awake; Netflix publishes on Tuesday evening) |
 | boot, every 2 min | `night-downloads.timer`: low tariff (22:00-06:00, all Sunday): one night download per client at a time, FIFO; after 06:00 (not Sunday) pauses night items still downloading unless ETA < 15 min, they resume the next night |
 
@@ -54,6 +55,7 @@ Details: `Docker/Movie-Downloads/README.md` "Can wait: downloads at night".
 | Seerr jobs | `Docker/Seerr/scripts/night-jobs.py` (API, persisted in Seerr's settings) | Seerr README |
 | Jellyfin tasks | `Docker/Jellyfin/scripts/night-tasks.py` | Jellyfin README |
 | original-audio | Radarr/Sonarr Connect script on import/upgrade + 04:20 sweep | Movie-Downloads README |
+| track-cleanup on import | same Connect script (queue `track-cleanup.queue`) → `track-cleanup-import.path`, after the ClamAV scan | Movie-Downloads README "Embedded tracks" |
 | snap refresh | `snap set system refresh.timer=04:30-04:44` (install.sh) | - |
 | anacron | `anacron.service` disabled (boot start would run `cron.daily` at once); the timer runs it 04:30 | - |
 
@@ -68,6 +70,6 @@ Details: `Docker/Movie-Downloads/README.md` "Can wait: downloads at night".
 | `snap.firmware-updater.firmware-notifier.timer` (user, masked) | desktop notifier |
 | `pro config set apt_news=false` | ads in `apt upgrade` |
 
-Kept on purpose: the live pollers (`upscale-detect.path` on new imports, `request-tags`, `night-downloads`, `clear-data-wipe`, `indexer-usage`, `hdd-spinstate`, `queue-watchdog`, `sysstat-collect`, `jellyfin-user-defaults`, `request-state` 15 s, `media-metrics` 5 min (library sizes hourly, from the Radarr/Sonarr DB), `waiting-files` 15 min (files waiting for chapters and PGS, read by fastpi's night-job wakes), `retention` 30 min, `floppy-abs-push` 15 min, `smart-exporter` 30 min, never spins up a parked HDD) run only while beefy is awake and never wake it. `snapd.snap-repair` (snapd default 05/11/17/23 h, only while awake) is left as shipped. Radarr/Sonarr internal tasks and Bazarr's scheduler have fixed intervals and stay.
+Kept on purpose: the live pollers (`upscale-detect.path` on new imports, `request-tags`, `night-downloads`, `clear-data-wipe`, `indexer-usage`, `hdd-spinstate`, `queue-watchdog`, `sysstat-collect`, `jellyfin-user-defaults`, `request-state` 15 s, `media-metrics` 5 min (library sizes hourly, from the Radarr/Sonarr DB), `waiting-files` 15 min (files waiting for chapters and PGS, read by fastpi's night-job wakes), `track-cleanup-import.path` (new imports), `retention` 30 min, `floppy-abs-push` 15 min, `smart-exporter` 30 min, never spins up a parked HDD) run only while beefy is awake and never wake it. `snapd.snap-repair` (snapd default 05/11/17/23 h, only while awake) is left as shipped. Radarr/Sonarr internal tasks and Bazarr's scheduler have fixed intervals and stay.
 
 Floppy snapshots its SQLite itself at 04:20 inside the container (no systemd timer).
