@@ -1,0 +1,33 @@
+[Unit]
+Description=Rebuild Floppy Discover for users whose library changed, fill missing covers
+Documentation=file:///home/buntu/Projects/Docker/Floppy/README.md
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root only for docker exec into floppy; runs the root-owned copy in /usr/local/lib/floppy-discover-refresh (README "Discover refresh"), never the buntu-writable repo files.
+ExecStart=/usr/bin/python3 -I /usr/local/lib/floppy-discover-refresh/discover-refresh.py run
+StateDirectory=floppy-discover-refresh
+StateDirectoryMode=0700
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077
+MemoryMax=256M
