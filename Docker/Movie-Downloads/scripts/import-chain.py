@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Import chain (docs/specs/import-chain.md): right after track cleanup, per imported file: Intro Skipper analyses the file's season (a film: the film), chapters are written for that one file from the fresh markers, then Jellyfin refreshes the item. The night runs (Intro Skipper 22:05/04:13, chapters 01:55/04:47) stay as catch-up.
 Intro Skipper 12.0.8.0 API (VisualizationController, elevated): POST /Intros/ScanSeason/{seriesId}/{seasonId} (a film: its id twice) queues a manual scan of that season only (its automatic segments and cache are erased first, user segments kept), GET /Intros/ScanStatus/{seasonId} -> isQueued false once it ran; the segments then reach Jellyfin's MediaSegments through the plugin's projection worker.
-Skips: the test film Nosferatu. Several files of one season in a batch: one scan.
+Skips: the test film Nosferatu. A season pack arrives file by file (each after its ClamAV scan): its files are held while more of that folder wait in track cleanup (max 60 min), then one scan.
 Usage: scripts/import-chain.py --queue     the files track cleanup handed on (/srv/appdata/import-chain/queue), until the queue is empty
        scripts/import-chain.py FILE...     single files (root, host paths under /srv/video/media); one JSON line per file"""
 import importlib.util
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -24,6 +25,10 @@ SCAN_TIMEOUT = 3600  # a long season on a busy night
 SCAN_STEP = 10
 SEGMENT_WAIT = 120   # plugin rows -> Jellyfin MediaSegments (projection worker)
 SEGMENT_STEP = 5
+HOLD_MAX = 3600      # a season whose files are still in track cleanup waits at most this long for its one scan
+HOLD_STEP = 60
+DATA_HOST = os.environ.get("IC_DATA_HOST", "/srv/video")
+TC_DIRS = [pathlib.Path(d) for d in os.environ.get("IC_TC_DIRS", "/srv/appdata/radarr /srv/appdata/sonarr").split()]
 
 
 def _load(name, file):
@@ -150,6 +155,38 @@ def run(paths, deps):
     return [out[p] for p in dict.fromkeys(paths)]
 
 
+def pending_dirs(dirs=None):
+    """Folders (a season, a film) with files still waiting in track cleanup (its queue, claimed batch and ClamAV wait file): their season gets its scan after the last file."""
+    out = set()
+    for d in TC_DIRS if dirs is None else dirs:
+        for name in ("track-cleanup.queue", "track-cleanup.queue.work", "track-cleanup.wait"):
+            try:
+                text = (pathlib.Path(d) / name).read_text()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 2 and parts[1].startswith("/data/"):
+                    out.add(os.path.dirname(DATA_HOST + parts[1][len("/data"):]))
+    return out
+
+
+def track_cleanup_running():
+    return subprocess.run(["systemctl", "is-active", "--quiet", "track-cleanup-import.service"]).returncode == 0
+
+
+def split_ready(paths, first_seen, now, pending, cleaning):
+    """(ready, held): a folder is held while track cleanup runs or still has files of it waiting, at most HOLD_MAX from its first file."""
+    folders = {}
+    for p in paths:
+        folders.setdefault(os.path.dirname(p), []).append(p)
+    ready, held = [], []
+    for folder, files in folders.items():
+        waited = now - min(first_seen[p] for p in files)
+        (held if (cleaning or folder in pending) and waited < HOLD_MAX else ready).extend(files)
+    return [p for p in paths if p in ready], [p for p in paths if p in held]
+
+
 def claim(queue):
     """Takes the queue (renamed first, so track cleanup can keep appending) and returns its unique paths under the media tree, in order."""
     queue = pathlib.Path(queue)
@@ -205,12 +242,26 @@ def main(argv):
         print(__doc__)
         return 0
     if "--queue" in argv:
-        rc = 0
+        rc, held, first, told = 0, [], {}, set()
         while True:
-            paths = claim(QUEUE)
-            if not paths:
+            now = time.time()
+            for p in claim(QUEUE):
+                first.setdefault(p, now)
+                if p not in held:
+                    held.append(p)
+            if not held:
                 return rc
-            rc |= log(run(paths, live_deps()))
+            ready, held = split_ready(held, first, now, pending_dirs(), track_cleanup_running())
+            for p in held:
+                if os.path.dirname(p) not in told:
+                    told.add(os.path.dirname(p))
+                    print(json.dumps({"folder": os.path.dirname(p), "hold": "more files of it still in track cleanup, one scan after the last"}, ensure_ascii=False), flush=True)
+            if ready:
+                rc |= log(run(ready, live_deps()))
+                for p in ready:
+                    first.pop(p, None)
+            elif held:
+                time.sleep(HOLD_STEP)
     files = [a for a in argv if not a.startswith("--")]
     if not files:
         print(__doc__, file=sys.stderr)

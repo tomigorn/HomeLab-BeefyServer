@@ -184,6 +184,40 @@ class Chain(unittest.TestCase):
         self.assertIn("seconds", out[0])
 
 
+class SeasonHold(unittest.TestCase):
+    """A season pack arrives file by file (each after its ClamAV scan): its season is scanned once, after the last file."""
+    S1 = f"{MEDIA}/tv/Show (2015) [tvdbid-1]/Season 01"
+
+    def test_pending_dirs_from_track_cleanups_queue_wait_and_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            son, rad = pathlib.Path(d) / "sonarr", pathlib.Path(d) / "radarr"
+            son.mkdir()
+            rad.mkdir()
+            (son / "track-cleanup.wait").write_text("7\t/data/media/tv/Show (2015) [tvdbid-1]/Season 01/e05.mkv\t1700000000\n")
+            (son / "track-cleanup.queue").write_text("7\t/data/media/tv/Other [tvdbid-2]/Season 02/e01.mkv\n\nbad line\n")
+            (rad / "track-cleanup.queue.work").write_text("3\t/data/media/movies/Film (1925) [tmdbid-643]/f.mkv\n")
+            self.assertEqual(ic.pending_dirs([son, rad]), {self.S1, f"{MEDIA}/tv/Other [tvdbid-2]/Season 02", f"{MEDIA}/movies/Film (1925) [tmdbid-643]"})
+
+    def test_file_held_while_its_season_has_files_waiting(self):
+        a, b = f"{self.S1}/e03.mkv", f"{MEDIA}/tv/Other/Season 01/e01.mkv"
+        ready, held = ic.split_ready([a, b], {a: 0, b: 0}, 30, {self.S1}, False)
+        self.assertEqual((ready, held), ([b], [a]))
+
+    def test_held_no_longer_than_the_limit(self):
+        a = f"{self.S1}/e03.mkv"
+        self.assertEqual(ic.split_ready([a], {a: 0}, ic.HOLD_MAX, {self.S1}, False), ([a], []))
+
+    def test_everything_waits_while_track_cleanup_runs(self):
+        a = f"{MEDIA}/tv/Other/Season 01/e01.mkv"
+        self.assertEqual(ic.split_ready([a], {a: 0}, 30, set(), True), ([], [a]))
+
+    def test_one_held_file_holds_its_whole_season(self):
+        a, b = f"{self.S1}/e03.mkv", f"{self.S1}/e04.mkv"
+        first = {a: 0, b: ic.HOLD_MAX}
+        self.assertEqual(ic.split_ready([a, b], first, ic.HOLD_MAX + 1, {self.S1}, False), ([a, b], []))
+        self.assertEqual(ic.split_ready([a, b], {a: 10, b: 10}, 20, {self.S1}, False), ([], [a, b]))
+
+
 class Queue(unittest.TestCase):
     def test_claim_unique_paths_in_order_and_takes_the_file(self):
         with tempfile.TemporaryDirectory() as d:
