@@ -834,5 +834,71 @@ class TestRunFailsClosed(unittest.TestCase):
         self.assertIsNone(biw._run(["/nonexistent/probe"]))
 
 
+class TestArrSearch(unittest.TestCase):
+    NOW = 1765965600  # 2025-12-17T10:00:00Z
+
+    def cmd(self, name, status, started="2025-12-17T09:30:00.1234567Z", queued="2025-12-17T09:29:59.9Z"):
+        c = {"name": name, "status": status, "queued": queued}
+        if started:
+            c["started"] = started
+        return c
+
+    def test_running_series_search_holds(self):
+        self.assertTrue(biw.arr_search_busy([self.cmd("SeriesSearch", "started")], self.NOW, 4 * 3600))
+
+    def test_queued_search_holds(self):
+        self.assertTrue(biw.arr_search_busy([self.cmd("EpisodeSearch", "queued", started=None)], self.NOW, 4 * 3600))
+
+    def test_finished_searches_do_not_hold(self):
+        cmds = [self.cmd("SeriesSearch", s) for s in ("completed", "failed", "aborted", "cancelled", "orphaned")]
+        self.assertFalse(biw.arr_search_busy(cmds, self.NOW, 4 * 3600))
+
+    def test_other_commands_do_not_hold(self):
+        cmds = [self.cmd(n, "started") for n in ("RssSync", "RefreshMonitoredDownloads", "ManualImport", "Housekeeping")]
+        self.assertFalse(biw.arr_search_busy(cmds, self.NOW, 4 * 3600))
+
+    def test_every_search_kind_holds(self):
+        for n in ("MoviesSearch", "MissingMoviesSearch", "CutoffUnmetMoviesSearch", "SeasonSearch", "MissingEpisodeSearch", "CutoffUnmetEpisodeSearch"):
+            self.assertTrue(biw.arr_search_busy([self.cmd(n, "started")], self.NOW, 4 * 3600), n)
+
+    def test_stuck_search_stops_holding_after_the_cap(self):
+        old = self.cmd("SeriesSearch", "started", started="2025-12-17T05:59:00Z")
+        self.assertFalse(biw.arr_search_busy([old], self.NOW, 4 * 3600))
+        self.assertTrue(biw.arr_search_busy([old], self.NOW, 5 * 3600))
+
+    def test_queued_age_counts_from_queued(self):
+        old = self.cmd("SeriesSearch", "queued", started=None, queued="2025-12-17T05:00:00Z")
+        self.assertFalse(biw.arr_search_busy([old], self.NOW, 4 * 3600))
+
+    def test_bad_entries_are_ignored(self):
+        self.assertFalse(biw.arr_search_busy([{}, {"name": "SeriesSearch", "status": "started", "started": "garbage"}, None], self.NOW, 4 * 3600))
+        self.assertFalse(biw.arr_search_busy(None, self.NOW, 4 * 3600))
+
+    def test_api_from_config_xml(self):
+        xml = "<Config><Port>8989</Port><UrlBase></UrlBase><ApiKey>abc123</ApiKey></Config>"
+        self.assertEqual(biw.arr_api(xml), ("http://127.0.0.1:8989/api/v3/command", "abc123"))
+        xml = "<Config><Port>7878</Port><UrlBase>/radarr</UrlBase><ApiKey>k</ApiKey></Config>"
+        self.assertEqual(biw.arr_api(xml), ("http://127.0.0.1:7878/radarr/api/v3/command", "k"))
+        self.assertIsNone(biw.arr_api("<Config></Config>"))
+
+    def test_unreadable_app_is_idle_not_busy(self):
+        self.assertEqual(biw.arr_commands(["/nonexistent/config.xml"]), [])
+
+    def test_search_is_a_reason_with_detail_and_metric(self):
+        busy, reasons = evaluate({"conns": False, "search": True}, inhibit=False)
+        self.assertTrue(busy)
+        self.assertEqual(reasons, ["search"])
+        self.assertIn("Radarr/Sonarr search", biw.idle_detail(reasons, "", {}))
+        self.assertIn('beefy_idle_busy{reason="search"} 1', biw.render_idle_metrics(reasons, "x", 1))
+
+    def test_config(self):
+        cfg = load_config({})
+        self.assertEqual(cfg["ARR_CONFIGS"], ["/srv/appdata/radarr/config.xml", "/srv/appdata/sonarr/config.xml"])
+        self.assertEqual(cfg["SEARCH_MAX_HOURS"], 4.0)
+        cfg = load_config({"ARR_CONFIGS": "", "SEARCH_MAX_HOURS": "2"})
+        self.assertEqual(cfg["ARR_CONFIGS"], [])
+        self.assertEqual(cfg["SEARCH_MAX_HOURS"], 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()
