@@ -47,6 +47,17 @@ class Titles(unittest.TestCase):
         self.assertEqual(src, 'window.HssUpcomingPop = {"s:2":1.5};\nwindow.HssUpcomingInfo = {"s:2":{"d":"<\\/script>","tmdb":"9"}};\n')
 
 
+    def test_only_what_the_web_row_shows_monitored_and_not_downloaded(self):
+        eps = [{"seriesId": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2026-12-15T01:00:00Z", "hasFile": True, "monitored": True, "series": {"tmdbId": 5}},
+               {"seriesId": 1, "seasonNumber": 1, "episodeNumber": 2, "airDateUtc": "2026-12-22T01:00:00Z", "hasFile": False, "monitored": True, "series": {"tmdbId": 5}},
+               {"seriesId": 2, "airDateUtc": "2026-12-20T01:00:00Z", "hasFile": False, "monitored": False, "series": {"tmdbId": 6}}]
+        downloaded = {"id": 85, "tmdbId": 1423191, "hasFile": True, "monitored": True, "inCinemas": "2026-09-16T00:00:00Z", "digitalRelease": "2026-11-03T00:00:00Z", "physicalRelease": "2026-12-28T00:00:00Z"}
+        coming = {"id": 53, "tmdbId": 1117898, "hasFile": False, "monitored": True, "inCinemas": "2026-11-04T00:00:00Z", "digitalRelease": "2026-12-22T00:00:00Z"}
+        unmonitored = {"id": 9, "tmdbId": 9, "hasFile": False, "monitored": False, "digitalRelease": "2027-01-05T00:00:00Z"}
+        t = up.titles(eps, [downloaded, coming, unmonitored], datetime.date(2026, 12, 16))
+        self.assertEqual(sorted(t), ["m:53", "s:1"])
+        self.assertEqual(t["s:1"][4:], ("2026-12-22", (1, 2)))
+
 class ReleaseDate(unittest.TestCase):
     TODAY = datetime.date(2026, 10, 29)
 
