@@ -1,0 +1,19 @@
+[Unit]
+Description=Embedded tracks, only the languages we use: library run 22:16-01:50 after the PGS run, one file at a time (README Embedded tracks)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+# Started while pgs-subtitles runs, it waits for it: OCR first, then the language cleanup.
+After=docker.service pgs-subtitles.service
+
+[Service]
+# root for docker and the file owners; lingua and ffsubsync run as nobody without network, read-only; each file takes the media lock
+Type=oneshot
+# Skipped for the night while an upscale conversion runs (both disk-heavy).
+ExecCondition=/bin/sh -c '! systemctl is-active -q upscale.service'
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on track-cleanup
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/track-cleanup.py library --until 01:50 --limit 40
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off track-cleanup
+TimeoutStartSec=4h
+Nice=19
+IOSchedulingClass=idle
+PrivateTmp=true
