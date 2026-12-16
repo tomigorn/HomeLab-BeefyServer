@@ -344,7 +344,7 @@ Server-side per user, so every client that takes the server's track choice follo
 
 - "Remember": a track you pick is stored per user **per film/episode** and used next time; the next episode in a queue keeps your pick (web/phone). A new episode otherwise starts with your language settings.
 - Jellyfin has no default user settings: `scripts/user-defaults.py` (user timer `systemd/jellyfin-user-defaults.timer`, every minute) gives each NEW user the column above once and never touches them again. Users present at install were only switched to "remember" (jane already was: audio preference empty, play default track on, subtitles empty, mode Default).
-- Tell new members: set **Preferred subtitle language**, otherwise Smart shows forced subtitles only.
+- Every existing user has **Preferred subtitle language English** and mode Smart (set 2026-12-16, owner: a release's own default subtitle, e.g. Chinese, is never shown by itself). New members: set **Preferred subtitle language** the same way, otherwise Smart shows forced subtitles only.
 
 | Client | Uses these settings | Where to change them |
 |---|---|---|
