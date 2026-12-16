@@ -96,6 +96,24 @@ sudo docker inspect -f '{{.State.Health.Status}}' floppy    # healthy (first sta
 | TMDB proxy unused | `sudo docker exec -u abc -w /floppy floppy python manage.py shell -c "from users.models import User; print(User.objects.exclude(tmdb_proxy_url='').count())"` → `0` |
 | Users | same with `print(list(User.objects.values_list('username', flat=True)))` |
 
+## Discover refresh
+
+Floppy's Discover (upstream "under construction") refreshes per user only through its own caches. `floppy-discover-refresh.timer` (every 15 min while beefy is awake) rebuilds a user's Discover when their library changed and fills missing covers. Nothing is patched in the image: it calls Floppy's own code through `docker exec`.
+
+| | |
+|---|---|
+| Change | per user and media type a fingerprint of the library (entries, completed, rated, newest end date, newest rating) from Floppy's DB; a different fingerprint = changed. A user seen for the first time is only a baseline. At most 6 pairs per run, the rest the next run |
+| Rebuild | Floppy's own `manage_discover_cache --user-id <id> --media-type <type>` (clear + rebuild), then the tab cache of that type is rebuilt (`refresh_tab_cache`), so the page shows it at once. Unchanged users keep Floppy's own caches |
+| Covers | after every rebuild and once per run for every user, all Discover entries (all rows, visible and reserve, row cache and tab cache) without a picture get one: Floppy's own metadata lookup first, then Open Library (edition → work → ISBN cover, only covers that load). Found URLs stay on approved hosts (`covers.openlibrary.org`), Floppy's image cache serves them. Hardcover only through Floppy when an instance token exists (none set) |
+| No cover anywhere | pre-release titles (Open Library and TMDB have no picture yet) keep Floppy's placeholder; the miss is remembered 24 h, a found cover 30 days |
+| Off-switch | when Floppy's own `artwork.py` hydrates books (`_supports_provider_artwork_hydration`), the Open Library step is skipped (`check` reports `upstream_books`) |
+| Update safety | `discover-refresh.py selftest` (post-update check `floppy.discover-refresh-selftest`) fails when a Floppy internal it uses is gone; the job then logs `skipped` and does nothing |
+| Install | `sudo install -d -m 0755 /usr/local/lib/floppy-discover-refresh && sudo install -o root -g root -m 0644 scripts/discover-refresh.py scripts/discover-refresh-apply.py /usr/local/lib/floppy-discover-refresh/ && sudo install -m 0644 systemd/floppy-discover-refresh.* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now floppy-discover-refresh.timer` |
+| Root-owned copy | repeat the first two `install` commands after every change to `scripts/discover-refresh*.py` (`host.root-copies`, `floppy.discover-refresh-root-copy`) |
+| Logs | `journalctl -u floppy-discover-refresh -n 20 -o cat`: `refresh user=<name> types=<t> rebuilt, covers <type>:<filled>/<missing>`, `sweep user=<name> covers …`, `skipped, Floppy internals changed` |
+| State | `/var/lib/floppy-discover-refresh/state.json` (root, fingerprints); delete it to start over (next run is a baseline, nothing rebuilt) |
+| Selftest / tests | `sudo python3 -I scripts/discover-refresh.py selftest` → `ok internals`; `cd scripts && python3 -m unittest test_discover_refresh` |
+
 ## Backup / restore
 
 - Floppy's own task writes a verified SQLite snapshot daily **04:20** (`DB_SNAPSHOT_HOUR/MINUTE`, inside the 04:00–06:00 maintenance wake) to `/srv/appdata/floppy/backups/database/`, keeps 7. A missed run (beefy off) is not caught up.
@@ -112,7 +130,7 @@ sudo chown 65125:65125 /srv/appdata/floppy/db/db.sqlite3 && sudo docker compose 
 
 ## Update
 
-> **Update caution: the ABS push uses Floppy internals.** `scripts/abs-push-apply.py` calls Floppy's own code, not a public API: `integrations.imports.audiobookshelf.AudiobookshelfImporter` (`import_data`, `.client.get_me()` / `.client.get_library_item(id, expanded=)`), `decrypt_or_raise`, `AudiobookshelfAccount`, `app.image_cache.store_cover` / `MAX_IMAGE_BYTES` (cover key `abs-cover:<account>:<item>`), `helpers.periodic_task_user_kwargs`. A Floppy release that renames or changes any of them breaks the sync. Guard: auto-update tier `notify` (no unattended Floppy update); `update-project.sh` runs the post-update check, `floppy.abs-push-selftest` (`ok dry-run`) fails → automatic rollback. After an update also: `sudo systemctl start floppy-abs-push && journalctl -u floppy-abs-push -n 10 -o cat` → `ok <user> …` lines.
+> **Update caution: the ABS push uses Floppy internals.** `scripts/abs-push-apply.py` calls Floppy's own code, not a public API: `integrations.imports.audiobookshelf.AudiobookshelfImporter` (`import_data`, `.client.get_me()` / `.client.get_library_item(id, expanded=)`), `decrypt_or_raise`, `AudiobookshelfAccount`, `app.image_cache.store_cover` / `MAX_IMAGE_BYTES` (cover key `abs-cover:<account>:<item>`), `helpers.periodic_task_user_kwargs`. A Floppy release that renames or changes any of them breaks the sync. The Discover refresh (README "Discover refresh") uses `app.discover.tab_cache`, `app.discover.artwork`, `app.providers.services`, `app.image_cache` and `manage_discover_cache` too; its selftest `floppy.discover-refresh-selftest` fails the update the same way. Guard: auto-update tier `notify` (no unattended Floppy update); `update-project.sh` runs the post-update check, `floppy.abs-push-selftest` (`ok dry-run`) fails → automatic rollback. After an update also: `sudo systemctl start floppy-abs-push && journalctl -u floppy-abs-push -n 10 -o cat` → `ok <user> …` lines.
 
 Monthly at most, by hand: read the release notes (migrations are one-way), then bump `FLOPPY_TAG` (tag + digest) in `.env` and `.env.example`:
 
