@@ -266,7 +266,7 @@ def disk_kbps(ds_a, ds_b, disks, secs):
     return max(0, delta) * 512 / 1000.0 / secs   # clamp counter reset (negative) to 0
 
 
-IDLE_REASONS = ("conns", "ssh", "vscode", "cpu", "net", "disk", "inhibit", "probe_error")
+IDLE_REASONS = ("conns", "ssh", "vscode", "cpu", "net", "disk", "search", "inhibit", "probe_error")
 _SAFE = re.compile(r"[^A-Za-z0-9 .,:_%/+-]")
 
 
@@ -307,6 +307,8 @@ def idle_detail(reasons, peer, stats):
         parts.append("conn from %s" % peer.rsplit(":", 1)[0])
     if "ssh" in reasons:
         parts.append("interactive ssh x%d" % stats.get("ssh", 1))
+    if "search" in reasons:
+        parts.append("Radarr/Sonarr search")
     parts += [r for r in ("cpu", "net", "disk") if r in reasons]
     return ", ".join(parts)
 
@@ -736,6 +738,36 @@ def render_resources(ts, interval, figures):
     return json.dumps(out, separators=(",", ":")) + "\n"
 
 
+_ARR_LIVE = ("queued", "started")
+
+
+def _iso_epoch(s):
+    import datetime
+    s = re.sub(r"\.\d+", "", s).replace("Z", "+00:00")
+    return datetime.datetime.fromisoformat(s).timestamp()
+
+
+def arr_search_busy(commands, now, max_age_s):
+    """A Radarr/Sonarr search queued or running, younger than max_age_s (a stuck one stops holding). Its indexer traffic goes through the VPN, which the net probe ignores."""
+    for c in commands or []:
+        try:
+            if not c["name"].endswith("Search") or c["status"] not in _ARR_LIVE:
+                continue
+            if now - _iso_epoch(c.get("started") or c["queued"]) < max_age_s:
+                return True
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
+def arr_api(config_xml):
+    """(command endpoint, api key) from a Radarr/Sonarr config.xml, or None."""
+    get = lambda k: (re.search("<%s>([^<]*)</%s>" % (k, k), config_xml) or [None, ""])[1]
+    if not get("Port") or not get("ApiKey"):
+        return None
+    return ("http://127.0.0.1:%s%s/api/v3/command" % (get("Port"), get("UrlBase")), get("ApiKey"))
+
+
 def evaluate(probes, inhibit):
     """(busy, reasons) from per-probe booleans + the inhibit flag."""
     reasons = []
@@ -778,6 +810,9 @@ _DEFAULTS = {
     "DATA_DISKS": ["sda", "sdb", "sdc"],
     "EXCLUDE_PORTS": {22},
     "INHIBIT_FILE": "/run/beefy-keep-awake",
+    # Radarr/Sonarr whose running searches keep beefy awake (a search cut by poweroff is orphaned, never resumed); empty = off
+    "ARR_CONFIGS": ["/srv/appdata/radarr/config.xml", "/srv/appdata/sonarr/config.xml"],
+    "SEARCH_MAX_HOURS": 4.0,
     "CT_MAX_IDLE": 300,
     "CT_MIN_BYTES": 1024,
     "VPN_CONTAINER": "",
@@ -817,13 +852,15 @@ def load_config(env):
     for key in ("IDLE_MINUTES", "SAMPLE_INTERVAL", "CT_MAX_IDLE", "CT_MIN_BYTES", "HISTORY_SAMPLES"):
         if key in env:
             cfg[key] = int(_clean(env[key]))
-    for key in ("CPU_BUSY_PCT", "NET_BUSY_KBPS", "DISK_BUSY_KBPS"):
+    for key in ("CPU_BUSY_PCT", "NET_BUSY_KBPS", "DISK_BUSY_KBPS", "SEARCH_MAX_HOURS"):
         if key in env:
             cfg[key] = float(_clean(env[key]))
     if "PRIMARY_NIC" in env:
         cfg["PRIMARY_NIC"] = _clean(env["PRIMARY_NIC"])
     if "DATA_DISKS" in env:
         cfg["DATA_DISKS"] = _clean(env["DATA_DISKS"]).split()
+    if "ARR_CONFIGS" in env:
+        cfg["ARR_CONFIGS"] = _clean(env["ARR_CONFIGS"]).split()
     if "DOWNLOAD_CONTAINERS" in env:
         cfg["DOWNLOAD_CONTAINERS"] = _clean(env["DOWNLOAD_CONTAINERS"]).split()
     if "EXCLUDE_PORTS" in env:
@@ -857,6 +894,24 @@ def _run(cmd, strict=True):
         return None
 
 
+def arr_commands(configs):
+    """Command lists of the apps; an unreadable or unreachable app adds nothing (never keeps beefy awake by failing)."""
+    import urllib.request
+    out = []
+    for path in configs:
+        try:
+            with open(path) as f:
+                api = arr_api(f.read())
+            if not api:
+                continue
+            req = urllib.request.Request(api[0], headers={"X-Api-Key": api[1]})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                out += json.loads(r.read())
+        except Exception as e:
+            log("WARN: commands of %s: %s" % (path, e.__class__.__name__))
+    return out
+
+
 def inhibited(path):
     """The shared keep-awake file, or any holder's file in <path>.d/ (beefy-keep-awake on <holder>). An unreadable dir counts as held."""
     if os.path.exists(path):
@@ -888,7 +943,7 @@ def log(msg):
     print(msg, flush=True)
 
 
-VERSION = "1.11.1"   # bump on each release; logged at startup so journald records it
+VERSION = "1.12.0"   # bump on each release; logged at startup so journald records it
 
 
 # Elapsed time uses the MONOTONIC clock, never the wall clock: an NTP correction or
@@ -1125,6 +1180,7 @@ def main():
             ssh = count_interactive_ssh(ps)
             vscode = vscode_remote_active(ps)
             inhibit = inhibited(cfg["INHIBIT_FILE"])
+            search = arr_search_busy(arr_commands(cfg["ARR_CONFIGS"]), time.time(), cfg["SEARCH_MAX_HOURS"] * 3600)
             probes = {
                 "conns": conns + ct > 0,
                 "ssh": ssh > 0,
@@ -1132,6 +1188,7 @@ def main():
                 "cpu": cpu > cfg["CPU_BUSY_PCT"],
                 "net": net > cfg["NET_BUSY_KBPS"],
                 "disk": disk > cfg["DISK_BUSY_KBPS"],
+                "search": search,
             }
             busy, reasons = evaluate(probes, inhibit)
             peer = (first_inbound_peer(estab, listen, cfg["EXCLUDE_PORTS"], "")
@@ -1139,8 +1196,8 @@ def main():
             gauges = {"ssh": ssh, "cpu": cpu, "net": net, "disk": disk, **read_hwmon_temps()}
             detail = idle_detail(reasons, peer, gauges)
             stats = ("conns=%d+%d ssh=%d vscode=%d cpu=%2.0f%% net=%.0fkB/s "
-                     "disk=%.0fkB/s inhibit=%d ignored-vpn-up=%.0fkB/s"
-                     % (conns, ct, ssh, int(vscode), cpu, net, disk, int(inhibit), vpn_up))
+                     "disk=%.0fkB/s search=%d inhibit=%d ignored-vpn-up=%.0fkB/s"
+                     % (conns, ct, ssh, int(vscode), cpu, net, disk, int(search), int(inhibit), vpn_up))
         except Exception as e:
             log("WARN probe cycle failed (%s) -> treating as BUSY" % e)
             busy, reasons, stats = True, ["probe_error"], "probe error"

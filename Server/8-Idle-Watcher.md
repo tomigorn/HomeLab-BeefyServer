@@ -104,6 +104,8 @@ Each is small and independent; a probe answers exactly "is *this* signal busy?"
 | Sessions, batches (shared file) | `beefy-keep-awake on` → `/run/beefy-keep-awake` | `beefy-keep-awake off` |
 | mover / ssd-rebalance / apt | own file `mover`, `ssd-rebalance`, `apt` in the dir | at the end |
 
+**Search = busy** (v1.12.0, 2026-12-17): a Radarr/Sonarr `*Search` command queued or running (`/api/v3/command`, keys from `ARR_CONFIGS`) holds beefy, each at most `SEARCH_MAX_HOURS` (4) from its start; an unreachable app holds nothing. Why: indexer traffic runs through the VPN, which the net probe ignores, so a long anime search read as idle; a poweroff orphans the command and Sonarr never resumes it. Found 2026-12-16: two poweroffs orphaned six `SeriesSearch` commands; whole requested seasons were never searched (Kaguya-sama S03, Mob Psycho 100 S03, Code Geass S02, Black Clover S01E52+). Log `search=1`, metric `beefy_idle_busy{reason="search"}`.
+
 **Failed probe = busy** (since v1.11.1): a probe command (`ss`, `conntrack`, `ip`, `docker ps`, `ps`) that exits non-zero, times out or is missing counts as busy (`probe_error`), never as idle.
 
 Helper: `Server/8-Idle-Watcher/beefy-keep-awake` → `/usr/local/sbin/` (install.sh, sudoers rule for buntu); `beefy-keep-awake status` lists the holds. Test: `bash Server/8-Idle-Watcher/test_beefy_keep_awake.sh`.
@@ -128,6 +130,8 @@ INHIBIT_FILE=/run/beefy-keep-awake
 VPN_CONTAINER=movie-gluetun  # empty = off; its uploads are ignored
 VPN_UPLINK=auto           # the container's default-route NIC (Docker numbers NICs by attach order); guarded by post-update check host.idle-vpn-uplink (8-Idle-Watcher/check-vpn-uplink.py)
 VPN_TUNNEL=tun0
+ARR_CONFIGS="/srv/appdata/radarr/config.xml /srv/appdata/sonarr/config.xml"  # running searches keep beefy awake; empty = off
+SEARCH_MAX_HOURS=4        # a search running longer stops holding
 ```
 
 Thresholds are first-guess and **will be tuned from real dry-run logs** before
