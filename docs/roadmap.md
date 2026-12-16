@@ -9,6 +9,7 @@
 - 🔨 Ready right after download: one import chain (tracks → Intro Skipper incl. recap → chapters → refresh) + recap button default → [spec](specs/import-chain.md) (built 2026-12-16: chain live after track cleanup, one season scan per pack, recap/preview Ask to skip default in web; real imports The Expanse S01 + Battleship Potemkin; next: owner looks at buttons/chapters in the web player and on the TV, then ✅)
 - 🔨 Embedded tracks: only English, German, original and per-title languages, backup → [spec](specs/embedded-track-cleanup.md) (built 2026-12-16: 78 tests + 2 hook tests, language check lingua, sync check Bazarr's ffsubsync; test run on 5 files incl. an MP4 and an anime MKV, restore tried and re-run; import hook live; library dry run 716 SSD files, 203.6 GB SSD disk space, ~25 h; night timer 22:16 installed, off until the owner arms it; next: owner plays the 5 files in the web player and TV app, arms the timer)
 - 🔨 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (built, documented and deployed 2026-12-01; next: live check on a natural "not an upgrade" download)
+- 🔨 Floppy Discover: rebuilt per user when their library changes, missing covers filled → [spec](specs/floppy-discover-refresh.md) (built 2026-12-17: timer live, 29 tests; left without a picture: pre-release books, see Open questions)
 
 ## Server
 - 🔨 Update automation, beefy part: OS packages, pins, `kernel-reboot.timer`, `docker-engine-update.timer` 04:44, weekly version bump Sun 04:27 (2026-11-30); Docker engine 29.10.1 installed 2026-12-01; digest lines (pulled to fastpi), Docker Hub login, lockfiles wait 7 days 2026-12-04; next: first real run Sun 6 Dec 04:27, ✋ Docker Hub token in Docker/_global/secrets/dockerhub.env (read-only access token) → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/update-automation.md)
@@ -17,6 +18,7 @@
 - Burnt-in check, a hit right after an upgrade (no clear pick): keep the new file at Unknown and search, as built · restore the earlier file from the recycle bin (deletes the new one) → [spec](specs/burnin-check.md)
 - PGS subtitles: HDD files later while the HDD spins? → [spec](specs/pgs-subtitles.md)
 - PGS subtitles: a subtitle Bazarr finds for a failed track does not drop the PGS of a partly converted or unchanged file: restore + convert by hand, or build a re-check? → [spec](specs/pgs-subtitles.md)
+- Floppy Discover: titles with no cover at any source (pre-release books, new series): leave the placeholder · show titles with a cover first · generate a title card → [spec](specs/floppy-discover-refresh.md)
 
 ## By hand
 - ✋ Popular tabs: on the website open Popular movies, switch Popular → Classics & gems → Intriguing; on the home the rows Top Switzerland / Top Classics & gems / Top Intriguing (series after Recently added, movies after Recently watched series); on the TV / in Moonfin the new lists under Collections & Trending → [spec](specs/popular-tabs.md)
@@ -24,6 +26,7 @@
 - ✋ Title status: on a phone with Moonfin, tap ▶ Play on Jellyfin on an In-library title page: Moonfin should open that title → [spec](specs/archive/title-status.md)
 - ✋ Embedded tracks: play the 5 test files in the web player and the TV app (Vox Machina S01E01, The Leftovers S01E01, Clone Wars S01E01, DAN DA DAN S01E01, Avengers Infinity War, now MKV): audio/subtitle menus show only English, German, the original; then arm the night run `sudo systemctl enable --now track-cleanup.timer` (beefy, ~/Projects/Docker/Movie-Downloads) → [spec](specs/embedded-track-cleanup.md)
 - ✋ Old scratch from November in `/home/buntu/.cache/claude-work` (1.8 GB of disk space, seerr-build etc.): delete when you like
+- ✋ Floppy Discover: finish or rate something in the Tracker, within 15 min open Discover for that type: rows rebuilt (`journalctl -u floppy-discover-refresh -n 5 -o cat` shows `refresh user=<you> types=<type>`)
 
 ## Done
 - ✅ Media: Keep forever only suggested by the rules (unticked box with the reason, no weekly mark used; 232 earlier keeps stay) → [spec](specs/keep-forever-suggestion.md)
