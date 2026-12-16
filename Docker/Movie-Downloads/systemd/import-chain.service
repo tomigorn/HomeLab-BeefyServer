@@ -1,0 +1,17 @@
+[Unit]
+Description=Import chain per imported file after its track cleanup: Intro Skipper scans the file's season, chapters for that file, Jellyfin refresh (README Import chain)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+# root for docker (chapter detection as Jellyfin's uid, no network, folder read-only) and the file owners; only the chapter header edit takes the media lock
+Type=oneshot
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on import-chain
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/import-chain.py --queue
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off import-chain
+TimeoutStartSec=4h
+Nice=19
+IOSchedulingClass=idle
+PrivateTmp=true

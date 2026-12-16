@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Chapters for films and episodes without them (docs/specs/chapters.md): Intro Skipper segments from Jellyfin + fade-to-black breaks (ffmpeg blackdetect), then gaps over 10 min split at the strongest scene cut with a short silence (scdet + silencedetect, same pass), become unnamed chapters in the mkv header (mkvpropedit), then Jellyfin re-probes the item.
-Skips: not mkv, 2+ chapters, still seeding (hard links), imported under an hour ago, playing now, the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed; --restore puts them back.
+Skips: not mkv, 2+ chapters, still seeding (hard links), imported under an hour ago (not in the import chain, scripts/import-chain.py), playing now, the test film Nosferatu. The old chapters (or "none") are saved under BACKUP before a file is changed; --restore puts them back.
 Usage:
   scripts/chapters.py --library [--dry-run]   the run in the low tariff windows (01:55-03:55, 04:47-05:50, Sunday 04:47-22:00): SSD titles first, HDD titles only while the HDD spins, no file that would end after its window, none while upscale runs or (Sunday) someone watches (dry run: the list with SSD/HDD and est. minutes, plus totals; touches no file)
   scripts/chapters.py --count                 real files without chapters (Jellyfin)
@@ -80,6 +80,11 @@ def decide(path, chapters, tmdb, nlink, age=None):
     if age is not None and age < IMPORT_AGE:
         return {"action": "skip", "reason": "imported under an hour ago, later"}
     return {"action": "do", "reason": ""}
+
+
+def import_age(st, fresh, now):
+    """Seconds since the file changed; None for the import chain, which runs right after the import on purpose."""
+    return None if fresh else now - st.st_mtime
 
 
 def segment_points(segments):
@@ -566,11 +571,11 @@ def fingerprint(st):
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def handle(path, dry, qsv, image, item=None):
+def handle(path, dry, qsv, image, item=None, fresh=False):
     item = item or jellyfin_item(path)
     chapters, duration = mkv_info(path)
     st = os.stat(path)
-    plan = decide(path, chapters, (item.get("ProviderIds") or {}).get("Tmdb"), st.st_nlink, time.time() - st.st_mtime)
+    plan = decide(path, chapters, (item.get("ProviderIds") or {}).get("Tmdb"), st.st_nlink, import_age(st, fresh, time.time()))
     if plan["action"] == "skip":
         return {"path": path, "skip": plan["reason"]}
     if playing(item["Id"]):

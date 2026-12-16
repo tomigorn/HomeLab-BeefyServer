@@ -6,7 +6,7 @@ Skips: not mkv/mp4, still seeding (hard links), playing right now, the test film
 Usage: scripts/track-cleanup.py [--dry-run] FILE...         one or more files (root), host paths under /srv/video/media; takes the media lock per file
        scripts/track-cleanup.py library [--dry-run] [--until HH:MM] [--limit N]
                                                            films/episodes with tracks to drop (from Radarr/Sonarr media info), SSD only, one at a time; --dry-run: files, tracks, disk space freed, minutes, totals
-       scripts/track-cleanup.py --queue                     the files Radarr/Sonarr just imported (track-cleanup.queue), each after its ClamAV scan
+       scripts/track-cleanup.py --queue                     the files Radarr/Sonarr just imported (track-cleanup.queue), each after its ClamAV scan; then handed on to the import chain (scripts/import-chain.py)
        scripts/track-cleanup.py restore FILE...             puts the newest run's backup back (tracks, names, flags, sync, external subtitles); a converted MP4 stays MKV
 Image: sudo docker build --network host -t track-lang:local Docker/Movie-Downloads/scripts/track-lang"""
 import datetime
@@ -44,6 +44,7 @@ BACKUP = APPDATA / "backup"
 WORK = APPDATA / "work"
 STATE = APPDATA / "state.json"
 REPORTS = APPDATA / "reports.jsonl"
+CHAIN_QUEUE = pathlib.Path(os.environ.get("TC_CHAIN_QUEUE", "/srv/appdata/import-chain/queue"))  # scripts/import-chain.py: Intro Skipper, chapters, refresh
 LANGUAGES_TSV = HERE / "languages.tsv"
 LANG_IMAGE = os.environ.get("TC_LANG_IMAGE", "track-lang:local")
 SYNC_IMAGE = os.environ.get("TC_SYNC_IMAGE", "")  # empty: the image of the running Bazarr container
@@ -1103,6 +1104,19 @@ def library(dry, until, limit):
         print(json.dumps({"totals": dict(totals, minutes=round(totals["minutes"]), freed_gb=round(totals["freed_bytes"] / 1e9, 1), hdd_gb=round(totals["hdd_bytes"] / 1e9, 1))}), flush=True)
 
 
+def goes_on(res):
+    """A file the import queue handled (changed, unchanged or skipped for now) goes on to the import chain; errors and the test film do not."""
+    path = res.get("file") or res.get("path")
+    return bool(path) and "error" not in res and TEST_FILM not in path
+
+
+def hand_on(path, queue=CHAIN_QUEUE):
+    queue = pathlib.Path(queue)
+    queue.parent.mkdir(parents=True, exist_ok=True)
+    with open(queue, "a") as f:
+        f.write(f"{path}\n")
+
+
 def queue():
     """The files Radarr/Sonarr queued on import (track-cleanup.queue), each once its ClamAV scan is over; still scanning: kept in track-cleanup.wait."""
     rc = 0
@@ -1141,6 +1155,8 @@ def queue():
                     continue
                 res = locked(handle, path, False, title)
                 print(json.dumps(res, ensure_ascii=False), flush=True)
+                if goes_on(res):
+                    hand_on(res.get("file") or res["path"])
             except FileNotFoundError:
                 print(json.dumps({"app": app, "path": app_path, "skip": "file gone (replaced or blocked since)"}), flush=True)
             except RemuxError as e:
