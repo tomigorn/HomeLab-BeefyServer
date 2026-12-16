@@ -439,6 +439,12 @@ class InUse(unittest.TestCase):
     def test_older_file_is_done(self):
         self.assertEqual(ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=7200)["action"], "do")
 
+    def test_import_chain_does_the_fresh_file(self):
+        st = os.stat_result((0o100644, 1, 0, 1, 0, 0, 10, 0, 1000, 1000))
+        self.assertEqual(ch.import_age(st, False, 1600), 600)
+        self.assertIsNone(ch.import_age(st, True, 1600))
+        self.assertEqual(ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=ch.import_age(st, True, 1600))["action"], "do")
+
     def test_hdd_state_from_smartctl(self):
         self.assertFalse(ch.hdd_spinning_from("Device is in STANDBY mode, exit(2)\n"))
         self.assertFalse(ch.hdd_spinning_from("Device is in SLEEP mode, exit(2)\n"))

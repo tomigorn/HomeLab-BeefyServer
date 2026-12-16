@@ -161,6 +161,25 @@ class Skips(unittest.TestCase):
         self.assertIn("original language", p["reason"])
 
 
+class ImportChain(unittest.TestCase):
+    def test_handled_files_go_on_to_the_chain(self):
+        self.assertTrue(tc.goes_on({"path": MKV, "result": "changed"}))
+        self.assertTrue(tc.goes_on({"path": MKV, "result": "unchanged"}))
+        self.assertTrue(tc.goes_on({"path": MKV, "skip": "playing right now, later"}))
+
+    def test_errors_and_the_test_film_do_not(self):
+        self.assertFalse(tc.goes_on({"path": MKV, "error": "remux failed"}))
+        self.assertFalse(tc.goes_on({"path": "/srv/video/media/movies/Nosferatu (1922) [tmdbid-653]/n.mkv", "skip": "test film"}))
+        self.assertFalse(tc.goes_on({"skip": "no path"}))
+
+    def test_hand_on_appends_the_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            q = pathlib.Path(d) / "chain" / "queue"
+            tc.hand_on(MKV, q)
+            tc.hand_on(MP4, q)
+            self.assertEqual(q.read_text(), MKV + "\n" + MP4 + "\n")
+
+
 class NamesAndFlags(unittest.TestCase):
     def edits(self, mkv_info, w=None):
         return run_plan(mkv_info, w)["edits"]
