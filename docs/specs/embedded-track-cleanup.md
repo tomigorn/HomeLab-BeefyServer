@@ -1,6 +1,6 @@
 # Embedded tracks: only the languages we use
 
-Status: 🔨 spec OK 2026-12-16 (incl. language and sync check on every download), building.
+Status: 🔨 built and tested 2026-12-16, import hook live; night timer installed off until the owner arms it; playback in the web player and TV app open (owner).
 
 ## Why
 - Streaming releases carry every language: 20–30 subtitle tracks and up to 29 audio tracks per episode (Vox Machina, Clone Wars, The Boys, Invincible, Ted Lasso, …). Jellyfin lists every track in the file and cannot hide any.
@@ -23,18 +23,32 @@ Status: 🔨 spec OK 2026-12-16 (incl. language and sync check on every download
 | On download (owner 2026-12-16) | all of the above runs automatically right after import, not only in the night pass over the old library |
 
 ## Done-list
-1. Tests first: keep/drop rules per track (language, forced, hi, commentary, original, `subs-`/`audio-` tags), names, flags, never the last audio, MP4 → MKV.
-2. Dry run over the library: files touched, tracks dropped, disk space saved (HDD/SSD), time estimate.
-3. Test run on 5 files incl. a Disney+ MP4 and an anime MKV, played in the web player and the TV app; restore tried once.
-4. Night timer and import hook; post-update check; CUSTOMIZATIONS, README, night schedule.
-5. Wiki "Audio & subtitles": fewer tracks, which ones stay.
+1. ✅ Tests first: keep/drop rules per track (language, forced, hi, commentary, original, `subs-`/`audio-` tags), names, flags, never the last audio, MP4 → MKV; plus language check, sync thresholds, backup, restore, expiry, library filter: `tests/test_track_cleanup.py` 78 tests, `tests/test_original_audio_hook.sh` 24 (2 new).
+2. ✅ Dry run over the library (2026-12-16): 716 SSD files, 1086 audio + 13 807 subtitle tracks, 203.6 GB SSD disk space freed, ~1484 min (~25 h); 8 MP4 → MKV; 32 HDD files (335 GB file size) left out (HDD never touched).
+3. 🔨 Test run on 5 files incl. an MP4 and an anime MKV: done 2026-12-16 (below), file check ok, Jellyfin lists the new tracks; restore tried once (Clone Wars S01E01) and re-run. Open: played in the web player and the TV app (owner).
+4. ✅ Night timer (installed, off) and import hook (live); post-update checks `md.track-cleanup`, `md.track-cleanup-ffsubsync`; CUSTOMIZATIONS, README "Embedded tracks", night schedule 22:16.
+5. ✅ Wiki "Audio & subtitles": fewer tracks, which ones stay.
 
-## Open questions
-- Language detection tool: a small offline detector over the subtitle text (no cloud). Which one, and its accuracy on short lines, is the first research step of the build.
-- Sync threshold: re-sync above ±0.5 s? ⭐ yes, report above ±5 s instead of guessing.
-- Keep German forced/hi tracks when German is not the original and nobody asked for German? ⭐ yes (household language).
-- Backup 30 days or forever (PGS backups are forever, ~11.5 MB disk space per subtitle track; audio tracks are 100–700 MB each)? ⭐ 30 days, audio is large.
+## Build (2026-12-16)
+- Code: `Docker/Movie-Downloads/scripts/track-cleanup.py` (Python like `pgs-subtitles.py`, reuses its helpers and `original-audio.py`'s queue/ClamAV wait), image `scripts/track-lang/`, units `systemd/track-cleanup{,-import}.*`, hook line in `scripts/original-audio-hook.sh`.
+- Language detection: **lingua** 2.2.0 (lingua-py, official README): offline once installed, 75 languages, made for short text (German: 74 % single words, 99.7 % sentences), confidence per language, a few dozen MB RAM. Run over the whole track text, acted on at ≥ 0.8 and ≥ 200 characters. langdetect/fastText: weaker on short text or a 126 MB model download; CLD3 needs protobuf builds.
+- Sync check: the ffsubsync Bazarr bundles (0.5.0, `/app/bazarr/bin/libs`), run throw-away from Bazarr's own image: speech of the original audio read once (`--serialize-speech`), each subtitle measured against it (`--no-fix-framerate`, offset only); ~7 s speech per 25-min episode, < 1 s per subtitle.
+- Scratch test 2026-12-16 (copy outside the library): German track tagged English → re-tagged; English track made 2.0 s late → measured −1.92 s, re-synced, next check −0.01 s; Chinese text named `.de.srt` → removed; restore brought back all 51 tracks, the wrong tag, the 2 s lag and the file.
+- Test run 2026-12-16 (backup checked before each change: every removed track present with its byte count):
+
+| File | Before → after | Backup (disk space) | File size |
+|---|---|---|---|
+| Vox Machina S01E01 (AMZN) | 13 audio + 37 subs → 2 audio (German, English Original) + 3 subs (English, English SDH, German) | 1452 MB | 2556 → 1105 MB |
+| The Leftovers S01E01 (HMAX) | 6 audio + 13 subs → 2 + 3 | 415 MB | 3166 → 2752 MB |
+| Clone Wars S01E01 (Disney+ MKV) | 2 audio + 14 subs → 2 + 1 (English SDH; German external stays) | 0.3 MB | 1521 → 1521 MB |
+| DAN DA DAN S01E01 (anime MKV) | 2 audio + 6 PGS → 2 + 3 PGS (English SDH, English, English signs & songs; names were `[Judas] ENG Stereo`, `English[CC](PGS)`) | 8.6 MB | 595 → 587 MB |
+| Avengers Infinity War (MP4, Blu-ray; no Disney+ MP4 in the library) | MP4 → MKV, `English (Original)`; Radarr tracks the MKV | – | 18 835 → 18 835 MB |
+
+- All sync offsets ≤ 0.4 s, all languages matched their tags; quality check (ffprobe, `quality_check.py`) ok on all 5. First MP4 try refused by the verification (MP4 header says 6 channels for the E-AC-3 7.1 stream), original kept; fixed (channel count not compared for MP4 sources), second try ok.
+- Restore: Clone Wars S01E01 back to 17 tracks, mtime kept, then cleaned again.
+- Import path tested with a queue line (The Leftovers S01E01): run fine, nothing to change.
 
 ## Decisions
+- 2026-12-16 build: language detection lingua (offline), sync check Bazarr's ffsubsync; Python like the PGS job (the repo's Rust default yields to the owner's brief); night slot 22:16–01:50 after the PGS run, 40 files a night; forced subtitles get no sync check (few lines, as Bazarr); a converted MP4 stays MKV after a restore; backups per run, removed after 30 days by the night run.
 - 2026-12-16 owner: spec OK; all ⭐: German forced and SDH tracks are kept on every title; removed tracks backed up 30 days; re-sync above ±0.5 s, report above ±5 s.
 - 2026-12-16 (owner): clean embedded subtitles and audio to English, German and the original (plus per-title choices) with a backup; Jellyfin preferred subtitle language English for every user (done); Wonder Man replaced, QHstudIo blocked (done).
