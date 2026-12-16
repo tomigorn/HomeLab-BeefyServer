@@ -1091,7 +1091,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Count | `sudo scripts/chapters.py --count`: real files without chapters |
 | Single files | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
 | Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
-| Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import), playing now, Nosferatu; file changed during detection; "no breaks found" is remembered in `/srv/appdata/chapters/state.json` (path, size, mtime) and the file is left out of later runs until it changes |
+| Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import; not in the [Import chain](#import-chain)), playing now, Nosferatu; file changed during detection; "no breaks found" is remembered in `/srv/appdata/chapters/state.json` (path, size, mtime) and the file is left out of later runs until it changes |
 | Estimate | 15 s + 3.0 s per video minute (≤ 1920 wide) or 9.5 s (wider), QSV measured 2026-12-03 |
 | Decoding | Quick Sync first; when that pass fails (QSV cannot decode H.264 High 10, 10-bit anime releases) the same pass runs in software, `"qsv": false` in the JSON line |
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |
@@ -1134,7 +1134,7 @@ Streaming releases carry every language (up to 29 audio and 50 subtitle tracks);
 | Write | `mkvmerge` without the removed tracks (picture, chapters, attachments kept), MP4 written as MKV and Radarr/Sonarr rescanned (run output `arr: tracked`); temp file on the same mergerfs branch, verified (tracks, names, flags, languages, frame counts, duration; MP4: size) before it replaces the file; owner, mode, mtime kept; only names/flags: `mkvpropedit` in place; Jellyfin refresh |
 | Backup | per run `/srv/appdata/track-cleanup/backup/<path>/<yyyymmdd-hhmm>/`: `removed.mkv` (every removed track, checked: tracks and bytes, before the change), `tracks.json` (original `mkvmerge -J`, edits, sync, externals), `externals/` (replaced subtitle files); **30 days**, then deleted by the night run |
 | Restore | `sudo scripts/track-cleanup.py restore FILE…`: newest run back (tracks in their place, names, flags, languages, timing, external subtitles), mtime kept, run folder renamed `.restored`; refused when the file changed since (restore the later job first, e.g. a PGS conversion); a converted MP4 stays MKV (the MP4 itself is not kept: the MKV holds the same streams) |
-| On import | `scripts/original-audio-hook.sh` also writes `/config/track-cleanup.queue` → `systemd/track-cleanup-import.path` → `track-cleanup.py --queue` (root, nice 19, idle I/O, media lock per file, own keep-awake hold), after the file's ClamAV scan (as original-audio; waiting files in `track-cleanup.wait`) |
+| On import | `scripts/original-audio-hook.sh` also writes `/config/track-cleanup.queue` → `systemd/track-cleanup-import.path` → `track-cleanup.py --queue` (root, nice 19, idle I/O, media lock per file, own keep-awake hold), after the file's ClamAV scan (as original-audio; waiting files in `track-cleanup.wait`); then each handled file goes on to the [Import chain](#import-chain) |
 | Library | `sudo scripts/track-cleanup.py library [--dry-run] [--until HH:MM] [--limit N]`: films/episodes whose Radarr/Sonarr media info lists a language to drop (or an MP4), SSD only (HDD never touched), unchanged files done before skipped (`state.json`); `--dry-run` per file and totals |
 | Dry run 2026-12-16 | 716 SSD files, 1086 audio + 13 807 subtitle tracks, **203.6 GB SSD disk space freed**, ~1484 min (~25 h, about 3 nights at 40 files); 8 MP4 → MKV; 32 HDD files (335 GB file size) not in the run |
 | Timer | `systemd/track-cleanup.timer` 22:16 → `track-cleanup.service` → `library --until 01:50 --limit 40`, ordered after `pgs-subtitles.service` (waits for it), skipped while upscale runs, `Nice=19`, idle I/O, holds beefy awake. Installed, **disabled**; arm: `sudo systemctl enable --now track-cleanup.timer` (runs only when beefy is awake at 22:16: night downloads or the PGS wake) |
@@ -1142,6 +1142,22 @@ Streaming releases carry every language (up to 29 audio and 50 subtitle tracks);
 | Single files | `sudo scripts/track-cleanup.py [--dry-run] FILE…` |
 | Image | `sudo docker build --network host -t track-lang:local scripts/track-lang` (lingua 2.2.0, ~565 MB image size) |
 | Tests | `python3 tests/test_track_cleanup.py`, `bash tests/test_original_audio_hook.sh` |
+
+### Import chain
+Right after its track cleanup every imported film or episode gets its skip buttons and chapters, minutes after the import instead of the next night; spec [docs/specs/import-chain.md](../../docs/specs/import-chain.md).
+
+| | |
+|---|---|
+| Steps | 1 [Embedded tracks](#embedded-tracks) (`track-cleanup.py --queue`) → 2 Intro Skipper scans the file's season (a film: itself): intro, credits, recap, preview, commercial → 3 [Chapters](#chapters) for that file from the fresh markers (the "imported under an hour ago" rule is skipped) → 4 Jellyfin item refresh (done by step 3 when it wrote chapters) |
+| Runs | `track-cleanup.py` appends each handled file (changed, unchanged or skipped for now; not errors, not Nosferatu) to `/srv/appdata/import-chain/queue` → `systemd/import-chain.path` → `import-chain.service` → `scripts/import-chain.py --queue` (root, nice 19, idle I/O, own keep-awake hold); it claims the queue until it is empty |
+| One scan per pack | the season scan erases that season's automatic segments before it analyses again (buttons of its other episodes are gone for the scan's 1–3 min), and a pack's files reach it one by one (each after its ClamAV scan). So a folder's files are held while track cleanup runs or still has files of that folder in `track-cleanup.queue`/`.queue.work`/`.wait` (log line `hold`), at most 60 min from its first file, then one scan for the season |
+| Intro Skipper | 12.0.8.0 API (`VisualizationController`, source `IntroSkipper/Controllers/VisualizationController.cs`, docs `docs/analysis.md` "Manual scan"): `POST /Intros/ScanSeason/{seriesId}/{seasonId}` (film: its id twice) = the dashboard's season scan (automatic segments and cache of that season erased, user segments kept, then analysed), then `GET /Intros/ScanStatus/{seasonId}` every 10 s until `isQueued` is false (max 60 min); then up to 2 min until Jellyfin's `MediaSegments` hold the plugin's segments. Automatic analysis of new items stays off |
+| Waits | the Jellyfin item: up to 10 min until it is listed and probed; not there: logged, the night runs catch up |
+| Catch-up | unchanged: Intro Skipper task 22:05 / 04:13, chapters windows 01:55 / 04:47 |
+| Log | one JSON line per file (`journalctl -u import-chain`): `scan` (result, seconds), `segments`, `chapters` (starts) or `chapters_skip`, `seconds` |
+| Single files | `sudo scripts/import-chain.py FILE…` |
+| Install | `sudo install -d -m 0750 -g buntu /srv/appdata/import-chain && sudo install -m 0644 systemd/import-chain.service systemd/import-chain.path /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now import-chain.path` |
+| Tests | `python3 tests/test_import_chain.py`, `python3 tests/test_chapters.py`, `python3 tests/test_track_cleanup.py` |
 
 ### Night jobs: files waiting
 fastpi wakes beefy for the chapters run (01:50) and the PGS subtitles run (22:10) only when that job has files waiting (fastpi repo `Docker/Beefy-Waker/README.md` "Night jobs wake").
