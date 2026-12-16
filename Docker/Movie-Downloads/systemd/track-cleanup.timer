@@ -1,0 +1,11 @@
+[Unit]
+Description=Embedded track cleanup library run 22:16 (after the PGS run, until 01:50, before chapters 01:55); Server/9-Night-Schedule.md
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+
+[Timer]
+# Runs only when beefy is awake at 22:16 (night downloads or PGS wake); no boot trigger, no Persistent.
+OnCalendar=*-*-* 22:16:00 Europe/Zurich
+Persistent=false
+
+[Install]
+WantedBy=timers.target

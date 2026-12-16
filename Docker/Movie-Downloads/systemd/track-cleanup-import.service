@@ -1,0 +1,17 @@
+[Unit]
+Description=Embedded track cleanup, language and sync check of the files Radarr and Sonarr just imported, after their ClamAV scan (README Embedded tracks)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+RequiresMountsFor=/srv/video /srv/appdata
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+# root for docker and the file owners; each file takes the media lock (shared with the mover, original-audio, language block)
+Type=oneshot
+ExecStartPre=/usr/local/sbin/beefy-keep-awake on track-cleanup-import
+ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/track-cleanup.py --queue
+ExecStopPost=/usr/local/sbin/beefy-keep-awake off track-cleanup-import
+TimeoutStartSec=4h
+Nice=19
+IOSchedulingClass=idle
+PrivateTmp=true

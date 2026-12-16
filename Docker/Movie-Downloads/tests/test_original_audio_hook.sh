@@ -6,21 +6,22 @@ HOOK="$HERE/../scripts/original-audio-hook.sh"
 PASS=0; FAIL=0
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-export OAH_QUEUE="$T/original-audio.queue" OAH_LB_QUEUE="$T/language-block.queue" OAH_QB_IMPORTS="$T/quality-block.imports"
+export OAH_QUEUE="$T/original-audio.queue" OAH_LB_QUEUE="$T/language-block.queue" OAH_QB_IMPORTS="$T/quality-block.imports" OAH_TC_QUEUE="$T/track-cleanup.queue"
 
 ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; [ -n "$2" ] && printf '       %s\n' "$2"; }
 assert_eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected [$2] got [$3]"; fi; }
-run() { rm -f "$OAH_QUEUE" "$OAH_LB_QUEUE" "$OAH_QB_IMPORTS"; env -i PATH="$PATH" OAH_QUEUE="$OAH_QUEUE" OAH_LB_QUEUE="$OAH_LB_QUEUE" OAH_QB_IMPORTS="$OAH_QB_IMPORTS" OAH_NOW=1763600000 "$@" bash "$HOOK" >/dev/null 2>&1; echo $?; }
+run() { rm -f "$OAH_QUEUE" "$OAH_LB_QUEUE" "$OAH_QB_IMPORTS" "$OAH_TC_QUEUE"; env -i PATH="$PATH" OAH_QUEUE="$OAH_QUEUE" OAH_LB_QUEUE="$OAH_LB_QUEUE" OAH_QB_IMPORTS="$OAH_QB_IMPORTS" OAH_TC_QUEUE="$OAH_TC_QUEUE" OAH_NOW=1763600000 "$@" bash "$HOOK" >/dev/null 2>&1; echo $?; }
 queue() { [ -e "$OAH_QUEUE" ] && cat "$OAH_QUEUE" || echo "(none)"; }
 qbimports() { [ -e "$OAH_QB_IMPORTS" ] && cat "$OAH_QB_IMPORTS" || echo "(none)"; }
+tcqueue() { [ -e "$OAH_TC_QUEUE" ] && cat "$OAH_TC_QUEUE" || echo "(none)"; }
 lbqueue() { [ -e "$OAH_LB_QUEUE" ] && cat "$OAH_LB_QUEUE" || echo "(none)"; }
 
 assert_eq "radarr import queues id and path" "0" "$(run radarr_eventtype=Download radarr_movie_id=12 radarr_moviefile_path=/data/media/movies/A/A.mkv)"
 assert_eq "radarr line" $'12\t/data/media/movies/A/A.mkv' "$(queue)"
 
 run radarr_eventtype=Download radarr_movie_id=12 radarr_moviefile_path=/data/media/movies/A/A.mkv >/dev/null
-env -i PATH="$PATH" OAH_QUEUE="$OAH_QUEUE" OAH_LB_QUEUE="$OAH_LB_QUEUE" OAH_QB_IMPORTS="$OAH_QB_IMPORTS" radarr_eventtype=Download radarr_movie_id=13 radarr_moviefile_path=/data/B.mkv bash "$HOOK"
+env -i PATH="$PATH" OAH_QUEUE="$OAH_QUEUE" OAH_LB_QUEUE="$OAH_LB_QUEUE" OAH_QB_IMPORTS="$OAH_QB_IMPORTS" OAH_TC_QUEUE="$OAH_TC_QUEUE" radarr_eventtype=Download radarr_movie_id=13 radarr_moviefile_path=/data/B.mkv bash "$HOOK"
 assert_eq "second import appends" $'12\t/data/media/movies/A/A.mkv\n13\t/data/B.mkv' "$(queue)"
 
 assert_eq "sonarr multi-episode file queues one line per path" "0" "$(run sonarr_eventtype=Download sonarr_series_id=5 sonarr_episodefile_paths='/data/tv/S/1.mkv|/data/tv/S/2.mkv' sonarr_episodefile_path=/data/tv/S/1.mkv)"
@@ -28,6 +29,11 @@ assert_eq "sonarr lines" $'5\t/data/tv/S/1.mkv\n5\t/data/tv/S/2.mkv' "$(queue)"
 
 run sonarr_eventtype=Download sonarr_series_id=5 sonarr_episodefile_path=/data/tv/S/3.mkv >/dev/null
 assert_eq "sonarr single path fallback" $'5\t/data/tv/S/3.mkv' "$(queue)"
+
+run sonarr_eventtype=Download sonarr_series_id=5 sonarr_episodefile_paths='/data/tv/S/1.mkv|/data/tv/S/2.mp4' >/dev/null
+assert_eq "track-cleanup queue: one line per file" $'5\t/data/tv/S/1.mkv\n5\t/data/tv/S/2.mp4' "$(tcqueue)"
+run radarr_eventtype=Grab radarr_movie_id=12 radarr_moviefile_path=/data/A.mkv >/dev/null
+assert_eq "track-cleanup queue: nothing on grab" "(none)" "$(tcqueue)"
 
 run radarr_eventtype=Download radarr_movie_id=12 radarr_moviefile_path=/data/media/movies/A/A.mkv radarr_moviefile_id=77 radarr_download_id=SABnzbd_nzo_1 radarr_isupgrade=True radarr_deletedpaths='/data/media/movies/A/old.mkv' radarr_deletedrecyclebinpaths='/data/.recyclebin/A/old.mkv' >/dev/null
 assert_eq "radarr language-block line" $'12\t/data/media/movies/A/A.mkv\t77\tSABnzbd_nzo_1\tTrue\t/data/media/movies/A/old.mkv\t/data/.recyclebin/A/old.mkv' "$(lbqueue)"
