@@ -1,5 +1,7 @@
 # Jellyfin customizations (Docker/CUSTOMIZATIONS.md "Jellyfin"). Sourced by post-update-check.sh.
 jf_api() { curl -s -m 8 -H "Authorization: MediaBrowser Token=\"$(cat "$DIR/../../Jellyfin/secrets/api-key")\"" "http://127.0.0.1:8096$1"; }
+# the injected scripts' source: JavaScript Injector 4.2 serves each as a JSON string (quotes \u0022, + \u002B), a grep on the raw file misses those
+jf_js() { jf_api /JavaScriptInjector/private.js | python3 "$DIR/../../Jellyfin/scripts/injected-source.py"; }
 jf_user_systemctl() { # buntu's user units; as root (sudo, nightly auto-update) through the repo owner's user manager
   local u; u=$(stat -c %U "$DIR")
   if [ "$(id -u)" = 0 ] && [ "$u" != root ]; then sudo -n -u "$u" env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" systemctl --user "$@"
@@ -24,8 +26,8 @@ if want jellyfin; then
   check jf.js-injector-index '^JavaScriptInjector/public\.js' "$(curl -s -m 8 http://127.0.0.1:8096/web/index.html | grep -o 'JavaScriptInjector/public\.js' | head -1)"
   check jf.rate-in-tracker '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Rate in Tracker") | .Enabled] | first' 2>&1)"
   check jf.report-link '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Report a problem") | .Enabled] | first' 2>&1)"
-  check jf.download-choice '^true 2$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Download choice") | .Enabled] | first' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -o -e 'hss-popular/download-choice' -e 'hssDownloadChoice' | sort -u | wc -l)"
-  check jf.app-banner '^true 3$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Moonfin app banner") | .Enabled] | first' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -o -e gatePlayback -e routeKind -e quickConnectHref | sort -u | wc -l)"
+  check jf.download-choice '^true 2$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Download choice") | .Enabled] | first' 2>&1) $(jf_js | grep -o -e 'hss-popular/download-choice' -e 'hssDownloadChoice' | sort -u | wc -l)"
+  check jf.app-banner '^true 3$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Moonfin app banner") | .Enabled] | first' 2>&1) $(jf_js | grep -o -e gatePlayback -e routeKind -e quickConnectHref | sort -u | wc -l)"
   check jf.moonfin-button-hidden '^[1-9]$' "$(curl -s -m 8 http://127.0.0.1:8096/JavaScriptInjector/public.js | grep -c 'headerMoonfinButton{display:none')"
   check jf.plugin-webhooks '^Active ' "$(jf_plugin 'Webhooks')"
   check jf.webhooks-floppy '^[1-9][0-9]* hooks$' "$(jf_api /Plugins/d8ca599bab3c41b0a4ea6de1d52b9996/Configuration | jq -r '[.Hooks[] | select(.Url | startswith("http://192.168.1.102:8012/webhook/jellyfin/"))] | "\(length) hooks"' 2>&1)"
@@ -35,27 +37,27 @@ if want jellyfin; then
   check jf.plugin-home-sections '^Active 3\.' "$(jf_plugin 'Home Screen Sections')"
   check jf.home-sections-index '^plugin="Jellyfin\.Plugin\.HomeScreenSections"$' "$(curl -s -m 8 http://127.0.0.1:8096/web/index.html | grep -o 'plugin="Jellyfin\.Plugin\.HomeScreenSections"' | head -1)"
   check jf.empty-home-sections '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Empty home sections") | .Enabled] | first' 2>&1)"
-  check jf.empty-home-sections-served '^[1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'data-hss-placeholder' 2>&1)"
-  check jf.home-paging-end '^[1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'endPaging' 2>&1)"
-  check jf.home-studio-cards '^2$' "$(jf_api /JavaScriptInjector/private.js | grep -o -e 'window.HssStudios = ' -e 'function openList' | sort -u | wc -l 2>&1)"
+  check jf.empty-home-sections-served '^[1-9]' "$(jf_js | grep -c 'data-hss-placeholder' 2>&1)"
+  check jf.home-paging-end '^[1-9]' "$(jf_js | grep -c 'endPaging' 2>&1)"
+  check jf.home-studio-cards '^2$' "$(jf_js | grep -o -e 'window.HssStudios = ' -e 'function openList' | sort -u | wc -l 2>&1)"
   check jf.upcoming-windows '^\[1,"Months",3,"Months","DD/MM/YYYY","\."\]$' "$(jf_api /Plugins/b8298e012697407ab44daa8dc795e850/Configuration | jq -c '[.Sonarr.UpcomingTimeframeValue,.Sonarr.UpcomingTimeframeUnit,.Radarr.UpcomingTimeframeValue,.Radarr.UpcomingTimeframeUnit,.DateFormat,.DateDelimiter]' 2>&1)"
-  check jf.recently-watched-served '^3$' "$(jf_api /JavaScriptInjector/private.js | grep -o -E 'function (loadRecent|syncRecent|pickSeries)' | sort -u | wc -l)"
+  check jf.recently-watched-served '^3$' "$(jf_js | grep -o -E 'function (loadRecent|syncRecent|pickSeries)' | sort -u | wc -l)"
   check jf.recently-watched-api '^array$' "$(jf_api "/Items?userId=$(jf_api /Users | jq -r '.[0].Id')&Recursive=true&IsPlayed=true&SortBy=DatePlayed&SortOrder=Descending&IncludeItemTypes=Movie,Episode&Limit=1" | jq -r '.Items | type' 2>&1)"
   check jf.recently-watched-series '^number array$' "$(jf_api "/Items?userId=$(jf_api /Users | jq -r '.[0].Id')&Recursive=true&IncludeItemTypes=Series&Fields=RecursiveItemCount&Limit=1" | jq -r '.Items[0].UserData.UnplayedItemCount | type' 2>&1) $(jf_api "/Items?userId=$(jf_api /Users | jq -r '.[0].Id')&Recursive=true&IncludeItemTypes=Episode&IsPlayed=false&ExcludeLocationTypes=Virtual&ParentIndexNumber=0&EnableImages=false&EnableUserData=false&Limit=1" | jq -r '.Items | type' 2>&1)"
-  check jf.home-discover-served '^3$' "$(jf_api /JavaScriptInjector/private.js | grep -o -E 'function (loadDiscover|syncDiscover|homeStyles)' | sort -u | wc -l)"
+  check jf.home-discover-served '^3$' "$(jf_js | grep -o -E 'function (loadDiscover|syncDiscover|homeStyles)' | sort -u | wc -l)"
   check jf.home-networks '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Home networks") | .Enabled] | first' 2>&1)"
   check jf.home-layout '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Home layout") | .Enabled] | first' 2>&1)"
-  check jf.home-layout-served '^3$' "$(jf_api /JavaScriptInjector/private.js | grep -o -E 'function (comingSoon|pickSeed|homeExts)' | sort -u | wc -l)"
+  check jf.home-layout-served '^3$' "$(jf_js | grep -o -E 'function (comingSoon|pickSeed|homeExts)' | sort -u | wc -l)"
   check jf.home-upcoming-pop '^true$' "$(jf_api /Plugins/f5a34f7b2e8a4e6aa7223a216a81b374/Configuration | jq -c '[.CustomJavaScripts[] | select(.Name == "Home upcoming") | .Enabled] | first' 2>&1)"
   check jf.studio-logos '^[1-9]' "$(jf_api '/Studios?Recursive=true&EnableImageTypes=Logo&ImageTypeLimit=1' | jq '[.Items[] | select(.ImageTags.Logo)] | length' 2>&1)"
   check jf.collection-ids-unit '^1$' "$(jf_user_systemctl cat jellyfin-studio-logos.service 2>&1 | grep -c '^ExecStart=.*/collection-ids.py$')"
   check jf.studio-logos-timer '^active$' "$(jf_user_systemctl is-active jellyfin-studio-logos.timer 2>&1)"
   check jf.studio-cards '^ok [1-9][0-9]* cards$' "$(python3 "$DIR/../../Jellyfin/scripts/studio-cards.py" --check 2>&1 | tail -1)"
-  check jf.upcoming-cards-served '^2$' "$(jf_api /JavaScriptInjector/private.js | grep -o -E 'function upcoming(Series|Dates)' | sort -u | wc -l)"
+  check jf.upcoming-cards-served '^2$' "$(jf_js | grep -o -E 'function upcoming(Series|Dates)' | sort -u | wc -l)"
   check jf.home-sections-config '^unchanged$' "$(python3 "$DIR/../../Jellyfin/scripts/home-sections.py" --dry-run 2>&1 | tail -1)"
   check jf.home-sections-locked '^\{"Enabled":true,"AllowUserOverride":false' "$(jf_api /HomeScreen/Meta | jq -c . 2>&1)"
   check jf.home-sections-users '^all [1-9][0-9]* users ok$' "$(python3 "$DIR/../../Jellyfin/scripts/home-sections.py" --check 2>&1 | tail -1)"
-  check jf.home-settings-hidden '^[1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'hss-lock-style' 2>&1)"
+  check jf.home-settings-hidden '^[1-9]' "$(jf_js | grep -c 'hss-lock-style' 2>&1)"
   check jf.auto-collections '^0 libraries would change$' "$(python3 "$DIR/../../Jellyfin/scripts/library-options.py" --dry-run 2>&1 | tail -1)"
   check jf.night-tasks '^0 task\(s\) would change' "$(python3 "$DIR/../../Jellyfin/scripts/night-tasks.py" --dry-run 2>&1 | tail -1)"
   check jf.plugin-intro-skipper '^Active 12\.' "$(jf_plugin 'Intro Skipper')"
@@ -96,7 +98,7 @@ if want jellyfin; then
   check jf.tmdb-posters-nightly '^1$' "$(grep -c '^ExecStart=-.*/tmdb-posters.py$' ~/.config/systemd/user/jellyfin-popular.service 2>&1)"
   # film-only lists carry an order file, lists with a series none (Moonfin shows their seasons as cards otherwise)
   check jf.moonfin-collection-order '^[1-9][0-9]* users [1-9][0-9]* lists missing 0 extra 0$' "$(u=$(jf_api /Users | jq -r '.[] | select(.Policy.IsDisabled | not) | .Id' | tr -d -); a=$(echo "$u" | head -1); c=$(jf_api '/Items?Recursive=true&IncludeItemTypes=BoxSet&Fields=Tags&CollapseBoxSetItems=false' | jq -r '.Items[] | select(.Tags | index("hss-trending") or index("hss-hidden-gems")) | .Id' | tr -d -); m=0; x=0; for b in $c; do n=$(jf_api "/Items?ParentId=$b&userId=$a&IncludeItemTypes=Series&Recursive=false&Limit=0" | jq -r .TotalRecordCount); for k in $u; do f="/srv/appdata/jellyfin/data/plugins/configurations/Moonfin/collections/$k/$b.json"; if [ "$n" = 0 ]; then [ -s "$f" ] || m=$((m+1)); else [ -e "$f" ] && x=$((x+1)); fi; done; done; echo "$(echo "$u" | grep -c .) users $(echo "$c" | grep -c .) lists missing $m extra $x")"
-  check jf.trending-hide-served '^[1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'window.HssTrendingHide = ' 2>&1)"
+  check jf.trending-hide-served '^[1-9]' "$(jf_js | grep -c 'window.HssTrendingHide = ' 2>&1)"
   check jf.trending-path '^active$' "$(jf_user_systemctl is-active jellyfin-trending.path 2>&1)"
   check jf.trending-webhook '^ok$' "$(python3 "$DIR/../../Jellyfin/scripts/trending-webhook.py" check 2>&1)"
   check jf.trending-unwatched '^[0-9]+ placeholders played' "$(python3 "$DIR/../../Jellyfin/scripts/trending-unwatched.py" --check 2>&1 | tail -1)"
@@ -150,24 +152,24 @@ if want popular jellyfin; then
   # Request attribution: every human Seerr user is reached through its Jellyfin link or the Holy Grail sign-in subject, never only by name; identity.json in sync
   check jf.identity-map '^ok [1-9][0-9]* users$' "$(python3 "$DIR/../../Jellyfin/scripts/identity-map.py" --check 2>&1 | tail -1)"
   check jf.identity-timer '^active$' "$(jf_user_systemctl is-active jellyfin-identity.timer 2>&1)"
-  check jf.popular-served '^[1-9][0-9]* [1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'window.HssPopular = ' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'hssPopularNav' 2>&1)"
+  check jf.popular-served '^[1-9][0-9]* [1-9]' "$(jf_js | grep -c 'window.HssPopular = ' 2>&1) $(jf_js | grep -c 'hssPopularNav' 2>&1)"
   # Web: placeholder cards carry the "Not downloaded yet" band; automatic list collections hidden, the household's own lists (HssTrendingHide.user) shown
-  check jf.web-band-collections '^[1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*$' "$(js=$(jf_api /JavaScriptInjector/private.js 2>&1); echo "$(grep -c '.hssTopBand {' <<<"$js") $(grep -c 'function routeId' <<<"$js") $(grep -cF 'return !own[i]' <<<"$js") $(grep -cF '"user": [' <<<"$js")")"
+  check jf.web-band-collections '^[1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]*$' "$(js=$(jf_js 2>&1); echo "$(grep -c '.hssTopBand {' <<<"$js") $(grep -c 'function routeId' <<<"$js") $(grep -cF 'return !own[i]' <<<"$js") $(grep -cF '"user": [' <<<"$js")")"
   # Details overlay: answers only signed-in users (an API key has no user), sidecars written by popular.py and upcoming-popularity.py
   check jf.popular-details-refusals '^401 401$' "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$POP/details?id=x") $(curl -s -o /dev/null -w '%{http_code}' -m 8 -H "X-Emby-Token: $(cat "$DIR/../../Jellyfin/secrets/api-key")" "$POP/details?id=x")"
   # Popular tabs (README "Popular movies and shows"): one file per page and tab, served only to signed-in users
   check jf.popular-tabs-refusals '^401 401$' "$(curl -s -o /dev/null -w '%{http_code}' -m 8 "$POP/tabs?kind=movie&tab=popular") $(curl -s -o /dev/null -w '%{http_code}' -m 8 -H "X-Emby-Token: $(cat "$DIR/../../Jellyfin/secrets/api-key")" "$POP/tabs?kind=movie&tab=popular")"
   check jf.popular-tabs-files '^fresh 6$' "$(python3 -c 'import json,sys,datetime as d;a=[json.load(open(f)) for f in sys.argv[1:]];print("fresh" if all(d.datetime.now()-d.datetime.fromisoformat(x["updated"])<d.timedelta(days=9) and x["rows"] for x in a) else "stale",len(a))' /srv/appdata/jellyfin-popular/tabs-{movie,tv}-{popular,classics,intriguing}.json 2>&1)"
   check jf.popular-details-sidecars '^fresh [1-9][0-9]* fresh [0-9]+$' "$(python3 -c 'import json,sys,datetime as d;print(*[("fresh" if d.datetime.now()-d.datetime.fromisoformat(a["updated"])<d.timedelta(days=9) else "stale")+" "+str(len(a["entries"])) for a in map(lambda f: json.load(open(f)), sys.argv[1:])])' /srv/appdata/jellyfin-popular/details.json /srv/appdata/jellyfin-popular/coming.json 2>&1)"
-  check jf.details-served '^[1-9][0-9]* [1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'HssDetails = api' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'window.HssUpcomingInfo = ' 2>&1)"
+  check jf.details-served '^[1-9][0-9]* [1-9]' "$(jf_js | grep -c 'HssDetails = api' 2>&1) $(jf_js | grep -c 'window.HssUpcomingInfo = ' 2>&1)"
   # Play on TV everywhere: Top 10 card icon, menu + PlayNow, native placements (details, cards, rows, player), Authorization header (X-Emby-Token is refused here)
-  check jf.play-on-tv-served '^[1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'P.cardIcon(doc' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'win.HssPlayTv = Object.assign' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'Sessions/" + encodeURIComponent(sessionId) + "/Playing' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'hssDetailTv' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'MediaBrowser Token=' 2>&1)"
+  check jf.play-on-tv-served '^[1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9][0-9]* [1-9]' "$(jf_js | grep -c 'P.cardIcon(doc' 2>&1) $(jf_js | grep -c 'win.HssPlayTv = Object.assign' 2>&1) $(jf_js | grep -c 'Sessions/" + encodeURIComponent(sessionId) + "/Playing' 2>&1) $(jf_js | grep -c 'hssDetailTv' 2>&1) $(jf_js | grep -c 'MediaBrowser Token=' 2>&1)"
   # Remove from Continue watching: served script, and live on the canary only: the position write drops it from Resume, nothing else changes, Next Up keeps the series, undo restores
-  check jf.continue-remove-served '^[1-9][0-9]* [1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'window.HssContinueRemove = start(window)' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'PlaybackPositionTicks: ticks' 2>&1)"
+  check jf.continue-remove-served '^[1-9][0-9]* [1-9]' "$(jf_js | grep -c 'window.HssContinueRemove = start(window)' 2>&1) $(jf_js | grep -c 'PlaybackPositionTicks: ticks' 2>&1)"
   check jf.continue-remove-api '^ok ' "$(python3 "$DIR/../../Jellyfin/scripts/continue-remove-check.py" 2>&1 | tail -1)"
-  check jf.popular-home-slot '^[1-9]' "$(jf_api /JavaScriptInjector/private.js | grep -c 'HssExtraRows' 2>&1)"
+  check jf.popular-home-slot '^[1-9]' "$(jf_js | grep -c 'HssExtraRows' 2>&1)"
   # Jellyfin calls pause() on every .itemsContainer of the home tab: a plain one of ours breaks every route change away from home.
-  check jf.home-pause-safe '^[1-9][0-9]* 0$' "$(jf_api /JavaScriptInjector/private.js | grep -c 'function pausable' 2>&1) $(jf_api /JavaScriptInjector/private.js | grep -c 'class=\"itemsContainer hssTopScroll' 2>&1)"
+  check jf.home-pause-safe '^[1-9][0-9]* 0$' "$(jf_js | grep -c 'function pausable' 2>&1) $(jf_js | grep -c 'class=\"itemsContainer hssTopScroll' 2>&1)"
   # the hook listener (8098) is internal only: a wrong secret inside the container gives 403, the public path 404
   check jf.popular-hook-refusals '^403 404$' "$(docker exec jellyfin-popular python3 -c 'import urllib.request as u,urllib.error as e
 try: u.urlopen(u.Request("http://127.0.0.1:8098/hook/x", b"{}", method="POST"), timeout=5)
