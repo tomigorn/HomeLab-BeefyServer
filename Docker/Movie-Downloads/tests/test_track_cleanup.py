@@ -248,6 +248,52 @@ class Mp4(unittest.TestCase):
         self.assertEqual(run_plan(info(audio(1, "eng", default=True), sub(2, "fre")))["target"], MKV)
 
 
+class SdhFlag(unittest.TestCase):
+    def plan_for(self, *subs):
+        mi = info(audio(1, "eng", default=True), *subs)
+        tracks = tc.parse_tracks(mi)
+        return tracks, tc.plan(MKV, tracks, want(), 1)
+
+    def test_named_sdh_gets_the_flag(self):
+        tracks, p = self.plan_for(sub(2, "eng", "English (SDH)"))
+        self.assertTrue(p["edits"][2]["hi"])
+
+    def test_flagged_is_named_sdh(self):
+        tracks, p = self.plan_for(sub(2, "eng", "English", hi=True))
+        self.assertEqual(p["edits"][2]["name"], "English (SDH)")
+        self.assertTrue(p["edits"][2]["hi"])
+
+    def test_plain_track_not_flagged(self):
+        tracks, p = self.plan_for(sub(2, "eng", "English"))
+        self.assertFalse(p["edits"][2]["hi"])
+
+    def test_right_name_but_missing_flag_is_a_change(self):
+        tracks, p = self.plan_for(sub(2, "eng", "English (SDH)"))
+        self.assertEqual(p["action"], "do")
+        self.assertEqual(tc.changes(p, tracks)[2], {"hi": True})
+        self.assertIn("flag-hearing-impaired=1", tc.propedit_args(MKV, p, tracks))
+
+    def test_flagged_and_named_right_is_ok(self):
+        tracks = tc.parse_tracks(info(audio(1, "eng", "English (Original)", default=True), sub(2, "eng", "English (SDH)", hi=True)))
+        self.assertEqual(tc.plan(MKV, tracks, want(), 1)["action"], "ok")
+
+    def test_remux_sets_the_flag(self):
+        tracks, p = self.plan_for(sub(2, "eng", "English (SDH)"), sub(3, "fre"))
+        a = tc.remux_args(MKV, "/tmp/o.mkv", p, tracks)
+        self.assertIn("2:yes", values(a, "--hearing-impaired-flag"))
+
+    def test_verify_checks_the_flag(self):
+        mi = info(audio(1, "eng", default=True), sub(2, "eng", "English (SDH)"))
+        tracks = tc.parse_tracks(mi)
+        p = tc.plan(MKV, tracks, want(), 1)
+        self.assertTrue(any("hearing" in x for x in tc.verify(mi, mi, p)))
+
+    def test_restore_brings_back_the_flag(self):
+        mi = info(audio(1, "eng", default=True), sub(2, "eng", "English (SDH)", hi=True))
+        a = tc.restore_args("/c.mkv", "/r.mkv", "/o.mkv", {"mkvmerge": mi, "removed": []})
+        self.assertIn("2:yes", values(a, "--hearing-impaired-flag"))
+
+
 class RemuxArgs(unittest.TestCase):
     def test_args(self):
         mi = info(audio(1, "eng", "英语", default=True), audio(2, "spa"), sub(3, "eng"), sub(4, "fre"))

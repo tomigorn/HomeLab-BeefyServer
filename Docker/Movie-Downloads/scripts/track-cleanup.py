@@ -139,7 +139,7 @@ def parse_tracks(info):
                     "forced": bool(p.get("forced_track")), "default": bool(p.get("default_track")), "uid": p.get("uid"),
                     "hi": sub and (bool(p.get("flag_hearing_impaired")) or bool(pgs.SDH.search(name))),
                     "commentary": not sub and (bool(p.get("flag_commentary")) or bool(COMMENTARY.search(name))),
-                    "commentary_flag": bool(p.get("flag_commentary")), "signs": sub and pgs.signs_songs(name), "variant": variant(name, p.get("language_ietf")),
+                    "commentary_flag": bool(p.get("flag_commentary")), "hi_flag": bool(p.get("flag_hearing_impaired")), "signs": sub and pgs.signs_songs(name), "variant": variant(name, p.get("language_ietf")),
                     "text": sub and is_text(codec_id, tr.get("codec") or ""), "bytes": int(p.get("tag_number_of_bytes") or 0)})
     return out
 
@@ -195,7 +195,7 @@ def plan(path, tracks, want, nlink):
         if t["type"] == "audio":
             edits[t["id"]] = {"name": track_name(t, t["lang"], t is orig), "default": (t is orig) if orig else t["default"], "commentary": t["commentary"]}
         else:
-            edits[t["id"]] = {"name": track_name(t, t["lang"]), "default": False}
+            edits[t["id"]] = {"name": track_name(t, t["lang"]), "default": False, "hi": t["hi"]}
     convert = suffix == ".mp4"
     p = {"action": "ok", "drop": sorted(drop), "edits": edits, "convert": convert, "original": orig["id"] if orig else None, "sync": {},
          "target": path[:-len(suffix)] + ".mkv", "remux": bool(drop) or convert}
@@ -214,6 +214,8 @@ def changes(p, tracks):
             d["name"] = e["name"]
         if e["default"] != t["default"]:
             d["default"] = e["default"]
+        if "hi" in e and e["hi"] != t["hi_flag"]:
+            d["hi"] = e["hi"]
         if e.get("commentary") and not t["commentary_flag"]:
             d["commentary"] = True
         if e.get("language") and e["language"] != t["lang"]:
@@ -362,6 +364,8 @@ def remux_args(src, out, p, tracks):
         if e.get("language"):
             a += ["--language", f"{t['id']}:{e['language']}"]
         a += ["--track-name", f"{t['id']}:{e['name']}", "--default-track-flag", f"{t['id']}:{'yes' if e['default'] else 'no'}"]
+        if "hi" in e:
+            a += ["--hearing-impaired-flag", f"{t['id']}:{'yes' if e['hi'] else 'no'}"]
         if e.get("commentary"):
             a += ["--commentary-flag", f"{t['id']}:yes"]
         if t["id"] in p["sync"]:
@@ -386,6 +390,8 @@ def propedit_args(path, p, tracks):
             a += ["--set", f"name={d['name']}"]
         if "default" in d:
             a += ["--set", f"flag-default={int(d['default'])}"]
+        if "hi" in d:
+            a += ["--set", f"flag-hearing-impaired={int(d['hi'])}"]
         if "commentary" in d:
             a += ["--set", "flag-commentary=1"]
         if "language" in d:
@@ -419,6 +425,8 @@ def verify(before, after, p):
                 problems.append(f"track {a['id']} name {pb.get('track_name')!r}, expected {e['name']!r}")
             if bool(pb.get("default_track")) != e["default"]:
                 problems.append(f"track {a['id']} default flag")
+            if "hi" in e and bool(pb.get("flag_hearing_impaired")) != e["hi"]:
+                problems.append(f"track {a['id']} hearing-impaired flag")
             if norm(pb.get("language")) != (e.get("language") or norm(pa.get("language"))):
                 problems.append(f"track {a['id']} language {pb.get('language')}")
     da = before.get("container", {}).get("properties", {}).get("duration") or 0
@@ -470,6 +478,8 @@ def restore_args(current, removed, out, meta):
               "--default-track-flag", f"{n}:{'yes' if p.get('default_track') else 'no'}"]
         if t["type"] == "audio":
             a += ["--commentary-flag", f"{n}:{'yes' if p.get('flag_commentary') else 'no'}"]
+        else:
+            a += ["--hearing-impaired-flag", f"{n}:{'yes' if p.get('flag_hearing_impaired') else 'no'}"]
         if sync.get(t["id"]):
             a += ["--sync", f"{n}:{-sync[t['id']]}"]
     if gone:
