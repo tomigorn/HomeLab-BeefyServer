@@ -1122,7 +1122,7 @@ Picture subtitles (PGS) force a transcode with burn-in in the web and TV apps. E
 | Tests | `python3 tests/test_pgs_subtitles.py` |
 
 ### Embedded tracks
-Streaming releases carry every language (up to 29 audio and 50 subtitle tracks); Jellyfin lists all of them. `scripts/track-cleanup.py` keeps only the languages we use; spec [docs/specs/embedded-track-cleanup.md](../../docs/specs/embedded-track-cleanup.md). Test run on 5 files 2026-12-16; **library timer off until the owner arms it**, new imports are cleaned since 2026-12-16.
+Streaming releases carry every language (up to 29 audio and 50 subtitle tracks); Jellyfin lists all of them. `scripts/track-cleanup.py` keeps only the languages we use; spec [docs/specs/embedded-track-cleanup.md](../../docs/specs/embedded-track-cleanup.md). Test run on 5 files 2026-12-16, played by the owner 2026-12-17; **library timer enabled 2026-12-17 00:40** (first run 22:16), new imports are cleaned since 2026-12-16. A track named SDH always carries the hearing-impaired flag and a flagged one is named SDH.
 
 | | |
 |---|---|
@@ -1138,7 +1138,7 @@ Streaming releases carry every language (up to 29 audio and 50 subtitle tracks);
 | On import | `scripts/original-audio-hook.sh` also writes `/config/track-cleanup.queue` → `systemd/track-cleanup-import.path` → `track-cleanup.py --queue` (root, nice 19, idle I/O, media lock per file, own keep-awake hold), after the file's ClamAV scan (as original-audio; waiting files in `track-cleanup.wait`); then each handled file goes on to the [Import chain](#import-chain) |
 | Library | `sudo scripts/track-cleanup.py library [--dry-run] [--until HH:MM] [--limit N]`: films/episodes whose Radarr/Sonarr media info lists a language to drop (or an MP4), SSD only (HDD never touched), unchanged files done before skipped (`state.json`); `--dry-run` per file and totals |
 | Dry run 2026-12-16 | 716 SSD files, 1086 audio + 13 807 subtitle tracks, **203.6 GB SSD disk space freed**, ~1484 min (~25 h, about 3 nights at 40 files); 8 MP4 → MKV; 32 HDD files (335 GB file size) not in the run |
-| Timer | `systemd/track-cleanup.timer` 22:16 → `track-cleanup.service` → `library --until 01:50 --limit 40`, ordered after `pgs-subtitles.service` (waits for it), skipped while upscale runs, `Nice=19`, idle I/O, holds beefy awake. Installed, **disabled**; arm: `sudo systemctl enable --now track-cleanup.timer` (runs only when beefy is awake at 22:16: night downloads or the PGS wake) |
+| Timer | `systemd/track-cleanup.timer` 22:16 → `track-cleanup.service` → `library --until 01:50 --limit 40`, ordered after `pgs-subtitles.service` (waits for it), skipped while upscale runs, `Nice=19`, idle I/O, holds beefy awake. **Enabled 2026-12-17 00:40** (`sudo systemctl enable --now track-cleanup.timer`; runs only when beefy is awake at 22:16: night downloads or the PGS wake) |
 | Reports | `/srv/appdata/track-cleanup/reports.jsonl` (left alone, sync > 5 s or unclear, errors); run output one JSON line per file (journal) |
 | Single files | `sudo scripts/track-cleanup.py [--dry-run] FILE…` |
 | Image | `sudo docker build --network host -t track-lang:local scripts/track-lang` (lingua 2.2.0, ~565 MB image size) |

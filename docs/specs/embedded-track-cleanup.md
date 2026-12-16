@@ -1,6 +1,6 @@
 # Embedded tracks: only the languages we use
 
-Status: 🔨 built and tested 2026-12-16, import hook live; night timer installed off until the owner arms it; playback in the web player and TV app open (owner).
+Status: ✅ built and tested 2026-12-16, import hook live; owner played Vox Machina S01E01 and Leftovers S01E01 in the web player 2026-12-17 ("track cleanup ok", TV checked by simulation); night timer `track-cleanup.timer` enabled 2026-12-17 00:40 (first run 22:16).
 
 ## Why
 - Streaming releases carry every language: 20–30 subtitle tracks and up to 29 audio tracks per episode (Vox Machina, Clone Wars, The Boys, Invincible, Ted Lasso, …). Jellyfin lists every track in the file and cannot hide any.
@@ -25,7 +25,7 @@ Status: 🔨 built and tested 2026-12-16, import hook live; night timer installe
 ## Done-list
 1. ✅ Tests first: keep/drop rules per track (language, forced, hi, commentary, original, `subs-`/`audio-` tags), names, flags, never the last audio, MP4 → MKV; plus language check, sync thresholds, backup, restore, expiry, library filter: `tests/test_track_cleanup.py` 78 tests, `tests/test_original_audio_hook.sh` 24 (2 new).
 2. ✅ Dry run over the library (2026-12-16): 716 SSD files, 1086 audio + 13 807 subtitle tracks, 203.6 GB SSD disk space freed, ~1484 min (~25 h); 8 MP4 → MKV; 32 HDD files (335 GB file size) left out (HDD never touched).
-3. 🔨 Test run on 5 files incl. an MP4 and an anime MKV: done 2026-12-16 (below), file check ok, Jellyfin lists the new tracks; restore tried once (Clone Wars S01E01) and re-run. Open: played in the web player and the TV app (owner).
+3. 🔨 Test run on 5 files incl. an MP4 and an anime MKV: done 2026-12-16 (below), file check ok, Jellyfin lists the new tracks; restore tried once (Clone Wars S01E01) and re-run. Played in the web player 2026-12-17 (owner), TV by simulation.
 4. ✅ Night timer (installed, off) and import hook (live); post-update checks `md.track-cleanup`, `md.track-cleanup-ffsubsync`; CUSTOMIZATIONS, README "Embedded tracks", night schedule 22:16.
 5. ✅ Wiki "Audio & subtitles": fewer tracks, which ones stay.
 
@@ -49,6 +49,8 @@ Status: 🔨 built and tested 2026-12-16, import hook live; night timer installe
 - Import path tested with a queue line (The Leftovers S01E01): run fine, nothing to change.
 
 ## Decisions
+- 2026-12-17 owner: web player test of Vox Machina S01E01 and Leftovers S01E01 ok ("track cleanup ok"), TV checked by simulation; `track-cleanup.timer` enabled 00:40, first run 22:16.
+- 2026-12-17 fix: a track named "SDH" always gets the hearing-impaired flag and a flagged one is always named SDH (the name came from the flag or the name text, but the flag itself was never written: Vox Machina's "English (SDH)" had no flag, Leftovers' had it from the release). Flag set with the other edits (`--hearing-impaired-flag` / `flag-hearing-impaired`), checked after writing, restored with `restore`; Vox Machina S01E01 fixed through the script.
 - 2026-12-16 build: language detection lingua (offline), sync check Bazarr's ffsubsync; Python like the PGS job (the repo's Rust default yields to the owner's brief); night slot 22:16–01:50 after the PGS run, 40 files a night; forced subtitles get no sync check (few lines, as Bazarr); a converted MP4 stays MKV after a restore; backups per run, removed after 30 days by the night run.
 - 2026-12-16 owner: spec OK; all ⭐: German forced and SDH tracks are kept on every title; removed tracks backed up 30 days; re-sync above ±0.5 s, report above ±5 s.
 - 2026-12-16 (owner): clean embedded subtitles and audio to English, German and the original (plus per-title choices) with a backup; Jellyfin preferred subtitle language English for every user (done); Wonder Man replaced, QHstudIo blocked (done).
