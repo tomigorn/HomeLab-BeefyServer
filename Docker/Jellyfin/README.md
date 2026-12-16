@@ -458,7 +458,7 @@ Jellyfin posts each member's playback to their own Floppy account (`../Floppy/`,
 | Plugin | Repo | Version | Config |
 |---|---|---|---|
 | Webhooks (shemanaev) | `https://raw.githubusercontent.com/shemanaev/jellyfin-plugin-repo/master/manifest.json` | 3.10.0.120000 (Jellyfin shows 3.10.0.0) | `/config/data/plugins/configurations/Jellyfin.Webhooks.xml`, holds the members' Floppy tokens (full API keys), not in git |
-| JavaScript Injector (n00bcodr) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/12/manifest.json` | 4.1.0.0 | `/config/data/plugins/configurations/Jellyfin.Plugin.JavaScriptInjector.xml`, entry "Rate in Tracker" written by `tracker-link.py`. Every script that writes the config (`tracker-link.py` and its users `popular-ui.py` / `home-placeholders.py`, `popular.py`, `studio-logos.py`, `upcoming-popularity.py`) reads, changes and writes it under one shared lock `~/.local/state/jellyfin-injector.lock` (`flock`, waits up to 5 min): the 04:38 and 04:39 runs overlap and would lose each other's entry |
+| JavaScript Injector (n00bcodr) | `https://raw.githubusercontent.com/n00bcodr/jellyfin-plugins/main/12/manifest.json` | 4.2.0.0 (auto-update 2026-12-07; serves each script as a JSON string `var code = "…"` run from a script element, so quotes and + show as `\u0022` / `\u002B` in `private.js`: the post-update checks grep the decoded source, `scripts/injected-source.py`) | `/config/data/plugins/configurations/Jellyfin.Plugin.JavaScriptInjector.xml`, entry "Rate in Tracker" written by `tracker-link.py`. Every script that writes the config (`tracker-link.py` and its users `popular-ui.py` / `home-placeholders.py`, `popular.py`, `studio-logos.py`, `upcoming-popularity.py`) reads, changes and writes it under one shared lock `~/.local/state/jellyfin-injector.lock` (`flock`, waits up to 5 min): the 04:38 and 04:39 runs overlap and would lose each other's entry |
 
 - Not the official "Webhook" plugin: its payload has only the episode's own ids, and 12.1 episodes have no TMDB id. shemanaev's "Default" format nests the series with its TMDB id, so episodes land on their show.
 - Route: `http://192.168.1.102:8012/webhook/jellyfin/<token>`, beefy's own published Floppy port (hairpin), never Traefik: `/webhook/` is 403 there. DOCKER-USER lets only the `jellyfin` subnet and fastpi reach that port.
@@ -864,22 +864,24 @@ Episodes and films get **"Skip intro" / "Skip credits"** buttons. Buttons only, 
 
 | Plugin | Repo | Version | Config |
 |---|---|---|---|
-| Intro Skipper (intro-skipper) | `https://intro-skipper.org/manifest.json` | 12.0.6.0 (targetAbi 12.2) | `/config/data/plugins/configurations/IntroSkipper.xml`; defaults kept in `~/backups/jellyfin/IntroSkipper.xml.default-12.0.6.0` |
+| Intro Skipper (intro-skipper) | `https://intro-skipper.org/manifest.json` | 12.0.8.0 (installed by the auto-update; defaults file below is from 12.0.6.0) | `/config/data/plugins/configurations/IntroSkipper.xml`; defaults kept in `~/backups/jellyfin/IntroSkipper.xml.default-12.0.6.0` |
 
 - Detects intros, credits, recaps, previews (also from subtitles: "Previously on", "Was bisher geschah"), commercials. It writes them as Jellyfin's native **media segments**; Intro Skipper is the only segment provider (both libraries, default on).
 - Changed from the defaults: automatic analysis of new items **off** (it would run in the day), subtitle recap/preview detection **on**. Auto skip intro/credits stays **off**, File Transformation injection stays **off**: the client's native button is the only one.
-- Analysis: task "Detect and Analyze Media Segments" daily **22:05** (night downloads) and **04:13** (window, after the 04:10 library scan), set by `scripts/night-tasks.py`. Already analysed seasons are skipped, so a night run only does new episodes. The idle watcher sees the run as CPU/disk load (15 % / 2 MB/s); 04:13 is inside the window hold.
+- Analysis: right after each import the import chain scans that file's season (Movie-Downloads README "Import chain": `POST /Intros/ScanSeason/{seriesId}/{seasonId}`), so buttons are there minutes after the download. Catch-up: task "Detect and Analyze Media Segments" daily **22:05** (night downloads) and **04:13** (window, after the 04:10 library scan), set by `scripts/night-tasks.py`. Already analysed seasons are skipped, so a night run only does new episodes. The idle watcher sees the run as CPU/disk load (15 % / 2 MB/s); 04:13 is inside the window hold.
 - Re-analyse a series: Dashboard -> Intro Skipper (main menu) -> series / season -> erase its segments, then Dashboard -> Scheduled Tasks -> "Detect and Analyze Media Segments" -> run (in the evening; beefy's CPU is busy for minutes per season).
 
 | Client | Button |
 |---|---|
 | Web, Jellyfin Android / iOS app, Samsung TV (Tizen) app (all run jellyfin-web) | yes: Intro and Credits default to "Ask to skip" |
 | Android TV app | own media segment setting (Settings -> Playback), not tested here |
-| Recap, Preview, Commercial | off by default on every device: Settings -> Playback -> Advanced (bottom) -> "Ask to skip". Per device, the server cannot set it |
+| Recap, Preview | "Ask to skip" by default since 2026-12-16 (web, Android/iOS app): injector entry "Recap and preview: ask to skip" (`segment-defaults/segment-defaults.js`) sets jellyfin-web's per-device setting `<userId>-segmentTypeAction__Recap` / `__Preview` in localStorage (jellyfin-web 12.4 `src/apps/legacy/features/playback/utils/mediaSegmentSettings.ts`, `src/scripts/settings/appSettings.js`) only where the device has none; a choice made in Settings -> Playback -> Advanced stays. Push: `bash scripts/backup-config.sh segment-defaults && python3 scripts/segment-defaults.py`; tests `cd scripts && python3 -m unittest test_segment_defaults`, JS `sudo docker run --rm -v "$PWD":/w -w /w node:24-alpine node --test "segment-defaults/*.test.mjs"` |
+| Commercial | off by default on every device (Settings -> Playback -> Advanced) |
+| Moonfin | own setting `mediaSegmentActions` (Moonfin-Core `lib/preference/user_preferences.dart`, default `intro:askToSkip,outro:askToSkip`, synced through Moonbase); not changed here: recap/preview by hand in Moonfin's settings |
 
 | Task | Command (in `Docker/Jellyfin/`) |
 |---|---|
-| Check | `../_global/scripts/post-update-check.sh Jellyfin` (ids `jf.plugin-intro-skipper`, `jf.intro-skipper-*`, `jf.segment-provider`) |
+| Check | `../_global/scripts/post-update-check.sh Jellyfin` (ids `jf.plugin-intro-skipper`, `jf.intro-skipper-*` incl. `jf.intro-skipper-scan-api`, `jf.segment-provider`, `jf.segment-defaults`) |
 | Rollback | stop jellyfin, remove `/srv/appdata/jellyfin/data/plugins/Intro Skipper_*`, start. Pre-change backup: `~/backups/jellyfin/jellyfin-config-pre-introskipper-2026-10-27-210156.tar.gz` |
 
 ## Moonfin (Moonbase plugin) (2026-10-30)
