@@ -12,6 +12,7 @@ Usage: scripts/pgs-subtitles.py [--dry-run] FILE...            one or more files
 Image: sudo docker build --network host -t pgs-ocr:local Docker/Movie-Downloads/scripts/pgs-ocr"""
 import datetime
 import fcntl
+import itertools
 import json
 import os
 import pathlib
@@ -415,8 +416,14 @@ def parse_tsv(text, pages):
     return out
 
 
+_runs = itertools.count(1)
+# measured 2026-12-17 (1100-cue track): peak 85 MiB, one core (OMP_THREAD_LIMIT=1). Limit about 3x
+MEM, SWAP, CPUS = "256m", "512m", "1"
+
+
 def container(work, *args, entrypoint=None):
-    cmd = ["docker", "run", "--rm", "--network", "none", "--user", OCR_USER, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
+    """Throw-away Tesseract container: named and memory-limited (host.mem-limits)."""
+    cmd = ["docker", "run", "--rm", "--name", f"pgs-subtitles-{os.getpid()}-{next(_runs)}", "--network", "none", "--memory", MEM, "--memory-swap", SWAP, "--cpus", CPUS, "--user", OCR_USER, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges", "--cpu-shares", "2", "-e", "OMP_THREAD_LIMIT=1", "-v", f"{work}:/w:ro"]
     cmd += (["--entrypoint", entrypoint] if entrypoint else []) + [OCR_IMAGE, *args]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
