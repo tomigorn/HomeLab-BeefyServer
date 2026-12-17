@@ -19,6 +19,8 @@ if want floppy; then
   check floppy.discover-refresh-selftest '^ok internals$' "$(s=; [ -w /var/run/docker.sock ] || s="sudo -n"; $s python3 -I /usr/local/lib/floppy-discover-refresh/discover-refresh.py selftest 2>&1 | tail -1)"
   check floppy.discover-refresh-timer '^enabled success$' "$(systemctl is-enabled floppy-discover-refresh.timer 2>&1) $(systemctl show -p Result --value floppy-discover-refresh.service 2>&1)"
   check floppy.discover-refresh-root-copy '^root:root 644 root:root 644 same$' "$(stat -c '%U:%G %a' /usr/local/lib/floppy-discover-refresh/discover-refresh.py /usr/local/lib/floppy-discover-refresh/discover-refresh-apply.py 2>&1 | xargs) $(for f in discover-refresh.py discover-refresh-apply.py; do cmp -s "$FLOPPY_DIR/scripts/$f" "/usr/local/lib/floppy-discover-refresh/$f" || { echo differs; exit; }; done; echo same)"
+  # Google Books key is optional: absent = Amazon covers off; present = mode 600 and the job accepts it (google=on)
+  check floppy.google-books-key '^(absent google=off|[a-z]+:[a-z]+ 600 google=on)$' "$(f="$FLOPPY_DIR/secrets/google_books_api_key"; if [ -e "$f" ]; then stat -c '%U:%G %a' "$f"; else echo absent; fi) $(python3 -I /usr/local/lib/floppy-discover-refresh/discover-refresh.py key-state 2>&1 | tail -1)"
   # floppy-sync key expires after 365 days, weekly rotation 45 days before: timer on, last run ok, > 30 days left
   check floppy.abs-key-rotate '^enabled ok$' "$(systemctl is-enabled floppy-abs-key-rotate.timer 2>&1) $(python3 -c 'import json,time; s=json.load(open("/var/lib/floppy-abs-key/status.json")); print("ok" if s["ok"] and s["expires"] and s["expires"] - time.time() > 30 * 86400 else "failed-or-expiring")' 2>&1 | tail -1)"
 fi

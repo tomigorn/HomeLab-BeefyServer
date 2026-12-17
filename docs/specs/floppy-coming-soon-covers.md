@@ -1,6 +1,6 @@
 # Floppy "Coming soon": covers for every entry
 
-Status: 🔨 owner OK 2026-12-17 "as recommended" (all ⭐), built and live 2026-12-17; waits for the owner's hand test.
+Status: 🔨 owner OK 2026-12-17 "as recommended" (all ⭐), built and live 2026-12-17; waits for the owner's hand test. Amazon covers need a Google Books key since 2026-12-17 (Decisions): without the key file there are none.
 
 ## Goal
 Floppy's Discover "coming soon" rows show a real cover wherever one exists anywhere, and the entries that are junk are handled on purpose. Today 32 of 60 book entries and 2 of 19 TV entries have the grey placeholder.
@@ -34,7 +34,7 @@ So **junk = 6 of 32** books (4 no ISBN + 2 old reprints), none of them has a cov
 ## What
 | | Rule |
 |---|---|
-| Source order (books) | Floppy's own lookup (as now) → Open Library by edition, work, ISBN (as now) → **Amazon by ISBN-10** (new) → Google Books by ISBN, only once there is a key (open question) |
+| Source order (books) | Floppy's own lookup (as now) → Open Library by edition, work, ISBN (as now) → **Amazon by ISBN-10 only when Google Books confirms it** (owner 2026-12-17: title matches and Google's own cover looks like Amazon's; else Google's own image or none). No key file: no Amazon, no Google |
 | Where it plugs in | the cover step of `discover-refresh.py` (built 2026-12-16, [spec](floppy-discover-refresh.md)); same 24 h memory of lookups, slow (1.5 s between requests), only entries still without a picture, so ~20 requests per day |
 | Showing | entries with a cover or with an ISBN and a publisher stay, placeholder if no cover; junk: see open question 1 |
 | TV | nothing to fetch today (no source has a poster); the entries refill themselves when TMDB gets one, the existing sweep does that |
@@ -64,3 +64,8 @@ Floppy's code and its artwork for films, series, anime, games; the refresh and r
   2. Amazon (ISBN-10 image URL, after Open Library by ISBN): our job downloads the picture into Floppy's own cover store (`/covers/<hash>.jpg`, same origin); no new host in Floppy's CSP or approved list, no Floppy change.
   3. Google Books: skipped. 4. Orell Füssli: dropped.
   5. The 13 real books and 2 series with no cover anywhere: placeholder, the sweep retries daily (misses are remembered 24 h).
+- 2026-12-17 owner (⭐ a) after the research (Amazon's ISBN-10 image sometimes shows another product: "The Uncanny X-Men: The Dark Phoenix Saga" showed "The Art of the Uncanny X-Men", "The Sixth Faction #2" showed "The Last Testimony"; Floppy's ISBNs are right): get a free Google Books API key (the owner creates it); an Amazon cover is used only when Google Books confirms it.
+  Built: key in `Docker/Floppy/secrets/google_books_api_key` (0600, gitignored; no file = no Amazon covers, Open Library by ISBN stays). Google `volumes?q=isbn:` must return a volume with a matching title (normalised: case, accents, punctuation, articles; a subtitle or volume number after at least half of the words is fine, another volume or book is not) and its own cover; Amazon's picture is used only when an 8x8 difference hash of it is within 10 of 64 bits of Google's thumbnail (same cover 0-3, other books 24+ on the fixtures), else Google's own image (zoom 2 when it shows the same cover) or none. A volume without a thumbnail cannot confirm Amazon.
+  Finding: for Dark Phoenix Google's own thumbnail is the same wrong picture as Amazon's (distance 0), so only the title check catches it; for Sixth Faction the picture check catches it (distance 29). Both are tests with the real pictures (`scripts/fixtures/`); the Google API answer for Dark Phoenix in the test is constructed from that finding, not recorded (no key yet).
+  Stored Amazon covers are audited once per 30 days (pixel match with Amazon's image, then the same confirmation) and reset when unconfirmed.
+  Result 2026-12-17 without key: 13 stored covers removed per user (12 Amazon + 1 Open Library picture identical to Amazon's), coming soon 54 entries, 25 without cover, 1 local cover left (Open Library by ISBN). The 13: the Emiya Family 7, TimeLess, The Pocket Shells, Unauthorized Bread, The Vault of Heaven, The Amazonian Odyssey, On Gramsci and Bourdieu, The Uncanny X-Men: The Dark Phoenix Saga, Steel Rain, The world is full of beautiful quiet things, Just One More Chapter, The Sixth Faction #2, Switch Words. With the key the confirmed ones come back, Google's own image for the wrong ones.
