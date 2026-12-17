@@ -215,11 +215,11 @@ class PolicyCheck(unittest.TestCase):
     def test_env_secrets(self):
         self.project("P", [svc("app", extra=textwrap.dedent("""\
             environment:
-              DB_PASSWORD: hunter2plain
+              DB_PASSWORD: hunter2plain  # leak-check: ok
               API_KEY: ${FROM_ENV}
               APIKEY: x1
-              PASSWORD_FILE: /run/secrets/db
-              CLIENT_SECRET: /run/secrets/client
+              PASSWORD_FILE: /run/secrets/db  # leak-check: ok
+              CLIENT_SECRET: /run/secrets/client  # leak-check: ok
               KEYBOARD_LAYOUT: de
               MONKEY: banana
               AUTH_TOKEN: ""
@@ -227,8 +227,8 @@ class PolicyCheck(unittest.TestCase):
               SECRETS: "0"
               DISABLE_PASSWORD_AUTH: "true"
               USE_REFRESH_TOKEN: "false"
-              OAUTH_TOKEN_URL: https://sso.example/token
-              AzureAd__ClientSecretExpiration: '2027-01-01'""")) ], env="FROM_ENV=s3cr3tfromenv\n")
+              OAUTH_TOKEN_URL: https://sso.example/token  # leak-check: ok
+              AzureAd__ClientSecretExpiration: '2027-01-01'""")) ], env="FROM_ENV=s3cr3tfromenv\n")  # leak-check: ok
         rc, out, err = self.run_check()
         self.assertEqual(self.lines(out), ["P/app: env_secret (APIKEY)", "P/app: env_secret (API_KEY)",
                                            "P/app: env_secret (DB_PASSWORD)", "P/app: env_secret (SECRET_KEY_BASE)"])
