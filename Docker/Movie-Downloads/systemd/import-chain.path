@@ -3,7 +3,9 @@ Description=Import chain: track cleanup handed on an imported file (Intro Skippe
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Path]
-PathChanged=/srv/appdata/import-chain/queue
+# state, not events: the next bounded run starts after each run while files are queued or claimed
+PathExists=/srv/appdata/import-chain/queue
+PathExists=/srv/appdata/import-chain/queue.work
 Unit=import-chain.service
 
 [Install]
