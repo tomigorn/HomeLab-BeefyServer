@@ -2,6 +2,7 @@
 """Import chain (docs/specs/import-chain.md): right after track cleanup, per imported file: Intro Skipper analyses the file's season (a film: the film), chapters are written for that one file from the fresh markers, then Jellyfin refreshes the item. The night runs (Intro Skipper 22:05/04:13, chapters 01:55/04:47) stay as catch-up.
 Intro Skipper 12.0.8.0 API (VisualizationController, elevated): POST /Intros/ScanSeason/{seriesId}/{seasonId} (a film: its id twice) queues a manual scan of that season only (its automatic segments and cache are erased first, user segments kept), GET /Intros/ScanStatus/{seasonId} -> isQueued false once it ran; the segments then reach Jellyfin's MediaSegments through the plugin's projection worker.
 Skips: the test film Nosferatu. A season pack arrives file by file (each after its ClamAV scan): its files are held while more of that folder wait in track cleanup (max 60 min), then one scan.
+Retries: a file whose step is lock-busy is deferred (stays queued, no try counted); a real error is retried, MAX_ATTEMPTS tries in all (counted in queue.work), then dropped with a log line and a line in queue.gave-up (metric beefy_import_chain_gave_up_total, exit 1). A run ends with ERROR_PAUSE while files stay queued for a retry, and stops taking new files after RUN_BUDGET.
 Bounded runs: one service run takes one folder (a season, a film) of at most MAX_FILES files, then ends; the claimed files stay in queue.work until done (a killed run loses nothing, its folder runs again), and import-chain.path starts the next run while queue or queue.work exist.
 Usage: scripts/import-chain.py --queue     one step of the files track cleanup handed on (/srv/appdata/import-chain/queue): one folder, or wait for a held one
        scripts/import-chain.py FILE...     single files (root, host paths under /srv/video/media); one JSON line per file"""
@@ -30,7 +31,9 @@ SEGMENT_STEP = 5
 HOLD_MAX = 3600      # a season whose files are still in track cleanup waits at most this long for its one scan
 HOLD_STEP = 60
 MAX_FILES = 30       # per run: a full season, the run stays far below TimeoutStartSec
-ERROR_PAUSE = 300    # a failed run waits before the path unit starts the next (no restart loop while Jellyfin is down)
+ERROR_PAUSE = 300    # a run that leaves files queued for a retry waits before the path unit starts the next (no restart loop while Jellyfin is down or the lock is busy)
+MAX_ATTEMPTS = 3     # tries per file for a real error (a lock-busy deferral is no try)
+RUN_BUDGET = 10800   # a run takes no new file after this (3 h): the 4 h TimeoutStartSec is left for the file in flight
 DATA_HOST = os.environ.get("IC_DATA_HOST", "/srv/video")
 TC_DIRS = [pathlib.Path(d) for d in os.environ.get("IC_TC_DIRS", "/srv/appdata/radarr /srv/appdata/sonarr").split()]
 
@@ -107,14 +110,21 @@ def find_item(api, host_path, clock=time.time, sleep=time.sleep, limit=ITEM_WAIT
         sleep(step)
 
 
-def run(paths, deps):
-    """The chain for these files, in order; one Intro Skipper scan per season. One result dict per file."""
+def over_budget(p, deps, deadline):
+    return {"path": p, "deferred": "run time budget used, next run", "budget": True} if deadline is not None and deps.clock() >= deadline else None
+
+
+def run(paths, deps, deadline=None):
+    """The chain for these files, in order; one Intro Skipper scan per season. One result dict per file; with a deadline (deps.clock time) files not started by then are deferred."""
     out, found, seen = {}, [], set()
     for p in paths:
         if p in seen:
             continue
         seen.add(p)
         t0 = deps.clock()
+        if (late := over_budget(p, deps, deadline)):
+            out[p] = late
+            continue
         if TEST_FILM in p:
             out[p] = {"path": p, "skip": "test film Nosferatu"}
             continue
@@ -133,13 +143,17 @@ def run(paths, deps):
         groups.setdefault(season_key(item), []).append((p, item))
     for key, files in groups.items():
         scan = None
-        if key:
+        if key and not over_budget(None, deps, deadline):
             try:
                 scan = deps.scan(key)
             except (ToolError, OSError) as e:
                 scan = {"result": "error", "error": str(e)}
         for p, item in files:
             r = out[p]
+            if (late := over_budget(p, deps, deadline)):
+                r.clear()
+                r.update(late)
+                continue
             r["scan"] = scan
             try:
                 r["segments"] = deps.segments(item["Id"]) if key else []
@@ -150,6 +164,9 @@ def run(paths, deps):
                 if not r["chapters"]:
                     deps.refresh(item["Id"])
                 r["refreshed"] = True
+            except ch.LockBusy as e:
+                r.pop("refreshed", None)
+                r["deferred"] = str(e)
             except (ToolError, OSError, KeyError, ValueError) as e:
                 r["error"] = str(e)
             r["seconds"] = round(deps.clock() - r.pop("t0"))
@@ -195,25 +212,36 @@ def _work(queue):
     return pathlib.Path(str(queue) + ".work")
 
 
-def _read_work(work):
+def _read_rows(work):
+    """{path: (first seen or None, tries)} from queue.work lines `path<TAB>first seen<TAB>tries`."""
     out = {}
     try:
         text = work.read_text()
     except FileNotFoundError:
         return out
     for line in text.splitlines():
-        p, _, t = line.partition("\t")
+        p, t, n = (line.split("\t") + ["", ""])[:3]
         if p and p not in out:
-            out[p] = float(t) if t else None
+            out[p] = (float(t) if t else None, int(n) if n else 0)
     return out
 
 
-def _write_work(work, entries):
+def _read_work(work):
+    return {p: t for p, (t, _n) in _read_rows(work).items()}
+
+
+def tries(queue):
+    """{path: real-error tries so far} of the claimed files."""
+    return {p: n for p, (_t, n) in _read_rows(_work(pathlib.Path(queue))).items() if n}
+
+
+def _write_work(work, entries, counted=None):
     if not entries:
         work.unlink(missing_ok=True)
         return
+    counted = counted or {}
     tmp = work.with_name(work.name + ".tmp")
-    tmp.write_text("".join(f"{p}\t{t:.0f}\n" for p, t in entries.items()))
+    tmp.write_text("".join(f"{p}\t{t:.0f}\t{counted[p]}\n" if counted.get(p) else f"{p}\t{t:.0f}\n" for p, t in entries.items()))
     os.replace(tmp, work)
 
 
@@ -229,7 +257,8 @@ def claim(queue, now=None):
             queue.unlink()
         else:
             os.replace(queue, taking)
-    entries = _read_work(work)
+    rows = _read_rows(work)
+    entries = {p: t for p, (t, _n) in rows.items()}
     new = taking.read_text().splitlines() if taking.exists() else []
     root = pathlib.Path(MEDIA)
     out = {}
@@ -240,22 +269,47 @@ def claim(queue, now=None):
             print(json.dumps({"path": p, "skip": "outside the media tree"}), flush=True)
             continue
         out[p] = entries.get(p) or now
-    _write_work(work, out)
+    _write_work(work, out, {p: n for p, (_t, n) in rows.items()})
     taking.unlink(missing_ok=True)
     return out
 
 
-def done(queue, paths):
-    """Takes finished files off queue.work (gone when empty)."""
+def done(queue, paths, failed=()):
+    """Takes finished files off queue.work (gone when empty); a file in `failed` stays with one more try counted."""
     work = _work(queue)
-    entries = _read_work(work)
+    rows = _read_rows(work)
     for p in paths:
-        entries.pop(p, None)
-    _write_work(work, {p: t or time.time() for p, t in entries.items()})
+        rows.pop(p, None)
+    counted = {p: n + (p in failed) for p, (_t, n) in rows.items()}
+    _write_work(work, {p: t or time.time() for p, (t, _n) in rows.items()}, counted)
+
+
+def settle(queue, results, now):
+    """Files of one run: finished ones leave the queue, lock-busy and budget deferrals stay without a try, an error stays with one more try until MAX_ATTEMPTS, then the file is dropped and listed in queue.gave-up. Returns (gave-up log records, whether files stay queued for a retry)."""
+    before = tries(queue)
+    finished, failed, gone, records, pause = [], set(), [], [], False
+    for r in results:
+        p = r["path"]
+        if r.get("deferred"):
+            pause |= not r.get("budget")
+        elif r.get("error"):
+            if before.get(p, 0) + 1 >= MAX_ATTEMPTS:
+                gone.append(p)
+                records.append({"path": p, "gave_up": f"dropped after {MAX_ATTEMPTS} attempts, the night runs catch up", "error": r["error"]})
+            else:
+                failed.add(p)
+                pause = True
+        else:
+            finished.append(p)
+    done(queue, finished + gone, failed)
+    if records:
+        with open(str(queue) + ".gave-up", "a") as f:
+            f.write("".join(f"{now:.0f}\t{r['path']}\t{r['error'].replace(chr(10), ' ')}\n" for r in records))
+    return records, pause
 
 
 def step(queue, run_chain, now, pending, cleaning, report=None):
-    """One bounded run: ("done", rc) after the chain ran on one ready folder (at most MAX_FILES files), ("held", paths) while only held folders wait, ("empty", 0)."""
+    """One bounded run: ("done", rc, pause) after the chain ran on one ready folder (at most MAX_FILES files; rc 1 = a file was dropped, pause = files stay queued for a retry), ("held", paths) while only held folders wait, ("empty", 0)."""
     first = claim(queue, now)
     if not first:
         return "empty", 0
@@ -264,9 +318,10 @@ def step(queue, run_chain, now, pending, cleaning, report=None):
         return "held", held
     folder = os.path.dirname(ready[0])
     group = [p for p in ready if os.path.dirname(p) == folder][:MAX_FILES]
-    rc = (report or log)(run_chain(group))
-    done(queue, group)
-    return "done", rc
+    results = run_chain(group)
+    gave_up, pause = settle(queue, results, now)
+    (report or log)(results + gave_up)
+    return "done", int(bool(gave_up)), pause
 
 
 def api(method, path, body=None):
@@ -309,9 +364,12 @@ def main(argv):
             return 0
         told = set()
         try:
+            deadline = time.time() + RUN_BUDGET
             while True:
-                kind, val = step(QUEUE, lambda paths: run(paths, live_deps()), time.time(), pending_dirs(), track_cleanup_running())
+                kind, val, *pause = step(QUEUE, lambda paths: run(paths, live_deps(), deadline), time.time(), pending_dirs(), track_cleanup_running())
                 if kind != "held":
+                    if pause and pause[0]:
+                        time.sleep(ERROR_PAUSE)
                     return val
                 for p in val:
                     if os.path.dirname(p) not in told:

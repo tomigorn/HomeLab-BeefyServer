@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 HERE = pathlib.Path(__file__).resolve().parent
 TZ = ZoneInfo("Europe/Zurich")
 STATE_DIR = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local" / "state")) / "movie-downloads"
+CHAIN = pathlib.Path(os.environ.get("MM_CHAIN", "/srv/appdata/import-chain"))
 BAR = pathlib.Path(os.environ.get("MM_BAR", "/srv/appdata/indexer-bar"))
 OUT = pathlib.Path(os.environ.get("MM_OUT", STATE_DIR / "media-metrics.prom"))
 SEERR_STATES = ("total", "pending", "approved", "declined", "processing", "available", "completed")
@@ -163,6 +164,15 @@ def cached(path, build, now=None):
     return text, True
 
 
+def import_chain_lines(path):
+    """Files the import chain gave up on (scripts/import-chain.py, one line each in queue.gave-up): alert on an increase."""
+    try:
+        n = sum(1 for l in pathlib.Path(path).read_text().splitlines() if l.strip())
+    except OSError:
+        n = 0
+    return f"beefy_import_chain_gave_up_total {n}\n"
+
+
 def _json(path):
     try:
         return json.loads(pathlib.Path(path).read_text())
@@ -214,6 +224,7 @@ def main():
     errors += not ok
     parts.append(lib)
     parts.append(night_lines(_json(STATE_DIR / "night-downloads.json"), _json(BAR / "night-waiting.json"), history, start, end))
+    parts.append(import_chain_lines(CHAIN / "queue.gave-up"))
     parts.append(f"beefy_media_metrics_errors {errors}\nbeefy_media_metrics_updated_timestamp_seconds {int(now.timestamp())}\n")
     OUT.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=OUT.parent, prefix=".media-metrics-")

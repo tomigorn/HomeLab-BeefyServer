@@ -72,6 +72,13 @@ class Lines(unittest.TestCase):
         self.assertIn("beefy_retention_delete_enabled 0", t)
         self.assertEqual(mm.retention_lines({"titles": {}}), "")
 
+    def test_import_chain_gave_up_counts_lines_and_missing_file_is_zero(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "queue.gave-up"
+            self.assertEqual(mm.import_chain_lines(f), "beefy_import_chain_gave_up_total 0\n")
+            f.write_text("1\t/a.mkv\tboom\n2\t/b.mkv\tboom\n\n")
+            self.assertEqual(mm.import_chain_lines(f), "beefy_import_chain_gave_up_total 2\n")
+
     def test_retention_bytes(self):
         t = mm.retention_lines({"summary": {"keep": 1, "temporary": 1, "leaving7d": 0, "keepBytes": 30, "temporaryBytes": 20, "leaving7dBytes": 5}})
         self.assertIn('beefy_retention_bytes{state="keep"} 30', t)
