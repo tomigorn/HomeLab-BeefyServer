@@ -573,6 +573,56 @@ def test_a_run_logs_in_to_docker_hub_first():
     assert calls == [1]
 
 
+def _patched(patch):
+    saved = {k: getattr(auto_update, k) for k in patch}
+    for k, v in patch.items():
+        setattr(auto_update, k, v)
+    return lambda: [setattr(auto_update, k, v) for k, v in saved.items()]
+
+
+def test_registry_timeout_gives_no_digest_and_is_logged():
+    import subprocess
+    logged = []
+
+    def slow(cmd, timeout=600, **kw):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    restore = _patched({"sh": slow, "log": logged.append, "PACE_S": 0})
+    try:
+        assert auto_update.remote_digest("ghcr.io/x/y:1", ["ghcr.io/x/y@sha256:old"]) == ""
+    finally:
+        restore()
+    assert any("ghcr.io/x/y:1" in m and "timed out" in m for m in logged), logged
+
+
+def test_one_registry_timeout_skips_that_image_and_the_run_goes_on():
+    import subprocess
+    import tempfile
+    logged = []
+
+    def fake_sh(cmd, timeout=600, **kw):
+        if "ghcr.io/slow/img:1" in cmd:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"digest": "sha256:new"}), "")
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        (tmp / "conf").write_text("notify  P  -  -  true\n")
+        restore = _patched({
+            "CONF": tmp / "conf", "STATE": tmp / "state", "TEXTFILE": tmp / "tf", "PACE_S": 0, "sh": fake_sh, "log": logged.append,
+            "compose_config": lambda row: {}, "drop_namespace_providers": lambda row, config: row,
+            "project_images": lambda row, config: ({"ghcr.io/slow/img:1": "id1", "ghcr.io/ok/img:2": "id2"}, []),
+            "repo_digests": lambda img: ["x@sha256:old"], "registry_login": lambda: "stored",
+            "fix_stale": lambda rows, state, results, applied, dry, skip=frozenset(): applied, "write_stale_prom": lambda: None})
+        try:
+            rc = auto_update.main([])
+        finally:
+            restore()
+        prom = (tmp / "tf" / "auto_update.prom").read_text()
+    assert rc == 0
+    assert re.search(r'ref="ghcr.io/slow/img:1",result="error".*reason="registry timed out', prom), prom
+    assert re.search(r'ref="ghcr.io/ok/img:2",result="available"', prom), prom
+    assert any("ghcr.io/slow/img:1" in m and "timed out" in m for m in logged), logged
+
+
 def test_bump_flag_hands_over_to_version_bump():
     import contextlib
     import io

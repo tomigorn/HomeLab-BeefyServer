@@ -362,16 +362,27 @@ def repo_digests(image_id: str) -> list[str]:
     return json.loads(r.stdout or "[]") or []
 
 
+REGISTRY_TIMEOUT_S = 120
+REGISTRY_ERRORS: dict[str, str] = {}
+
+
 def remote_digest(ref: str, running: list[str]) -> str:
     """Digest the tag points at now: the index, or this host's platform manifest when that is what the running image was pulled by."""
+    REGISTRY_ERRORS.pop(ref, None)
     for attempt in range(2):
         time.sleep(PACE_S)
-        r = sh(["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"], timeout=120)
+        try:
+            r = sh(["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"], timeout=REGISTRY_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            REGISTRY_ERRORS[ref] = f"registry timed out after {REGISTRY_TIMEOUT_S} s"
+            log(f"  {ref}: {REGISTRY_ERRORS[ref]}, skipped")
+            return ""
         if r.returncode == 0 or "429" not in r.stderr or attempt:
             break
         time.sleep(90)
     if r.returncode != 0:
-        log(f"  {ref}: registry: {r.stderr.strip()[-160:]}")
+        REGISTRY_ERRORS[ref] = f"registry: {r.stderr.strip()[-160:]}"
+        log(f"  {ref}: {REGISTRY_ERRORS[ref]}")
         return ""
     return pick_digest(json.loads(r.stdout), running, ARCH)
 
@@ -667,6 +678,8 @@ def main(argv: list[str]) -> int:
             res = {"project": row["project"], "tier": row["tier"], "ref": ref, "result": action, "from": cur, "to": remote}
             if action in ("available", "held_back"):
                 res["command"] = update_command(row)
+            if action == "error" and ref in REGISTRY_ERRORS:
+                res["reason"] = REGISTRY_ERRORS[ref][:200]
             log(f"  {ref}: {action} ({_short(cur)} -> {_short(remote)})")
             results.append(res)
             if action == "apply":
