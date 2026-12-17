@@ -34,6 +34,11 @@ out=$(SERVICES="web" "$S" Bad 2>&1); rc=$?
 out=$("$S" good 2>&1); rc=$?
 [[ $rc == 0 && $out == *good.one* ]] && ok "project name is case-insensitive" || bad "project name is case-insensitive" "rc=$rc $out"
 
+mkdir -p "$T/home-checks"
+echo 'check home.user "^$(getent passwd "$(stat -c %U "$POST_UPDATE_DIR")" | cut -d: -f6)\$" "$USER_HOME"' > "$T/home-checks/Home.sh"
+out=$(HOME=/nonexistent POST_UPDATE_DIR="$T/home-checks" "$S" Home 2>&1); rc=$?
+[[ $rc == 0 && $out == *"PASS home.user"* ]] && ok "USER_HOME is the repo owner's home, not the invoker's" || bad "USER_HOME is the repo owner's home" "rc=$rc $out"
+
 out=$("$S" Nope 2>&1); rc=$?
 [[ $rc == 2 ]] && ok "unknown project -> exit 2" || bad "unknown project -> exit 2" "rc=$rc $out"
 

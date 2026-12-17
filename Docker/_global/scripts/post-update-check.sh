@@ -9,6 +9,9 @@ DIR=${POST_UPDATE_DIR:-$(cd "$(dirname "$0")/.." && pwd)/post-update.d}
 # beefy: buntu is outside the docker group on purpose; by hand docker goes through sudo.
 if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then docker() { sudo -n docker "$@"; }; export -f docker; fi
 
+# Home of the repo owner, so file checks give the same answer under sudo (where ~ is /root).
+USER_HOME=$(getent passwd "$(stat -c %U "$DIR")" | cut -d: -f6); export USER_HOME
+
 projects() { for f in "$DIR"/*.sh; do [[ -e $f ]] && basename "$f" .sh; done; }
 [[ ${1:-} == --list || -z ${1:-} ]] && { projects; [[ -n ${1:-} ]]; exit $?; }
 
