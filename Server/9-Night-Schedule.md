@@ -16,7 +16,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 |---|---|
 | 01:55-03:55 | chapters, first part (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, no file whose estimate ends after 03:55 (a slow file can overrun a few minutes), none while upscale runs; lowest priority, holds beefy awake while files run (ends early: beefy may sleep, the 03:55 wake wakes it again) |
 | 03:58 | window opens |
-| 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no title after 04:40), Seerr radarr-scan |
+| 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no file that would end after 04:40, from 75 % after 05:50; holds its own keep-awake; media lock per file), Seerr radarr-scan |
 | 04:01-04:06 | apt-daily, logrotate, dpkg-db-backup, Seerr download-sync-reset 04:03, clamav-scan 04:05, Seerr sonarr-scan 04:05, Wed beefy-restore-test 04:02 (database restore test, `10-Backup.md`; the window waits for it), sysstat-rotate/summary |
 | 04:07-04:13 | clamav-hostscan 04:07 (resumable, scans until 04:40), Jellyfin IMDb 04:08, Jellyfin scan 04:10, auto-update 04:12, Jellyfin Intro Skipper analysis 04:13 |
 | 04:14-04:20 | description-scout 04:14, Recyclarr 04:15, nfo-scout 04:16, night-search 04:17 (new episodes/films + cutoff-unmet, Treasure Maps ≤ 200), language-missing 04:18, repo-drift 04:19 (repo vs live compare, seconds, `Docker/_global/install-repo-drift.sh`), original-audio sweep 04:20 (+ Sun image-cleanup) |
@@ -56,7 +56,7 @@ Details: `Docker/Movie-Downloads/README.md` "Can wait: downloads at night".
 | Jellyfin tasks | `Docker/Jellyfin/scripts/night-tasks.py` | Jellyfin README |
 | original-audio | Radarr/Sonarr Connect script on import/upgrade + 04:20 sweep | Movie-Downloads README |
 | track-cleanup on import | same Connect script (queue `track-cleanup.queue`) → `track-cleanup-import.path`, after the ClamAV scan | Movie-Downloads README "Embedded tracks" |
-| import chain | after track cleanup (queue `/srv/appdata/import-chain/queue`) → `import-chain.path`: Intro Skipper scan of the file's season, chapters, refresh; the 22:05/04:13 analysis and the chapters windows stay as catch-up | Movie-Downloads README "Import chain" |
+| import chain | after track cleanup (queue `/srv/appdata/import-chain/queue`) → `import-chain.path`, one folder per run until the queue is empty: Intro Skipper scan of the file's season, chapters, refresh; the 22:05/04:13 analysis and the chapters windows stay as catch-up | Movie-Downloads README "Import chain" |
 | snap refresh | `snap set system refresh.timer=04:30-04:44` (install.sh) | - |
 | anacron | `anacron.service` disabled (boot start would run `cron.daily` at once); the timer runs it 04:30 | - |
 
