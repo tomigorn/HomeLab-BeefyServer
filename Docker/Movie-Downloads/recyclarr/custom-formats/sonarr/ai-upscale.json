@@ -1,0 +1,19 @@
+{
+  "trash_id": "a4c4c1e2716a2f01c11aa4766d8c36ae",
+  "trash_scores": {
+    "default": 0
+  },
+  "name": "Bad: AI upscale",
+  "includeCustomFormatWhenRenaming": false,
+  "specifications": [
+    {
+      "name": "AI upscale, enhance, remaster or RIFE marker in the release name",
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": {
+        "value": "(?<![A-Za-z0-9])(AI[ ._-]?(upscal\\w*|enhanc\\w*|remaster\\w*|restor\\w*|interpolat\\w*)|RIFE[ ._-]?\\d{1,2}(\\.\\d{1,2})?(v\\d)?|AI[ ._-]+(2160p|1080p|720p|4k|uhd|web|webrip|web-dl|bluray|bdrip|dvdrip|remux|hdr|dv|\\d+[ ._]?fps)|(2160p|1080p|720p|4k|uhd|matte|web|webrip|bluray|bdrip|dvdrip|\\d+[ ._]?fps)[ ._-]+AI)(?![A-Za-z0-9])"
+      }
+    }
+  ]
+}
