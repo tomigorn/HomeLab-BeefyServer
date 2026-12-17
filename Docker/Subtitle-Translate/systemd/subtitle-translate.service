@@ -18,6 +18,10 @@ TimeoutStartSec=90min
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=20
+# Real need is small (python + mkvextract, under 100 MB RAM); the rest of the old 28.8 GB peak was page cache of the episodes read. High reclaims that cache early, Max is the hard stop.
+MemoryHigh=1G
+MemoryMax=3G
+MemorySwapMax=0
 NoNewPrivileges=true
 PrivateTmp=true
 # Parses subtitle files from releases (untrusted): only loopback (Bazarr, Radarr, Sonarr, Lingarr, Jellyfin), writes only its state and the translated files.

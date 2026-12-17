@@ -279,6 +279,8 @@ Hooks in SABnzbd / qBittorrent (`hook/download-integrity.py` runs first, then `h
 | Lingarr login + API key (onboarding done, `AUTH_ENABLED=true`) | Lingarr DB, compose | `Subtitle-Translate/scripts/lingarr-setup.sh` | `st.lingarr-auth`: anonymous / API key → 401 200 | onboarding reset, new auth model |
 | Lingarr content API the script uses (`POST /api/translate/content`, positions) | `scripts/subtitle-translate.py` | - | `st.lingarr-content`: two lines → positions 0,1 | request/response fields renamed |
 | Nightly job 04:46 | `systemd/subtitle-translate.timer` | README "Deploy" | `st.timer`: → active | |
+| Memory cap on the nightly job (`MemoryHigh=1G`, `MemoryMax=3G`, no swap) | `systemd/subtitle-translate.service` | README "Deploy" | `st.memory-cap`: MemoryHigh MemoryMax → 1073741824 3221225472 | a unit reinstalled from an old copy |
+| mkvextract exit 1 = warnings (damaged cluster resynced), only exit 2+ or an empty file fails | `scripts/subtitle-translate.py` `mkv_extract` | - | `tests/test_subtitle_translate.py` (`MkvExtract`) | mkvtoolnix changes its exit codes |
 
 ## Cup-Agent
 

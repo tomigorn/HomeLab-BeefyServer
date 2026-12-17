@@ -183,6 +183,18 @@ def save_state(cfg, state):
     os.replace(tmp, p)
 
 
+def mkv_extract(video, track_id, dest):
+    """mkvextract exits 1 for warnings (a damaged cluster it resynced over, the track is still written) and 2 for errors."""
+    r = subprocess.run(["mkvextract", "-q", video, "tracks", f"{track_id}:{dest}"], capture_output=True, text=True)
+    lines = [x.strip() for x in re.split(r"[\r\n]+", r.stdout or "") if x.strip() and not x.startswith("Progress")]
+    if r.returncode >= 2 or not os.path.exists(dest) or os.path.getsize(dest) == 0:
+        errs = [x for x in lines if x.startswith("Error")] or lines[-1:]
+        raise RuntimeError(f"mkvextract exit {r.returncode}: {' '.join(errs)[-150:]}")
+    if r.returncode == 1:
+        print(f"warning: {os.path.basename(video)}: damaged data resynced while extracting track {track_id} ({sum(x.startswith('Warning') for x in lines)} warnings)", flush=True)
+    return True
+
+
 def host(cfg, container_path):
     return cfg.data_host + container_path[len("/data"):] if container_path.startswith("/data/") else container_path
 
@@ -416,10 +428,7 @@ class RealApis:
         t = next((t for t in tracks if t["id"] == s["embedded_track_id"]), None)
         if t is None or t.get("codec") not in TEXT_CODECS:
             return False
-        r = subprocess.run(["mkvextract", video, "tracks", f"{t['id']}:{dest}"], capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.exists(dest):
-            raise RuntimeError(f"mkvextract exit {r.returncode}: {r.stdout.strip()[-150:]}")
-        return True
+        return mkv_extract(video, t["id"], dest)
 
     def refresh(self, videos):
         key = self.jf_key.read_text().strip()
