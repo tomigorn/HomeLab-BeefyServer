@@ -9,6 +9,7 @@
 - 🔨 Ready right after download: one import chain (tracks → Intro Skipper incl. recap → chapters → refresh) + recap button default → [spec](specs/import-chain.md) (built 2026-12-16: chain live after track cleanup, one season scan per pack, recap/preview Ask to skip default in web; real imports The Expanse S01 + Battleship Potemkin; next: owner looks at buttons/chapters in the web player and on the TV, then ✅)
 - 🔨 Embedded tracks: only English, German, original and per-title languages, backup → [spec](specs/embedded-track-cleanup.md) (built 2026-12-16: 78 tests + 2 hook tests, language check lingua, sync check Bazarr's ffsubsync; test run on 5 files incl. an MP4 and an anime MKV, restore tried and re-run; import hook live; library dry run 716 SSD files, 203.6 GB SSD disk space, ~25 h; night timer 22:16 enabled 2026-12-17 00:40, first run 22:16; owner played Vox Machina and Leftovers S01E01 in the web player 2026-12-17, TV by simulation; SDH flag fix 2026-12-17)
 - 🔨 Delete download on the manual interaction page for downloads that are only "not an upgrade" (no new search), watchdog alert after 24 h → [spec](specs/delete-download.md) (built, documented and deployed 2026-12-01; next: live check on a natural "not an upgrade" download)
+- 📋 Floppy coming-soon covers: Amazon by ISBN as a new cover source, junk entries decided → [spec](specs/floppy-coming-soon-covers.md) (research 2026-12-17: 13 of 32 books get a cover, 0 of 2 series; waits for owner OK)
 - 🔨 Floppy Discover: rebuilt per user when their library changes, missing covers filled → [spec](specs/floppy-discover-refresh.md) (built 2026-12-17: timer live, 29 tests; left without a picture: pre-release books, see Open questions)
 
 ## Server
@@ -19,6 +20,7 @@
 - PGS subtitles: HDD files later while the HDD spins? → [spec](specs/pgs-subtitles.md)
 - PGS subtitles: a subtitle Bazarr finds for a failed track does not drop the PGS of a partly converted or unchanged file: restore + convert by hand, or build a re-check? → [spec](specs/pgs-subtitles.md)
 - Floppy Discover: titles with no cover at any source (pre-release books, new series): leave the placeholder · show titles with a cover first · generate a title card → [spec](specs/floppy-discover-refresh.md)
+- Floppy coming-soon covers: junk entries (6 of 32 books), Amazon image host, Google Books key, Orell Füssli blocked, 15 entries without any cover → [spec](specs/floppy-coming-soon-covers.md)
 
 ## By hand
 - ✋ Popular tabs: on the website open Popular movies, switch Popular → Classics & gems → Intriguing; on the home the rows Top Switzerland / Top Classics & gems / Top Intriguing (series after Recently added, movies after Recently watched series); on the TV / in Moonfin the new lists under Collections & Trending → [spec](specs/popular-tabs.md)
