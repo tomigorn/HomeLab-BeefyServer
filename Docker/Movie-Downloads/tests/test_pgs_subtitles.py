@@ -3,6 +3,7 @@
 Usage: python3 tests/test_pgs_subtitles.py"""
 import datetime
 import importlib.util
+import os
 import pathlib
 import struct
 import unittest
@@ -323,6 +324,38 @@ TSV = """level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twid
 1\t3\t0\t0\t0\t0\t0\t0\t100\t40\t-1\t
 5\t3\t1\t1\t1\t1\t0\t0\t10\t10\t70.0\tBye
 """
+
+
+class Containers(unittest.TestCase):
+    """host.mem-limits fails on any running container without a memory limit: named, memory, swap and cpus."""
+
+    def argv(self, *a, **k):
+        seen = []
+
+        class R:
+            returncode, stdout, stderr = 0, "", ""
+        orig = pgs.subprocess.run
+        pgs.subprocess.run = lambda cmd, **kw: (seen.append(cmd), R())[1]
+        try:
+            pgs.container(pathlib.Path("/w"), *a, **k)
+        finally:
+            pgs.subprocess.run = orig
+        return seen[0]
+
+    def opt(self, cmd, name):
+        return cmd[cmd.index(name) + 1]
+
+    def test_ocr_container_named_and_limited(self):
+        cmd = self.argv("/w/list.txt", "stdout")
+        self.assertTrue(self.opt(cmd, "--name").startswith(f"pgs-subtitles-{os.getpid()}-"))
+        self.assertEqual(self.opt(cmd, "--memory"), "256m")
+        self.assertEqual(self.opt(cmd, "--memory-swap"), "512m")
+        self.assertEqual(self.opt(cmd, "--cpus"), "1")
+        self.assertEqual(self.opt(cmd, "--network"), "none")
+        self.assertIn("--rm", cmd)
+
+    def test_names_differ_between_calls(self):
+        self.assertNotEqual(self.opt(self.argv("a"), "--name"), self.opt(self.argv("a"), "--name"))
 
 
 class Tesseract(unittest.TestCase):
