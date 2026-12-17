@@ -31,4 +31,5 @@ Floppy's Discover (upstream, "under construction") recalculates only when its ow
 - Finding: the placeholders left are pre-release titles (Open Library editions dated 2027 with no cover, TMDB series without a poster yet); no source has a picture, so nothing can be fetched. The lookup result is remembered 24 h (first lookup of 33 items takes ~3 min, later runs seconds).
 
 ## Later
+- 2026-12-17: junk now stays out of Floppy's own rebuilds (Floppy's "Not interested" list), see [spec](floppy-coming-soon-covers.md) "Junk stays out".
 - 2026-12-17: covers from Amazon by ISBN-10 and Open Library downloads, junk hidden in Coming soon → [spec](floppy-coming-soon-covers.md). The open question about entries with no picture anywhere is answered there: real books keep the placeholder, retried daily.
