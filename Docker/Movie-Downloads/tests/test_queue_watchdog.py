@@ -1142,12 +1142,18 @@ MOVIES = {
     147: {"id": 147, "title": "Avengers: Endgame", "originalTitle": "Avengers: Endgame", "year": 2019, "tmdbId": 299534, "alternateTitles": [{"title": "Avengers 4"}]},
     90: {"id": 90, "title": "Analyze This", "originalTitle": "Analyze This", "year": 1999, "tmdbId": 9535, "alternateTitles": [{"title": "Reine Nervensache"}]},
     104: {"id": 104, "title": "Drive", "originalTitle": "Drive", "year": 2011, "tmdbId": 64690, "alternateTitles": []},
+    337: {"id": 337, "title": "The Hunger Games: The Ballad of Songbirds & Snakes", "originalTitle": "The Hunger Games: The Ballad of Songbirds & Snakes", "year": 2023,
+          "tmdbId": 695721, "alternateTitles": [{"title": "Die Tribute von Panem - Das Lied von Vogel und Schlange"}]},
+    340: {"id": 340, "title": "The Hunger Games", "originalTitle": "The Hunger Games", "year": 2012, "tmdbId": 70160,
+          "alternateTitles": [{"title": "Die Tribute von Panem - Tödliche Spiele"}]},
 }
 RELEASES = {
     139: ("Traffic.-.Die.Macht.des.Kartells.Special.Edition.2000.German.DTS.DL.1080p.BluRay.x264-AVG", ["Traffic -. Die Macht des Kartells"], 2000),
     147: ("Avengers.4.Endgame.2019.German.Dubbed.DTSHD.DL.2160p.UHD.BluRay.HDR.x265.PS", ["Avengers 4 Endgame"], 2019),
     90: ("Reine.Nervensache.2.2002.German.DL.1080p.BluRay.x264-MOViESTARS", ["Reine Nervensache 2"], 2002),
     104: ("Drive.1997.Directors.Cut.2160p.UHD.BluRay.HDR.DoVi.TrueHD.7.1.Atmos.x265-SPHD", ["Drive"], 1997),
+    337: ("Die.Tribute.von.Panem.2023.German.DL.EAC3D.2160p.DV.HDR.UHD.BluRay.x265-ZeroTwo", ["Die Tribute von Panem"], 2023),
+    340: ("Die.Tribute.von.Panem.2012.German.DTSHD.DL.2160p.UHD.BluRay.HDR.x265-NIMA4K", ["Die Tribute von Panem"], 2012),
 }
 
 
@@ -1384,6 +1390,30 @@ class RadarrAutoImport(Harness):
         self.assertIn("Auto-import: not done", text)
         self.assertIn("title", text)
 
+    def test_subtitle_left_out_of_the_release_title_is_imported(self):
+        api = FakeRadarr([movie_rec(337), movie_rec(340)])
+        self.assertEqual(self.go({"radarr": api}, T0), 0)
+        self.assertEqual(sorted(f["movieId"] for cmd in api.posts for f in cmd["files"]), [337, 340])
+
+    def test_subtitle_match_with_another_year_is_refused(self):
+        rel = {**RELEASES, 337: ("Die.Tribute.von.Panem.2022.German.DL.2160p-X", ["Die Tribute von Panem"], 2022)}
+        api = FakeRadarr([movie_rec(337, title="Die.Tribute.von.Panem.2022.German.DL.2160p-X")], releases=rel)
+        with self.assertRaisesRegex(qw.Refused, "year"):
+            self.check(api, 337)
+
+    def test_another_title_with_the_same_year_is_refused(self):
+        rel = {**RELEASES, 337: ("Die.Andere.Geschichte.2023.German.DL.2160p-X", ["Die Andere Geschichte"], 2023)}
+        api = FakeRadarr([movie_rec(337, title="Die.Andere.Geschichte.2023.German.DL.2160p-X")], releases=rel)
+        with self.assertRaisesRegex(qw.Refused, "title"):
+            self.check(api, 337)
+
+    def test_subtitle_separators(self):
+        self.assertEqual(qw.without_subtitle("Die Tribute von Panem - Das Lied"), "Die Tribute von Panem")
+        self.assertEqual(qw.without_subtitle("The Hunger Games: Catching Fire"), "The Hunger Games")
+        self.assertEqual(qw.without_subtitle("Back Street Girls -GOKUDOLLS-"), "Back Street Girls")
+        self.assertEqual(qw.without_subtitle("Spider-Man"), "Spider-Man")
+        self.assertEqual(qw.without_subtitle(": Odd"), ": Odd")
+
     def test_dry_run_covers_radarr(self):
         api = FakeRadarr([movie_rec(139), movie_rec(104)])
         lines = qw.dry_run({"radarr": api}, qw.Config())
@@ -1424,6 +1454,38 @@ class SonarrLooseTitle(Harness):
     def test_part_of_a_word_does_not_count(self):
         api = retreat()
         api.parse = parsed("pany Retreat", 2026, season=1)
+        with self.assertRaisesRegex(qw.Refused, "title"):
+            qw.id_import_files("sonarr", api, "boys4", api.queue)
+
+
+BACK = {"id": 51, "title": "Back Street Girls -GOKUDOLLS-", "year": 2018, "tvdbId": 351000, "alternateTitles": [{"title": "Back Street Girls ~Goku Dolls~"}]}
+BACK_REL = "Back.Street.Girls.S01.GERMAN.DL.ANiME.1080p.WEB.x264-MOUSECLiCK"
+
+
+def back_street(title="Back Street Girls", year=0):
+    out = f"/data/usenet/complete/tv/{BACK_REL}"
+    queue = [dict(r, seriesId=51, outputPath=out, series={"title": BACK["title"], "year": 2018}, title=BACK_REL,
+                  episode=dict(r["episode"], seasonNumber=1, airDate="2018-10-01")) for r in pack_queue(eps=range(1, 11))]
+    hist = [dict(h, seriesId=51, data=dict(h["data"], tvdbId="351000")) for h in pack_history(range(1, 11))]
+    props = [dict(p, series={"id": 51}, path=f"{out}/Back.Street.Girls.S01E{n:02d}.mkv", episodes=[dict(p["episodes"][0], seasonNumber=1)])
+             for n, p in zip(range(1, 11), pack_proposals(range(1, 11)))]
+    return FakeSonarr(queue=queue, history=hist, proposals=props, parse=parsed(title, year, season=1), series=BACK)
+
+
+class SonarrSubtitle(Harness):
+    def test_back_street_girls_without_its_subtitle_is_imported(self):
+        api = back_street()
+        self.go({"sonarr": api}, T0)
+        self.assertEqual(len(api.posts), 1)
+        self.assertEqual(len(api.posts[0]["files"]), 10)
+
+    def test_subtitle_match_with_another_year_is_refused(self):
+        api = back_street(year=2012)
+        with self.assertRaisesRegex(qw.Refused, "year"):
+            qw.id_import_files("sonarr", api, "boys4", api.queue)
+
+    def test_another_title_with_the_same_year_is_refused(self):
+        api = back_street(title="Street Fighters", year=2018)
         with self.assertRaisesRegex(qw.Refused, "title"):
             qw.id_import_files("sonarr", api, "boys4", api.queue)
 
