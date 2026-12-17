@@ -22,6 +22,8 @@ When a film or episode has a human subtitle in some language but none in German 
 - Waits until the video file is 48 h old (Radarr/Sonarr `dateAdded`, ≈ 2 nightly searches; `ST_WAIT_HOURS` in the unit). An upgrade starts the wait again.
 - Within a rung: external before embedded (Bazarr already synced it, and the video is not read).
 - Embedded source: text tracks only (SRT, ASS); `mkvextract` reads the whole video once (HDD spin-up for cold titles). A bitmap track is remembered and not read again.
+- `mkvextract` exit 1 means warnings (a damaged part of the video was skipped, the track is still written): accepted and logged as `warning:`. Only exit 2+ or an empty file is a failure, shown with mkvextract's own error line. A failed title is retried the next night; the other titles continue.
+- The unit caps memory: `MemoryHigh=1G`, `MemoryMax=3G`, no swap. The job itself needs under 100 MB RAM; the 28.8 GB peak seen on 2026-12-17 was page cache of the episodes read (counted in the unit, reclaimable). Check: `systemctl show -p MemoryPeak subtitle-translate`.
 - Original language: Radarr/Sonarr `originalLanguage`. Tamil has no Argos model: Tamil-only titles get nothing.
 
 ## Output

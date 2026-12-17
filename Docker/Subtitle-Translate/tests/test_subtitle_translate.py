@@ -228,6 +228,44 @@ class FakeApis:
         self.refreshed += list(paths)
 
 
+class MkvExtract(unittest.TestCase):
+    """mkvextract exits 1 for warnings (a damaged cluster it resynced over) and 2 for errors."""
+
+    def run_with(self, rc, out, write=b"1\n", dest_name="t.srt"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dest = os.path.join(tmp.name, dest_name)
+
+        def fake(cmd, **kw):
+            if write is not None:
+                pathlib.Path(dest).write_bytes(write)
+            return type("R", (), {"returncode": rc, "stdout": out, "stderr": ""})()
+        orig = st.subprocess.run
+        st.subprocess.run = fake
+        self.addCleanup(setattr, st.subprocess, "run", orig)
+        return st.mkv_extract("/v.mkv", 12, dest)
+
+    def test_warnings_exit_1_with_output_is_a_success(self):
+        out = "Warning: Resyncing successful at position 5\nProgress: 100%\nWarnings: 3\n"
+        self.assertTrue(self.run_with(1, out))
+
+    def test_error_exit_2_raises_with_the_error_line_not_the_progress(self):
+        out = "Error: cannot read\n" + "".join(f"Progress: {i}%\r" for i in range(90, 101))
+        with self.assertRaises(RuntimeError) as e:
+            self.run_with(2, out)
+        self.assertIn("exit 2", str(e.exception))
+        self.assertIn("cannot read", str(e.exception))
+        self.assertNotIn("Progress", str(e.exception))
+
+    def test_exit_1_without_output_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.run_with(1, "Warning: x\n", write=None)
+
+    def test_empty_output_raises(self):
+        with self.assertRaises(RuntimeError):
+            self.run_with(0, "", write=b"")
+
+
 class Run(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

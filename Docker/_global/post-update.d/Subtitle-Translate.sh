@@ -15,4 +15,5 @@ if want lingarr; then
   check st.lingarr-auth '^401 200$' "$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:9876/api/translate/languages) $(st_lingarr /translate/languages -o /dev/null -w '%{http_code}')"
   check st.lingarr-content '^0,1$' "$(st_lingarr /translate/content -X POST -d "{\"arrMediaId\":0,\"title\":\"post-update check $(date +%s)\",\"sourceLanguage\":\"en\",\"targetLanguage\":\"de\",\"mediaType\":\"Movie\",\"lines\":[{\"position\":0,\"line\":\"Thank you.\"},{\"position\":1,\"line\":\"See you tomorrow.\"}]}" | jq -r '[.[] | select(.line | length > 0) | .position] | join(",")' 2>&1)"
   check st.timer '^active$' "$(systemctl is-active subtitle-translate.timer 2>&1)"
+  check st.memory-cap '^1073741824 3221225472$' "$(systemctl show -p MemoryHigh -p MemoryMax --value subtitle-translate.service 2>&1 | xargs)"
 fi
