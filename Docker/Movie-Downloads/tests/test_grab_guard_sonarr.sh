@@ -261,6 +261,17 @@ run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $SAB
 assert_eq "same release already queued in SABnzbd under another job: the new job is deleted there" "mode=queue&name=delete&value=abc" "$(sabdel)"
 assert_eq "  the app's queue is left alone (no blocklist)" "" "$(cat "$T/deletes")"
 assert_eq "  exit 0, log" "0|series 4: grabbed '$DREL' is already queued in SABnzbd as old-1: duplicate job abc removed" "$RC|$(cat "$T/out")"
+# Two grabs of the same release at once: both hooks see both jobs and must agree on one survivor (earliest in the SABnzbd queue)
+RACE="[{\"nzo_id\": \"zzz\", \"index\": 0, \"filename\": \"$DREL\"}, {\"nzo_id\": \"aaa\", \"index\": 1, \"filename\": \"$DREL\"}]"
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $RACE}" "$DREL" sonarr_download_id=zzz
+first=$(sabdel)
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $RACE}" "$DREL" sonarr_download_id=aaa
+assert_eq "race: both hooks run on the same two jobs, only the one further back in the queue is deleted" "|mode=queue&name=delete&value=aaa" "$first|$(sabdel)"
+RACE2="[{\"nzo_id\": \"b\", \"filename\": \"$DREL\"}, {\"nzo_id\": \"a\", \"filename\": \"$DREL\"}]"
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $RACE2}" "$DREL" sonarr_download_id=b
+first=$(sabdel)
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $RACE2}" "$DREL" sonarr_download_id=a
+assert_eq "race, ids in the opposite order: still exactly one deleted" "|mode=queue&name=delete&value=a" "$first|$(sabdel)"
 run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": [{\"nzo_id\": \"abc\", \"filename\": \"$DREL\"}, {\"nzo_id\": \"x\", \"filename\": \"Barry.S03.GERMAN.DUBBED.DL.2160p.DV.HDR.WEB.x265-TSCC\"}]}" "$DREL"
 assert_eq "only the new job has that name: nothing deleted" "|0" "$(sabdel)|$RC"
 run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $SAB2}" "$DREL" sonarr_download_id=0123456789abcdef0123456789abcdef01234567
