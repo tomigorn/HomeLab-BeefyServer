@@ -77,7 +77,7 @@ services:
 # on the jellyfin network only (not published). Seerr facade for Moonfin: 8099, jellyfin network only.
 # Watch history for the Seerr report site: 8100 (GET /watched?user=, shared secret), jellyfin network only, asked by seerr-download-now.
   popular:
-    image: python:3.15.2-alpine3.24
+    image: python:3.15.3-alpine3.24
     container_name: jellyfin-popular
     restart: unless-stopped
     user: "65128:65128"
