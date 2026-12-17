@@ -2,8 +2,10 @@
 """Import chain (docs/specs/import-chain.md): right after track cleanup, per imported file: Intro Skipper analyses the file's season (a film: the film), chapters are written for that one file from the fresh markers, then Jellyfin refreshes the item. The night runs (Intro Skipper 22:05/04:13, chapters 01:55/04:47) stay as catch-up.
 Intro Skipper 12.0.8.0 API (VisualizationController, elevated): POST /Intros/ScanSeason/{seriesId}/{seasonId} (a film: its id twice) queues a manual scan of that season only (its automatic segments and cache are erased first, user segments kept), GET /Intros/ScanStatus/{seasonId} -> isQueued false once it ran; the segments then reach Jellyfin's MediaSegments through the plugin's projection worker.
 Skips: the test film Nosferatu. A season pack arrives file by file (each after its ClamAV scan): its files are held while more of that folder wait in track cleanup (max 60 min), then one scan.
-Usage: scripts/import-chain.py --queue     the files track cleanup handed on (/srv/appdata/import-chain/queue), until the queue is empty
+Bounded runs: one service run takes one folder (a season, a film) of at most MAX_FILES files, then ends; the claimed files stay in queue.work until done (a killed run loses nothing, its folder runs again), and import-chain.path starts the next run while queue or queue.work exist.
+Usage: scripts/import-chain.py --queue     one step of the files track cleanup handed on (/srv/appdata/import-chain/queue): one folder, or wait for a held one
        scripts/import-chain.py FILE...     single files (root, host paths under /srv/video/media); one JSON line per file"""
+import fcntl
 import importlib.util
 import json
 import os
@@ -27,6 +29,8 @@ SEGMENT_WAIT = 120   # plugin rows -> Jellyfin MediaSegments (projection worker)
 SEGMENT_STEP = 5
 HOLD_MAX = 3600      # a season whose files are still in track cleanup waits at most this long for its one scan
 HOLD_STEP = 60
+MAX_FILES = 30       # per run: a full season, the run stays far below TimeoutStartSec
+ERROR_PAUSE = 300    # a failed run waits before the path unit starts the next (no restart loop while Jellyfin is down)
 DATA_HOST = os.environ.get("IC_DATA_HOST", "/srv/video")
 TC_DIRS = [pathlib.Path(d) for d in os.environ.get("IC_TC_DIRS", "/srv/appdata/radarr /srv/appdata/sonarr").split()]
 
@@ -187,29 +191,82 @@ def split_ready(paths, first_seen, now, pending, cleaning):
     return [p for p in paths if p in ready], [p for p in paths if p in held]
 
 
-def claim(queue):
-    """Takes the queue (renamed first, so track cleanup can keep appending) and returns its unique paths under the media tree, in order."""
+def _work(queue):
+    return pathlib.Path(str(queue) + ".work")
+
+
+def _read_work(work):
+    out = {}
+    try:
+        text = work.read_text()
+    except FileNotFoundError:
+        return out
+    for line in text.splitlines():
+        p, _, t = line.partition("\t")
+        if p and p not in out:
+            out[p] = float(t) if t else None
+    return out
+
+
+def _write_work(work, entries):
+    if not entries:
+        work.unlink(missing_ok=True)
+        return
+    tmp = work.with_name(work.name + ".tmp")
+    tmp.write_text("".join(f"{p}\t{t:.0f}\n" for p, t in entries.items()))
+    os.replace(tmp, work)
+
+
+def claim(queue, now=None):
+    """Moves the queue (renamed first, so track cleanup can keep appending) into queue.work and returns its unique paths under the media tree with their first-seen time, in order. queue.work stays until done()."""
+    now = time.time() if now is None else now
     queue = pathlib.Path(queue)
-    work = pathlib.Path(str(queue) + ".work")
+    work, taking = _work(queue), pathlib.Path(str(queue) + ".claim")
     if queue.exists():
-        with open(work, "a") as w:
-            w.write(queue.read_text())
-        queue.unlink()
-    if not work.exists():
-        return []
+        if taking.exists():
+            with open(taking, "a") as f:
+                f.write(queue.read_text())
+            queue.unlink()
+        else:
+            os.replace(queue, taking)
+    entries = _read_work(work)
+    new = taking.read_text().splitlines() if taking.exists() else []
     root = pathlib.Path(MEDIA)
-    paths = []
-    for line in work.read_text().splitlines():
-        p = line.strip()
-        if not p.startswith("/"):
+    out = {}
+    for p in list(entries) + [l.strip() for l in new]:
+        if not p.startswith("/") or p in out:
             continue
         if not pathlib.Path(os.path.normpath(p)).is_relative_to(root) or os.path.normpath(p) != p:
             print(json.dumps({"path": p, "skip": "outside the media tree"}), flush=True)
             continue
-        if p not in paths:
-            paths.append(p)
-    work.unlink()
-    return paths
+        out[p] = entries.get(p) or now
+    _write_work(work, out)
+    taking.unlink(missing_ok=True)
+    return out
+
+
+def done(queue, paths):
+    """Takes finished files off queue.work (gone when empty)."""
+    work = _work(queue)
+    entries = _read_work(work)
+    for p in paths:
+        entries.pop(p, None)
+    _write_work(work, {p: t or time.time() for p, t in entries.items()})
+
+
+def step(queue, run_chain, now, pending, cleaning, report=None):
+    """One bounded run: ("done", rc) after the chain ran on one ready folder (at most MAX_FILES files), ("held", paths) while only held folders wait, ("empty", 0)."""
+    first = claim(queue, now)
+    if not first:
+        return "empty", 0
+    ready, held = split_ready(list(first), first, now, pending, cleaning)
+    if not ready:
+        return "held", held
+    folder = os.path.dirname(ready[0])
+    group = [p for p in ready if os.path.dirname(p) == folder][:MAX_FILES]
+    rc = (report or log)(run_chain(group))
+    done(queue, group)
+    return "done", rc
 
 
 def api(method, path, body=None):
@@ -217,6 +274,8 @@ def api(method, path, body=None):
 
 
 def live_deps():
+    """Deps of one run; the wait for files Jellyfin does not list yet is ITEM_WAIT for the whole run, not per file."""
+    until = time.time() + ITEM_WAIT
     image = ch.jellyfin_image()
     state = ch.read_state()
 
@@ -225,7 +284,7 @@ def live_deps():
         if ch.remember(state, r, os.stat(path)):
             ch.write_state(state)
         return r
-    return Deps(find=lambda p: find_item(api, p), scan=lambda k: scan_season(api, k), segments=lambda i: wait_segments(api, i),
+    return Deps(find=lambda p: find_item(api, p, limit=max(0, until - time.time())), scan=lambda k: scan_season(api, k), segments=lambda i: wait_segments(api, i),
                 chapters=chapters, refresh=ch.refresh)
 
 
@@ -242,26 +301,27 @@ def main(argv):
         print(__doc__)
         return 0
     if "--queue" in argv:
-        rc, held, first, told = 0, [], {}, set()
-        while True:
-            now = time.time()
-            for p in claim(QUEUE):
-                first.setdefault(p, now)
-                if p not in held:
-                    held.append(p)
-            if not held:
-                return rc
-            ready, held = split_ready(held, first, now, pending_dirs(), track_cleanup_running())
-            for p in held:
-                if os.path.dirname(p) not in told:
-                    told.add(os.path.dirname(p))
-                    print(json.dumps({"folder": os.path.dirname(p), "hold": "more files of it still in track cleanup, one scan after the last"}, ensure_ascii=False), flush=True)
-            if ready:
-                rc |= log(run(ready, live_deps()))
-                for p in ready:
-                    first.pop(p, None)
-            elif held:
+        lock = open(str(QUEUE) + ".lock", "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps({"skip": "another import chain run is busy"}), flush=True)
+            return 0
+        told = set()
+        try:
+            while True:
+                kind, val = step(QUEUE, lambda paths: run(paths, live_deps()), time.time(), pending_dirs(), track_cleanup_running())
+                if kind != "held":
+                    return val
+                for p in val:
+                    if os.path.dirname(p) not in told:
+                        told.add(os.path.dirname(p))
+                        print(json.dumps({"folder": os.path.dirname(p), "hold": "more files of it still in track cleanup, one scan after the last"}, ensure_ascii=False), flush=True)
                 time.sleep(HOLD_STEP)
+        except Exception as e:
+            print(json.dumps({"error": f"run failed, files stay queued: {type(e).__name__}: {e}"}), flush=True)
+            time.sleep(ERROR_PAUSE)
+            return 1
     files = [a for a in argv if not a.startswith("--")]
     if not files:
         print(__doc__, file=sys.stderr)

@@ -219,22 +219,98 @@ class SeasonHold(unittest.TestCase):
 
 
 class Queue(unittest.TestCase):
-    def test_claim_unique_paths_in_order_and_takes_the_file(self):
-        with tempfile.TemporaryDirectory() as d:
-            q = pathlib.Path(d) / "queue"
-            q.write_text(f"{MEDIA}/a.mkv\n{MEDIA}/b.mkv\n\n{MEDIA}/a.mkv\n")
-            pathlib.Path(str(q) + ".work").write_text(f"{MEDIA}/c.mkv\n")
-            self.assertEqual(ic.claim(q), [f"{MEDIA}/c.mkv", f"{MEDIA}/a.mkv", f"{MEDIA}/b.mkv"])
-            self.assertFalse(q.exists())
-            self.assertFalse(pathlib.Path(str(q) + ".work").exists())
-            self.assertEqual(ic.claim(q), [])
+    """The claimed queue (queue.work) stays on disk until each file is done: a killed run loses nothing."""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.q = pathlib.Path(self.d.name) / "queue"
+        self.work = pathlib.Path(str(self.q) + ".work")
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def test_claim_unique_paths_in_order_and_keeps_the_work_file(self):
+        self.q.write_text(f"{MEDIA}/a.mkv\n{MEDIA}/b.mkv\n\n{MEDIA}/a.mkv\n")
+        self.work.write_text(f"{MEDIA}/c.mkv\n")
+        self.assertEqual(ic.claim(self.q, now=100), {f"{MEDIA}/c.mkv": 100, f"{MEDIA}/a.mkv": 100, f"{MEDIA}/b.mkv": 100})
+        self.assertFalse(self.q.exists())
+        self.assertEqual(list(ic.claim(self.q, now=200)), [f"{MEDIA}/c.mkv", f"{MEDIA}/a.mkv", f"{MEDIA}/b.mkv"])
+
+    def test_first_seen_survives_runs(self):
+        self.q.write_text(f"{MEDIA}/a.mkv\n")
+        ic.claim(self.q, now=100)
+        self.q.write_text(f"{MEDIA}/b.mkv\n")
+        self.assertEqual(ic.claim(self.q, now=200), {f"{MEDIA}/a.mkv": 100, f"{MEDIA}/b.mkv": 200})
+
+    def test_done_removes_only_those_and_the_empty_work_file(self):
+        self.q.write_text(f"{MEDIA}/a.mkv\n{MEDIA}/b.mkv\n")
+        ic.claim(self.q, now=100)
+        ic.done(self.q, [f"{MEDIA}/a.mkv"])
+        self.q.write_text(f"{MEDIA}/c.mkv\n")
+        self.assertEqual(list(ic.claim(self.q, now=200)), [f"{MEDIA}/b.mkv", f"{MEDIA}/c.mkv"])
+        ic.done(self.q, [f"{MEDIA}/b.mkv", f"{MEDIA}/c.mkv"])
+        self.assertFalse(self.work.exists())
+        self.assertEqual(ic.claim(self.q, now=300), {})
 
     def test_paths_outside_the_media_tree_dropped(self):
-        with tempfile.TemporaryDirectory() as d:
-            q = pathlib.Path(d) / "queue"
-            q.write_text(f"/etc/passwd\n{MEDIA}/../../etc/shadow\n{MEDIA}/tv/ok.mkv\n")
-            self.assertEqual(ic.claim(q), [f"{MEDIA}/tv/ok.mkv"])
+        self.q.write_text(f"/etc/passwd\n{MEDIA}/../../etc/shadow\n{MEDIA}/tv/ok.mkv\n")
+        self.assertEqual(list(ic.claim(self.q, now=1)), [f"{MEDIA}/tv/ok.mkv"])
 
+
+class Step(unittest.TestCase):
+    """One service run = one bounded step: one folder (a season, a film), at most MAX_FILES files; the path unit starts the next run while queue.work exists."""
+    S1, S2 = f"{MEDIA}/tv/Show/Season 01", f"{MEDIA}/tv/Show/Season 02"
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.q = pathlib.Path(self.d.name) / "queue"
+        self.ran = []
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def run_chain(self, paths):
+        self.ran.append(list(paths))
+        return [{"path": p} for p in paths]
+
+    def step(self, now=1000, pending=(), cleaning=False):
+        return ic.step(self.q, self.run_chain, now, set(pending), cleaning, report=lambda r: 0)
+
+    def test_one_folder_per_run_the_rest_stays_queued(self):
+        self.q.write_text(f"{self.S1}/e1.mkv\n{self.S2}/e1.mkv\n{self.S1}/e2.mkv\n")
+        self.assertEqual(self.step()[0], "done")
+        self.assertEqual(self.ran, [[f"{self.S1}/e1.mkv", f"{self.S1}/e2.mkv"]])
+        self.assertEqual(list(ic.claim(self.q, now=2000)), [f"{self.S2}/e1.mkv"])
+        self.assertEqual(self.step()[0], "done")
+        self.assertEqual(self.step()[0], "empty")
+        self.assertEqual(len(self.ran), 2)
+
+    def test_at_most_max_files_per_run(self):
+        self.q.write_text("".join(f"{self.S1}/e{i:02}.mkv\n" for i in range(ic.MAX_FILES + 3)))
+        self.step()
+        self.assertEqual(len(self.ran[0]), ic.MAX_FILES)
+        self.assertEqual(len(ic.claim(self.q, now=2000)), 3)
+
+    def test_held_folder_waits_ready_one_goes_first(self):
+        self.q.write_text(f"{self.S1}/e1.mkv\n{self.S2}/e1.mkv\n")
+        self.assertEqual(self.step(pending={self.S1})[0], "done")
+        self.assertEqual(self.ran, [[f"{self.S2}/e1.mkv"]])
+        self.assertEqual(self.step(now=1030, pending={self.S1}), ("held", [f"{self.S1}/e1.mkv"]))
+
+    def test_a_crash_in_the_chain_leaves_the_files_queued(self):
+        self.q.write_text(f"{self.S1}/e1.mkv\n")
+
+        def boom(paths):
+            raise RuntimeError("Jellyfin down")
+        with self.assertRaises(RuntimeError):
+            ic.step(self.q, boom, 1000, set(), False, report=lambda r: 0)
+        self.assertEqual(list(ic.claim(self.q, now=2000)), [f"{self.S1}/e1.mkv"])
+
+    def test_path_unit_restarts_while_work_is_left(self):
+        unit = (ROOT / "systemd" / "import-chain.path").read_text()
+        self.assertIn("PathExists=/srv/appdata/import-chain/queue\n", unit)
+        self.assertIn("PathExists=/srv/appdata/import-chain/queue.work\n", unit)
+        self.assertNotIn("PathChanged=", unit)
 
 if __name__ == "__main__":
     unittest.main()
