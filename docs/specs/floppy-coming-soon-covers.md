@@ -1,6 +1,6 @@
 # Floppy "Coming soon": covers for every entry
 
-Status: 📋 spec for owner OK (research 2026-12-17, nothing changed on beefy).
+Status: 🔨 owner OK 2026-12-17 "as recommended" (all ⭐), building.
 
 ## Goal
 Floppy's Discover "coming soon" rows show a real cover wherever one exists anywhere, and the entries that are junk are handled on purpose. Today 32 of 60 book entries and 2 of 19 TV entries have the grey placeholder.
@@ -41,7 +41,7 @@ So **junk = 6 of 32** books (4 no ISBN + 2 old reprints), none of them has a cov
 | Not done | scraping Orell Füssli or Amazon pages, anything that gets around a bot check |
 
 ## Done-list
-1. Tests first (in `test_discover_refresh.py`): ISBN-13 → ISBN-10 incl. check digit and 979 skipped, Amazon "1x1 gif = none", source order, request spacing, junk rule.
+1. Tests first (in `test_discover_refresh.py`): ISBN-13 → ISBN-10 incl. check digit and 979 skipped, Amazon "1x1 gif = none", source order, request spacing, junk rule, no new host in Floppy's config.
 2. Count before/after with the same read-only listing (Floppy's `DiscoverRowCache`, entries without a picture): before 32 books + 2 TV; after, books ≤ 19, TV 2 (junk hidden: ≤ 13 + 2 shown without cover, if question 1 says so).
 3. A canary entry (blank one cover of a book that Amazon has) refills from Amazon; log line shows the source.
 4. `verifier` screenshots of Discover books "Coming soon" and TV "Upcoming" of a real user: covers instead of grey boxes, no broken images, junk as decided.
@@ -53,10 +53,8 @@ Floppy's code and its artwork for films, series, anime, games; the refresh and r
 ## Decisions
 - 2026-12-17 owner: show the "coming soon" entries without a cover too, "but i think we should be able to fetch all, from amazon for instance or orellfüssli."
   Finding: Amazon yes (12 of 32), Orell Füssli no (blocked by Cloudflare), "all" is not possible: 19 books and both series have no cover at any reachable source.
-
-## Open questions
-1. Junk (6 of 32: 4 without ISBN, 2 old reprints with the 2027-01-01 placeholder): keep all, as you said · ⭐ show them only if they have a cover, i.e. hide those 6 (they have no ISBN and no cover anywhere; real upcoming books without a cover stay) · hide every entry without a cover (hides 19 books, also real ones).
-2. Amazon's image host is not on Floppy's approved list and not in the page's `img-src` (a foreign image would not render): ⭐ our job downloads the jpg into Floppy's own cover cache (no Floppy change, nothing to re-apply after an update) · add the host to Floppy's approved list (a customization, re-checked after every update, widens the CSP) · skip Amazon (13 → 1 cover). Also: the URL pattern is an undocumented legacy path, not a supported API; it can stop working. Amazon's supported route needs an affiliate account.
-3. Google Books: ⭐ skip for now (Open Library and Amazon already cover 13; unknown gain) · you create a free API key (✋ Google Cloud console, one project) and it becomes step 4 of the order.
-4. Orell Füssli: ⭐ drop (blocked, no API; not circumvented) · you point me to a feed or partner API they offer.
-5. The 13 real books and the 2 series with no cover anywhere: ⭐ placeholder until a source gets one (the sweep retries daily) · generated title card as cover · TVDB key for the series (✋ register, uncertain gain, Floppy has none set).
+- 2026-12-17 owner OK "as recommended" = all ⭐:
+  1. Junk (6 of 32: 4 without ISBN, 2 old reprints dated January 1): hidden in coming-soon rows, only while no cover is found; real books stay, with a placeholder if there is no cover.
+  2. Amazon (ISBN-10 image URL, after Open Library by ISBN): our job downloads the picture into Floppy's own cover store (`/covers/<hash>.jpg`, same origin); no new host in Floppy's CSP or approved list, no Floppy change.
+  3. Google Books: skipped. 4. Orell Füssli: dropped.
+  5. The 13 real books and 2 series with no cover anywhere: placeholder, the sweep retries daily (misses are remembered 24 h).
