@@ -21,6 +21,8 @@ md_guard_season() { printf '{"today":"2026-12-14","season":2,"quality":"%s","ful
 md_guard_size() { printf '{"quality":"WEBDL-1080p","title":"F.%s-G","size":2097152000,"runtime":100}\n' x264 x265 | docker exec -i "movie-$1" jq -c -f /scripts/guard-size.jq 2>&1 | jq -r .ok 2>&1 | tr "\n" " " | sed "s/ $//"; }
 md_size_env() { local n=${1^}; docker exec "movie-$1" cat "/app/$1/bin/$n.Core.dll" | strings -el | grep -cx "${n}_Release_Size\|${n}_Release_Quality\|${n}_Release_EpisodeCount" | sed "s/^$2$/ok/"; }
 md_qsizes() { md_arr "$1" "$2" /api/v3/qualitydefinition | jq -r '[.[] | select(.quality.name == "Bluray-720p" or .quality.name == "Bluray-1080p") | .minSize] | join(" ")' 2>&1; }
+# Duplicate-job guard (grab-guard.sh): the container reads the SABnzbd key and lists the queue with nzo_id + filename.
+md_sab_dupes() { docker exec "movie-$1" bash -c 'sk=$(tr -d "[:space:]" < /secrets/sabnzbd.apikey); curl -sf -m 8 -G http://gluetun:8081/api --data-urlencode apikey@<(printf %s "$sk") -d mode=queue -d output=json -d limit=1' 2>&1 | jq -r '"\(.queue.slots | type) \(.queue.slots[0] | if . then has("filename") and has("nzo_id") else true end)"' 2>&1; }
 md_guard_year() { local g; for g in "${@:3}"; do printf '{%s,"got":%s,"now":2026,"air":[]}' "$2" "$g" | docker exec -i "movie-$1" jq -e -f /scripts/guard-year.jq; done 2>&1 | tr "\n" " " | sed "s/ $//"; }
 if want radarr; then
   check md.radarr-auth '^External$' "$(md_auth radarr)"
@@ -57,6 +59,7 @@ if want radarr; then
   check md.radarr-guard-size '^false true$' "$(md_guard_size radarr)"
   check md.radarr-grab-size-env '^ok$' "$(md_size_env radarr 2)"
   check md.radarr-guard-year '^true false$' "$(md_guard_year radarr '"app":"radarr","year":2011,"second":0,"first":0,"last":0,"ended":true' 2012 1997)"
+  check md.radarr-sab-dupes '^array true$' "$(md_sab_dupes radarr)"
   check md.radarr-backup-daily '^1 14$' "$(md_arr radarr 7878 /api/v3/config/host | jq -r '"\(.backupInterval) \(.backupRetention)"' 2>&1)"
 fi
 if want sonarr; then
@@ -92,6 +95,7 @@ if want sonarr; then
   check md.sonarr-guard-season '^false true$' "$(md_guard_season)"
   check md.sonarr-grab-size-env '^ok$' "$(md_size_env sonarr 3)"
   check md.sonarr-guard-year '^true false$' "$(md_guard_year sonarr '"app":"sonarr","year":2019,"second":0,"first":2019,"last":2023,"ended":false' 2024 1985)"
+  check md.sonarr-sab-dupes '^array true$' "$(md_sab_dupes sonarr)"
   check md.sonarr-id-parse '^The Boys 2024 4$' "$(md_arr sonarr 8989 '/api/v3/parse?title=The.Boys.2024.S04.2160p.AMZN.WEB-DL-GRP' | jq -r '.parsedEpisodeInfo | "\(.seriesTitleInfo.titleWithoutYear) \(.seriesTitleInfo.year) \(.seasonNumber)"' 2>&1)"
   check md.sonarr-id-import '^id-match auto-import: [0-9]+ candidate\(s\), [0-9]+ importable$' "$(python3 "$MD_DIR/scripts/queue-watchdog.py" --dry-run 2>&1 | tail -1)"
   check md.partial-pack-clients '^SABnzbd: not in the history \| qBittorrent: torrent not found$' "$(python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("qw", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); f = m.clients_finished(); print(f({"downloadId": "none", "protocol": "usenet"}), "|", f({"downloadId": "0" * 40, "protocol": "torrent"}))' "$MD_DIR/scripts/queue-watchdog.py" 2>&1)"
