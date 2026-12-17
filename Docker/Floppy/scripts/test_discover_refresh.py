@@ -218,7 +218,7 @@ class Patch(unittest.TestCase):
         self.assertEqual(rows[0]["reserve_items"][0]["image"], "https://covers.openlibrary.org/b/id/9-L.jpg")
         self.assertEqual(rows[0]["reserve_items"][1]["image"], "")
         self.assertEqual(rows[0]["items"][1]["image"], "https://covers.openlibrary.org/b/id/1-L.jpg")
-        self.assertEqual(stats, {"missing": 2, "filled": 1, "none": 1, "deferred": 0, "hidden": 0, "changed": True})
+        self.assertEqual(stats, {"missing": 2, "filled": 1, "none": 1, "deferred": 0, "hidden": 0, "hidden_entries": {}, "changed": True})
 
     def test_lookup_budget_defers_the_rest(self):
         stats = ap.patch_rows(self.rows(), lambda *a: None, NONE, 1)
@@ -228,7 +228,7 @@ class Patch(unittest.TestCase):
         rows = [{"key": "k", "items": [{"media_type": "movie", "source": "tmdb", "media_id": "1", "title": "x", "image": "https://image.tmdb.org/a.jpg"}]}]
         def boom(*a):
             raise AssertionError("lookup")
-        self.assertEqual(ap.patch_rows(rows, boom, NONE, 5), {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "changed": False})
+        self.assertEqual(ap.patch_rows(rows, boom, NONE, 5), {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "hidden_entries": {}, "changed": False})
 
     def test_a_resolver_error_counts_as_none_not_a_crash(self):
         def bad(*a):
@@ -410,6 +410,58 @@ class Hide(unittest.TestCase):
         row = self.row(items=[self.item("J1")])
         ap.patch_rows([row], lambda *a: None, NONE, 50)
         self.assertEqual(len(row["items"]), 1)
+
+
+class JunkFeedback(unittest.TestCase):
+    def item(self, mid, image=NONE):
+        return {"media_type": "book", "source": "openlibrary", "media_id": mid, "title": f"T{mid}", "image": image}
+
+    def test_patch_rows_names_the_hidden_entries_with_their_title(self):
+        row = {"key": "coming_soon", "items": [self.item("J1"), self.item("OK1")], "reserve_items": []}
+        stats = ap.patch_rows([row], lambda *a: None, NONE, 50, is_junk=lambda ident: ident[2] == "J1")
+        self.assertEqual(stats["hidden_entries"], {("book", "openlibrary", "J1"): "TJ1"})
+
+    def test_nothing_hidden_names_nothing(self):
+        row = {"key": "coming_soon", "items": [self.item("OK1")], "reserve_items": []}
+        stats = ap.patch_rows([row], lambda *a: None, NONE, 50, is_junk=lambda ident: False)
+        self.assertEqual(stats["hidden_entries"], {})
+
+    def test_hidden_entry_present_only_in_a_non_coming_soon_row_is_not_named(self):
+        row = {"key": "trending_right_now", "items": [self.item("J1")], "reserve_items": []}
+        stats = ap.patch_rows([row], lambda *a: None, NONE, 50, is_junk=lambda ident: True)
+        self.assertEqual(stats["hidden_entries"], {})
+
+    def test_released_when_a_cover_turns_up(self):
+        held = {("book", "openlibrary", "J1"): "t"}
+        out = ap.junk_to_release(held, lambda *a: "/covers/x.jpg", lambda ident: False)
+        self.assertEqual(out, [("book", "openlibrary", "J1")])
+
+    def test_released_when_the_edition_is_no_longer_junk(self):
+        held = {("book", "openlibrary", "J1"): "t"}
+        self.assertEqual(ap.junk_to_release(held, lambda *a: None, lambda ident: True), [("book", "openlibrary", "J1")])
+
+    def test_kept_while_still_junk_without_a_cover(self):
+        held = {("book", "openlibrary", "J1"): "t"}
+        self.assertEqual(ap.junk_to_release(held, lambda *a: None, lambda ident: False), [])
+
+    def test_an_edition_that_cannot_be_read_keeps_the_entry_hidden(self):
+        held = {("book", "openlibrary", "J1"): "t"}
+        self.assertEqual(ap.junk_to_release(held, lambda *a: None, lambda ident: None), [])
+
+    def test_a_failing_lookup_keeps_the_entry_hidden(self):
+        def boom(*a):
+            raise RuntimeError("down")
+        self.assertEqual(ap.junk_to_release({("book", "openlibrary", "J1"): "t"}, boom, lambda ident: True), [])
+
+    def test_floppys_own_hide_mechanism_is_in_the_post_update_check(self):
+        self.assertIn("DiscoverFeedback", ap.REQUIRED["app.models"])
+        self.assertIn("Item", ap.REQUIRED["app.models"])
+        self.assertIn("get_feedback_keys_by_media_type", ap.REQUIRED["app.discover.filters"])
+        self.assertIn("_prepare_row_from_candidates", ap.REQUIRED["app.discover.service"])
+
+    def test_log_line_shows_released(self):
+        stats = {"types": {"book": {"missing": 0, "filled": 0, "hidden": 0, "released": 1}}}
+        self.assertEqual(dr.cover_line(stats), "book:0/0 released=1")
 
 
 class Spacing(unittest.TestCase):

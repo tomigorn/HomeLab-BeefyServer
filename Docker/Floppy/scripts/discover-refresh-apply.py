@@ -40,8 +40,11 @@ REQUIRED = {
     "app.image_cache": ["cover_bytes"],
     "app.local_covers": ["store_bytes", "is_local"],
     "integrations.safe_fetch": ["safe_fetch"],
-    "app.models": ["DiscoverRowCache", "Status"],
+    "app.models": ["DiscoverRowCache", "DiscoverFeedback", "Item", "Status"],
+    "app.discover.filters": ["get_feedback_keys_by_media_type"],
+    "app.discover.service": ["_prepare_row_from_candidates"],
 }
+FEEDBACK_CONTEXT = "discover-refresh"
 
 
 def is_edition_id(value):
@@ -273,7 +276,7 @@ def _hide(row, hidden):
 def patch_rows(rows, resolve, none, budget, is_junk=None, audit=None):
     """Fill every missing image in the rows' items and reserve items; one lookup per distinct item, at most `budget` lookups. A book without a cover that is_junk() names leaves the coming_soon rows. audit(ident, image) judges a stored local book cover: "remove" resets it to missing (and looks it up again), "amazon-ok" is reported as kept, anything else leaves it."""
     found, lookups, verdicts = {}, 0, {}
-    stats = {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "changed": False}
+    stats = {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "hidden_entries": {}, "changed": False}
     if audit:
         stats["audit"] = {"kept": [], "removed": []}
     for row in rows:
@@ -311,14 +314,53 @@ def patch_rows(rows, resolve, none, budget, is_junk=None, audit=None):
     if is_junk:
         junk = {ident for ident, url in found.items() if not url and ident[0] == "book" and is_junk(ident)}
         removed = set()
+        titles = {(i["media_type"], i["source"], str(i["media_id"])): i.get("title") or "" for row in rows for k in ("items", "reserve_items") for i in row.get(k) or []}
         for row in rows:
             if junk and row.get("key") == "coming_soon":
                 present = _idents(row)
                 _hide(row, junk)
                 removed |= present - _idents(row)
         stats["hidden"] = len(removed)
+        stats["hidden_entries"] = {ident: titles.get(ident, "") for ident in removed}
         stats["changed"] = stats["changed"] or bool(removed)
     return stats
+
+
+def junk_to_release(held, resolve, not_junk):
+    """Entries we hid through Floppy's not-interested list that are worth showing again: a cover turned up, or the edition now has an ISBN and a real date. An unreadable edition or a failing lookup keeps them hidden."""
+    out = []
+    for ident, title in held.items():
+        try:
+            if resolve(*ident, title) or not_junk(ident) is True:
+                out.append(ident)
+        except Exception:
+            continue
+    return out
+
+
+def hide_in_floppy(user, entries):
+    """Floppy's own per-user "not interested" list (DiscoverFeedback), the one its row builders filter against before they write the cache. Same minimal Item as Floppy's dismiss button; a user's own choice stays theirs."""
+    from app.models import DiscoverFeedback, Item
+    made = 0
+    for (media_type, source, media_id), title in entries.items():
+        item, _ = Item.objects.get_or_create(media_id=media_id, source=source, media_type=media_type, season_number=None, episode_number=None, defaults={"title": title or "", "image": ""})
+        _fb, created = DiscoverFeedback.objects.get_or_create(user=user, item=item, feedback_type="not_interested", defaults={"source_context": FEEDBACK_CONTEXT, "row_key": "coming_soon"})
+        made += int(created)
+    return made
+
+
+def held_by_us(user):
+    from app.models import DiscoverFeedback
+    rows = DiscoverFeedback.objects.filter(user=user, feedback_type="not_interested", source_context=FEEDBACK_CONTEXT).select_related("item")
+    return {(r.item.media_type, r.item.source, str(r.item.media_id)): r.item.title or "" for r in rows}
+
+
+def release_in_floppy(user, idents):
+    from app.models import DiscoverFeedback
+    n = 0
+    for media_type, source, media_id in idents:
+        n += DiscoverFeedback.objects.filter(user=user, feedback_type="not_interested", source_context=FEEDBACK_CONTEXT, item__media_type=media_type, item__source=source, item__media_id=media_id).delete()[0]
+    return n
 
 
 def check():
@@ -495,7 +537,11 @@ def make_resolver(skip_open_library, google_key=None):
     def is_junk(ident):
         return cache.get(junk_key(ident[2])) == "1"
 
-    return resolve, is_junk, sources, audit
+    def not_junk(ident):
+        verdict = cache.get(junk_key(ident[2]))
+        return None if verdict is None else verdict == "0"
+
+    return resolve, is_junk, sources, audit, not_junk
 
 
 def note_audit(judged, stats):
@@ -511,18 +557,27 @@ def covers(req):
 
     user = User.objects.get(id=req["user_id"], is_active=True)
     media_types = req.get("media_types") or tab_cache.get_enabled_discover_media_types(user)
-    resolve, is_junk, sources, audit = make_resolver(bool(req.get("skip_open_library")), req.get("google_key") or None)
+    resolve, is_junk, sources, audit, not_junk = make_resolver(bool(req.get("skip_open_library")), req.get("google_key") or None)
     judged = {"kept": [], "removed": []}
     budget = int(req.get("max_lookups", 80))
     out = {}
+    released = {}
+    if "book" in media_types:
+        held = held_by_us(user)
+        free = junk_to_release(held, resolve, not_junk)
+        if free:
+            release_in_floppy(user, free)
+            released = {"book": len(free)}
+    hidden_entries = {}
     for media_type in media_types:
-        total = {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0}
-        if req.get("rebuild"):
+        total = {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "released": released.get(media_type, 0)}
+        if req.get("rebuild") or total["released"]:
             tab_cache.refresh_tab_cache(user, media_type, show_more=False)
         for cache_row in DiscoverRowCache.objects.filter(user=user, media_type=media_type):
             payload = cache_row.payload
             row_stats = patch_rows([payload], resolve, settings.IMG_NONE, budget, is_junk, audit)
             note_audit(judged, row_stats)
+            hidden_entries.update(row_stats["hidden_entries"])
             if row_stats["changed"]:
                 cache_row.payload = payload
                 cache_row.save(update_fields=["payload"])
@@ -532,12 +587,15 @@ def covers(req):
                 continue
             stats = patch_rows(payload.get("rows") or [], resolve, settings.IMG_NONE, budget, is_junk, audit)
             note_audit(judged, stats)
+            hidden_entries.update(stats["hidden_entries"])
             if stats.pop("changed"):
                 tab_cache._cache_set(tab_cache._tab_cache_key(user.id, media_type, show_more=show_more), payload, timeout=tab_cache.DISCOVER_TAB_TIMEOUT)
-            for k in total:
+            for k in ("missing", "filled", "none", "deferred", "hidden"):
                 if k != "hidden" or not show_more:
                     total[k] += stats[k]
         out[media_type] = total
+    if hidden_entries:
+        hide_in_floppy(user, hidden_entries)
     return {"types": out, "sources": sources, "audit": judged}
 
 
