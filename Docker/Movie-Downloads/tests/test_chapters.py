@@ -315,6 +315,27 @@ class LibraryRun(unittest.TestCase):
         self.assertEqual(ch.log_line({"path": "/x.mkv", "error": "mkvpropedit failed"}), "error /x.mkv: mkvpropedit failed")
 
 
+class Deferral(unittest.TestCase):
+    def test_lock_busy_is_a_deferral_other_errors_fail(self):
+        self.assertEqual(ch.failure("/a.mkv", ch.LockBusy("media lock busy, later")), {"path": "/a.mkv", "deferred": "media lock busy, later"})
+        self.assertEqual(ch.failure("/a.mkv", ch.ToolError("mkvpropedit failed")), {"path": "/a.mkv", "error": "mkvpropedit failed"})
+
+    def test_deferral_is_logged_as_deferred(self):
+        self.assertEqual(ch.log_line({"path": "/x.mkv", "deferred": "media lock busy, later"}), "deferred /x.mkv: media lock busy, later")
+
+    def test_run_with_only_deferrals_exits_zero_and_counts_them(self):
+        results = [{"path": "/a", "starts": [0, 9]}, {"path": "/b", "deferred": "media lock busy, later"}, {"path": "/c", "skip": "playing right now, later"}]
+        line, rc = ch.run_summary(results, "list done", 0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(line, "stopped: list done; 1 written, 1 skipped, 1 deferred, 0 failed, 0 left")
+
+    def test_a_real_failure_still_fails_the_run(self):
+        results = [{"path": "/b", "deferred": "media lock busy, later"}, {"path": "/c", "error": "mkvpropedit failed"}]
+        line, rc = ch.run_summary(results, "list done", 2)
+        self.assertEqual(rc, 1)
+        self.assertEqual(line, "stopped: list done; 0 written, 0 skipped, 1 deferred, 1 failed, 2 left")
+
+
 FRI = datetime.date(2026, 12, 4)
 SUN = datetime.date(2026, 12, 6)
 
