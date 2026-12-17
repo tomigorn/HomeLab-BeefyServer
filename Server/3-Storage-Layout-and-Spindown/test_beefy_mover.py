@@ -212,7 +212,7 @@ class Stub:
     """Fake disk: moving a unit frees its size on the SSD and uses it on the HDD."""
 
     def __init__(self, test, ssd_total, ssd_used, hdd_total=28000, hdd_used=0, fail=(), results=None):
-        self.t, self.fail, self.moved, self.results = test, set(fail), [], results or {}
+        self.t, self.fail, self.moved, self.results, self.calls = test, set(fail), [], results or {}, []
         self.disk = {"hot": [ssd_total, ssd_used], "cold": [hdd_total, hdd_used]}
 
     def statvfs(self, path):
@@ -220,6 +220,7 @@ class Stub:
         return FakeStat(total, total - used)
 
     def tier_move(self, rel, branch):
+        self.calls.append(rel)
         if rel in self.fail:
             return 1, "    VERIFY FAILED for x"
         if rel in self.results:
@@ -275,23 +276,45 @@ class Run(Tree):
         self.assertTrue(any("data cap" in l for l in logs))
 
     def test_deadline(self):
-        s = Stub(self, 1000, 900)
+        s = Stub(self, 1000, 740)
         res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 41, tzinfo=TZ))
         self.assertEqual(s.moved, [])
         self.assertTrue(any("time limit" in l for l in logs))
 
-    def test_deadline_counts_one_and_a_half_times_the_copy_time(self):
+    def test_from_the_fallback_fill_the_run_may_last_until_deadline_full(self):
         s = Stub(self, 1000, 900)
-        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 38, tzinfo=TZ), RATE_MIB_S=100 / MIB / 100)
+        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 41, tzinfo=TZ), TARGET_USED_PCT=0)
+        self.assertEqual(s.moved[:1], ["media/movies/M0"])
+        s = Stub(self, 1000, 900)
+        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 5, 51, tzinfo=TZ))
         self.assertEqual(s.moved, [])
-        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 38, tzinfo=TZ), RATE_MIB_S=100 / MIB / 70, TIER_LOCK_WAIT=0)
+        self.assertTrue(any("time limit 05:50" in l for l in logs), logs)
+
+    def test_under_the_fallback_fill_the_deadline_stays(self):
+        conf = self.conf()
+        self.assertEqual(bm.deadline_at(conf, NOW, 0.74).strftime("%H:%M"), "04:40")
+        self.assertEqual(bm.deadline_at(conf, NOW, 0.75).strftime("%H:%M"), "05:50")
+        self.assertEqual(bm.deadline_at(self.conf(DEADLINE_FULL=""), NOW, 0.9).strftime("%H:%M"), "04:40")
+
+    def test_a_title_larger_than_the_time_left_still_starts_tier_move_stops_between_files(self):
+        s = Stub(self, 1000, 900)
+        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 38, tzinfo=TZ), RATE_MIB_S=100 / MIB / 1000)
         self.assertEqual(s.moved[:1], ["media/movies/M0"])
 
-    def test_deadline_counts_the_media_lock_wait(self):
-        s = Stub(self, 1000, 900)
-        res, logs = self.go(s, now=dt.datetime(2026, 10, 29, 4, 38, tzinfo=TZ), RATE_MIB_S=100 / MIB / 70, TIER_LOCK_WAIT=60)
-        self.assertEqual(s.moved, [])
-        self.assertTrue(any("time limit" in l for l in logs))
+    def test_tier_move_stopping_at_the_time_limit_ends_the_run_without_a_failure(self):
+        s = Stub(self, 1000, 900, results={"media/movies/M0": (6, "tier-move: time limit: stopped before M0/b.mkv, 1 file(s) moved, the rest next run")})
+        res, logs = self.go(s)
+        self.assertEqual(s.calls, ["media/movies/M0"])
+        self.assertEqual((res["failed_titles"], res["skipped_titles"], res["success"]), (0, 0, True))
+        self.assertTrue(any("time limit" in l and "M0" in l and "next night" in l for l in logs), logs)
+
+    def test_tier_move_gets_the_deadline_and_the_rate(self):
+        conf = self.conf(RATE_MIB_S=80, TIER_LOCK_WAIT=15)
+        end = dt.datetime(2026, 10, 29, 4, 40, tzinfo=TZ)
+        self.assertEqual(bm.tier_cmd(conf, "media/tv/S", end), [conf.tier_move, "demote", "media/tv/S", "--apply", "--any-time", "--until", str(int(end.timestamp()))])
+        self.assertEqual(bm.tier_cmd(conf, "media/tv/S", None), [conf.tier_move, "demote", "media/tv/S", "--apply", "--any-time"])
+        env = bm.tier_env(conf, self.hot)
+        self.assertEqual((env["TIER_LOCK_WAIT"], env["TIER_RATE_MIB_S"], env["HOT"], env["COLD"]), ("15", "80", str(self.hot), str(self.cold)))
 
     def test_tier_move_waits_only_the_configured_time_for_the_media_lock(self):
         env = bm.tier_env(self.conf(), self.hot)

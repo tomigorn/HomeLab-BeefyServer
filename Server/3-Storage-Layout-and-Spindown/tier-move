@@ -7,8 +7,12 @@
 #   * copy into <dst>/.tier-staging -> fsync -> VERIFY BY CONTENT read back from disk
 #     -> source unchanged? -> atomic rename into place -> only then delete the source
 #     (tier-helper). beefy has no UPS, so a power cut mid-move must leave the original intact.
-#   * one shared media lock (/run/lock/beefy-media.lock) with the mover, promoter and original-audio.
-#   * exit 3 = media lock busy, 4 = source changed/vanished during the copy (nothing lost).
+#   * one shared media lock (/run/lock/beefy-media.lock) with the mover, promoter and original-audio,
+#     taken per file and released between files, so other media jobs get in during a long title.
+#   * --until EPOCH: no file starts that would not finish by then (1.5 x size at the rate measured
+#     in this run, before the first file TIER_RATE_MIB_S); stops between files, the rest next run.
+#     Each file moves atomically, so a half-moved title stays complete under /srv/video.
+#   * exit 3 = media lock busy, 4 = source changed/vanished during the copy (nothing lost), 6 = time limit.
 #   * staging leftovers of a killed run or power cut are never wiped blindly: `tier-helper recover`
 #     removes one only while its original still exists, puts an only copy in place, keeps the rest in <dst>/.tier-recovered.
 #   * never `rename` across branches - mergerfs returns EXDEV for that.
@@ -24,6 +28,7 @@
 #   tier-move demote  media/movies/Dune          # dry run (default)
 #   tier-move demote  media/movies/Dune --apply
 #   tier-move promote media/movies/Dune --apply
+#   tier-move demote  media/tv/Show --apply --until "$(date -d 04:40 +%s)"
 #
 # HOT may list several hot branches (space-separated): demote drains the title from
 # all of them, promote lands on the first one with room.
@@ -41,6 +46,10 @@ WINDOW_END=${WINDOW_END:-6}
 # One media job at a time on the branches (mover, promoter, manual moves): an apply waits this long for the shared lock.
 TIER_LOCK=${TIER_LOCK:-/run/lock/beefy-media.lock}
 TIER_LOCK_WAIT=${TIER_LOCK_WAIT:-600}
+# Pause after releasing the lock between files, so a waiting job takes it before the next file.
+TIER_LOCK_GAP=${TIER_LOCK_GAP:-2}
+# Copy+verify rate for the --until estimate before the first file of a run has been timed (MiB/s).
+TIER_RATE_MIB_S=${TIER_RATE_MIB_S:-80}
 TIER_HELPER=${TIER_HELPER:-/usr/local/sbin/tier-helper}
 # rsync --bwlimit in KiB/s for the copy (about 200 MB/s keeps a stream from the same HDD smooth); empty = no limit.
 TIER_BWLIMIT=${TIER_BWLIMIT-195000}
@@ -54,7 +63,7 @@ MEDIA_EXT='mkv|mp4|avi|m4v|ts|m2ts|mov|wmv|flv|webm|iso|mpg|mpeg'
 FUSER_BIN=${FUSER_BIN:-fuser}
 
 APPLY=0; FORCE_LINKS=0; ALL_FILES=0; QUIET_WINDOW=0; SKIP_OPEN=0
-ACTION=""; REL=""
+ACTION=""; REL=""; UNTIL=""
 
 die()  { printf 'tier-move: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*"; }
@@ -67,7 +76,8 @@ while [ $# -gt 0 ]; do
         --all)          ALL_FILES=1; shift ;;
         --any-time)     QUIET_WINDOW=1; shift ;;
         --skip-open-check) SKIP_OPEN=1; shift ;;
-        -h|--help)      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --until)        [ $# -ge 2 ] || die "--until needs an epoch time"; UNTIL=$2; shift 2 ;;
+        -h|--help)      sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*)             die "unknown option '$1' (try --help)" ;;
         *)              [ -z "$REL" ] || die "unexpected extra argument '$1'"
                         REL=$1; shift ;;
@@ -76,6 +86,7 @@ done
 
 [ -n "$ACTION" ] || die "first argument must be 'demote' or 'promote' (try --help)"
 [ -n "$REL" ]    || die "give a path relative to $POOL, e.g. media/movies/Dune"
+case "$UNTIL" in ""|*[!0-9]*) [ -z "$UNTIL" ] || die "--until needs an epoch time in seconds, got '$UNTIL'" ;; esac
 
 REL=${REL#"$POOL"/}; REL=${REL#/}; REL=${REL%/}
 case "$REL" in
@@ -214,33 +225,58 @@ fi
 # Opened read-only (flock needs no write access), so root and buntu share one lock file whoever created it.
 [ -e "$TIER_LOCK" ] || (umask 022; : >> "$TIER_LOCK") 2>/dev/null
 exec 8<"$TIER_LOCK" || die "cannot open the media lock $TIER_LOCK"
-flock -w "$TIER_LOCK_WAIT" 8 || { echo "tier-move: another media job still holds the media lock $TIER_LOCK after ${TIER_LOCK_WAIT}s - nothing moved" >&2; exit 3; }
-# Leftovers of a killed earlier run or a power cut (we hold the media lock, so nothing else is writing there).
-OTHERS=(); for b in "${HOTS[@]}" "$COLD"; do [ "$b" = "$DSTB" ] || OTHERS+=("$b"); done
-"$TIER_HELPER" recover "$DSTB" "${OTHERS[@]}" | sed 's/^/  staging: /'
-case ${PIPESTATUS[0]} in
-    0) ;;
-    5) echo "  staging: something kept in $DSTB/.tier-recovered - check it by hand" ;;
-    *) die "staging recovery failed on $DSTB - nothing moved" ;;
-esac
 prune_staging() { find "$DSTB/.tier-staging" -depth -type d -empty -delete 2>/dev/null || true; }
+prune_source() { for b in "${SRCS[@]}"; do find "$b/$REL" -xdev -depth -type d -empty -delete 2>/dev/null || true; done; }
+# Seconds the next file needs at 1.5 x the rate measured so far in this run (before the first: TIER_RATE_MIB_S).
+needs() { awk -v s="$1" -v b="$done_bytes" -v t="$done_secs" -v r="$TIER_RATE_MIB_S" \
+              'BEGIN{rate = (b > 0 && t > 0) ? b / t : r * 1048576; if (rate <= 0) rate = 1; printf "%d", 1.5 * s / rate + 0.999}'; }
+fits() { [ -z "$UNTIL" ] || [ $(( $(date +%s) + $(needs "$1") )) -le "$UNTIL" ]; }
+stop_at_limit() {
+    prune_staging; prune_source
+    echo "tier-move: time limit: stopped before $1, $moved file(s) moved, the rest next run" >&2
+    exit 6
+}
 echo
 echo "  copying:"
-moved=0
+moved=0; done_bytes=0; done_secs=0; recovered=0
 for f in "${FILES[@]}"; do
     SRCB=$(branch_of "$f")
     rel=${f#"$SRCB"/}
+    size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+    fits "$size" || stop_at_limit "$rel"
+    if ! flock -w "$TIER_LOCK_WAIT" 8; then
+        prune_staging; prune_source
+        echo "tier-move: another media job still holds the media lock $TIER_LOCK after ${TIER_LOCK_WAIT}s - $moved file(s) moved, the rest left" >&2
+        exit 3
+    fi
+    fits "$size" || { flock -u 8; stop_at_limit "$rel"; }
+    if [ "$recovered" -eq 0 ]; then
+        # Leftovers of a killed earlier run or a power cut (we hold the media lock, so nothing else is writing there).
+        OTHERS=(); for b in "${HOTS[@]}" "$COLD"; do [ "$b" = "$DSTB" ] || OTHERS+=("$b"); done
+        "$TIER_HELPER" recover "$DSTB" "${OTHERS[@]}" | sed 's/^/  staging: /'
+        case ${PIPESTATUS[0]} in
+            0) ;;
+            5) echo "  staging: something kept in $DSTB/.tier-recovered - check it by hand" ;;
+            *) die "staging recovery failed on $DSTB - nothing moved" ;;
+        esac
+        recovered=1
+    fi
+    t0=$(date +%s.%N)
     # copy into .tier-staging, verify read back from disk, check the source is unchanged, rename into place, then delete the source
     "$TIER_HELPER" move "$SRCB" "$DSTB" "$rel" ${TIER_BWLIMIT:+--bwlimit "$TIER_BWLIMIT"} | sed 's/^/    /'
     rc=${PIPESTATUS[0]}
+    flock -u 8
     [ "$rc" -eq 0 ] || { prune_staging; echo "tier-move: stopped at $rel, its source left untouched" >&2; exit "$rc"; }
     moved=$(( moved + 1 ))
+    done_bytes=$(( done_bytes + size ))
+    done_secs=$(awk -v a="$done_secs" -v t0="$t0" -v t1="$(date +%s.%N)" 'BEGIN{print a + t1 - t0}')
+    [ "$moved" -lt "${#FILES[@]}" ] && sleep "$TIER_LOCK_GAP"
 done
 prune_staging
 
 # Prune directories that are now empty on the source branch. Directories holding
 # sidecars are left alone on purpose - that skeleton is what keeps browsing hot.
-for b in "${SRCS[@]}"; do find "$b/$REL" -xdev -depth -type d -empty -delete 2>/dev/null || true; done
+prune_source
 
 echo
 echo "  moved $moved file(s)."
