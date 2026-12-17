@@ -13,9 +13,9 @@ import tomllib
 RULES = ("ipv4_address", "user", "user_unique", "cap_drop", "no_new_privileges", "healthcheck", "image_pinned", "env_secret")
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMPOSE_FILES = ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
-SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|(^|_)API_?KEY($|_)|(^|_)KEY($|_)|APIKEY")
+SECRET_NAME = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|(^|_)API_?KEY($|_)|(^|_)KEY($|_)|APIKEY")  # leak-check: ok
 NOT_SECRET_SUFFIX = ("_FILE", "_PATH", "_DIR", "_URL", "_URI", "EXPIRATION", "EXPIRY", "EXPIRES")
-NOT_SECRET_VALUE = re.compile(r"(?i)^(true|false|yes|no|on|off|\d+)$|^/|^https?://")
+NOT_SECRET_VALUE = re.compile(r"(?i)^(true|false|yes|no|on|off|\d+)$|^/|^https?://")  # leak-check: ok
 
 
 def docker_cmd():
