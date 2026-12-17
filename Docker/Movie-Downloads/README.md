@@ -146,7 +146,7 @@ than an instant hardlink. Configure the apps with these **container** paths:
 | App | Setting | Value |
 |---|---|---|
 | qBittorrent | category `radarr` save path | `/data/torrents/movies` |
-| qBittorrent | seed limits | **no seeding: ratio 0 / 0 min, then stop; upload 1 KiB/s** ([No seeding](#no-seeding)) |
+| qBittorrent | seed limits | **no seeding: ratio 0 / 0 min, then stop; upload 5 MiB/s while downloading (1 KiB/s in playback alt mode)** ([No seeding](#no-seeding)) |
 | movie-downloads bridge | `ip_range` | subnet `172.28.10.0/24`, dynamic addresses only in `.0/25` (2026-10-28, review S-13): the pinned `.201`-`.205` can never go to another container. Changing it recreates the network: `docker compose down` Seerr, Antivirus, Movie-Downloads, then `up -d` in reverse |
 | qBittorrent | no-password bypass | only vpn-status .203, ClamAV queue worker .204 (stops/tags an infected torrent; pinned in compose, added by `scripts/clamav-hooks.sh`), Seerr download-now .205 (moves/starts night torrents; added by `../Seerr/scripts/download-now-setup.sh`), and 192.168.1.2 (Traefik; accepted 2026-11-01, review S-14: fastpi is trusted and DOCKER-USER limits :8080 to it, a second qBittorrent login behind Authentik is not wanted); localhost has no bypass since 2026-10-31 (B-02: `qbit-port.sh` and the ClamAV autorun log in with `/run/secrets/qbit-webui.password`); everything else needs the password, including Radarr/Sonarr (their qBittorrent clients log in as `admin`; credentials written by `scripts/night-downloads-setup.sh` from the secret file), the host scripts and every other bridge (they arrive as the gateway .1, removed 2026-10-28, review S-01). Change: `app/setPreferences` key `bypass_auth_subnet_whitelist`; rollback: `backups/pre-qbit-password-2026-10-28/rollback.sh` (not in git, puts .1 back), `backups/pre-qbit-arr-creds-2026-10-28/rollback.sh` (puts .201/.202 back) |
 | SABnzbd | incomplete / complete | `/data/usenet/incomplete` / `/data/usenet/complete/movies` |
@@ -587,7 +587,7 @@ The watchdog does that manual import (`POST /command` `ManualImport`, `importMod
 | Queue | every record of the download id `completed` + `importBlocked`, and the ID-match message (`matched to series by ID`, Radarr `matched to movie by ID`) is its only message |
 | Series | one `seriesId`; every `grabbed` history record of the download id is that series, `seriesMatchType: Id`, same TVDB id |
 | Episodes | grabbed episodes = queued episodes = episodes of Sonarr's proposals (each once); fewer proposed in a finished full-season pack: [partial season packs](#partial-season-packs) |
-| Title | `/parse` title without year = series title or an alternate title (case, punctuation and a trailing year ignored); or, same year as the series exactly, whole words of the series title or an alternate title (`Company Retreat` 2026 in *Jury Duty Presents: Behind the Scenes of Company Retreat* (2026), 2026-11-09) |
+| Title | `/parse` title without year = series title or an alternate title, or the part of one before ` - ` / ` -X` / `:` (*Back Street Girls -GOKUDOLLS-* ← `Back.Street.Girls`, 2026-12-17; the grab history already proved the TVDB id, the year rules below still apply) (case, punctuation and a trailing year ignored); or, same year as the series exactly, whole words of the series title or an alternate title (`Company Retreat` 2026 in *Jury Duty Presents: Behind the Scenes of Company Retreat* (2026), 2026-11-09) |
 | Year | none, or ±1 of the series year or an air year of the grabbed episodes |
 | Season / episode | parsed season = queued season; a single-episode release: parsed episode numbers = queued |
 | Files | every proposal: this series, no rejection (sample, quality, language …), inside the download folder |
@@ -596,7 +596,7 @@ The watchdog does that manual import (`POST /command` `ManualImport`, `importMod
 |---|---|
 | Once | per download id (`autoimport:sonarr:<id>` in the state, dropped when it leaves the queue); still blocked later = the normal blocked Telegram |
 | Refused | nothing imported, the blocked Telegram adds `🤖 Auto-import: not done (<reason>)`; the reason is in the journal |
-| Radarr (2026-11-09) | wrong-year ID matches are removed first (backstop). The rest is imported when: one movie; every `grabbed` record is that movie, `movieMatchType: Id`, same TMDB id; `/parse` year = movie year exactly; every word of the title, original title or an alternate title is in the parsed release title (*Traffic* ← `Traffic.-.Die.Macht.des.Kartells…2000`, *Avengers: Endgame* ← `Avengers.4.Endgame.2019`); Radarr proposals: this movie, no rejection, inside the download folder. Not covered: a same-year film whose title contains the whole title (*Drive* 2011 vs a 2011 *Drive Something*) |
+| Radarr (2026-11-09) | wrong-year ID matches are removed first (backstop). The rest is imported when: one movie; every `grabbed` record is that movie, `movieMatchType: Id`, same TMDB id; `/parse` year = movie year exactly; every word of the title, original title or an alternate title is in the parsed release title (*Traffic* ← `Traffic.-.Die.Macht.des.Kartells…2000`, *Avengers: Endgame* ← `Avengers.4.Endgame.2019`), or of such a title without its subtitle (the part before ` - ` / ` -X` / `:`; alternate `Die Tribute von Panem - Das Lied von Vogel und Schlange` ← `Die.Tribute.von.Panem.2023…`, 2026-12-17; the exact-year check above comes first, so a subtitle match with another year stays refused); Radarr proposals: this movie, no rejection, inside the download folder. Not covered: a same-year film whose title contains the whole title (*Drive* 2011 vs a 2011 *Drive Something*) |
 | Log | `journalctl -u queue-watchdog.service`: `auto-import: <series> Sxx: <release> (n files, command id)`; digest `auto_imported` |
 
 #### Partial season packs
@@ -749,7 +749,7 @@ HDR10 releases show `[HDR10]`, DV ones `[DV HDR10]`.
 formats, scores, quality profiles, quality sizes and naming into Radarr every
 night at `RECYCLARR_CRON` (04:15, inside the nightly window beefy is woken for).
 **Edit `recyclarr/recyclarr.yml`, not the Radarr UI** — Recyclarr overwrites what
-it manages. API keys: `secrets/recyclarr.yml` (`!secret radarr_api_key` / `sonarr_api_key`, "Secrets"). Own custom formats (Swiss German, resolution, `Bad Group: BlackBit`, `Bad Group: Vyndros`, `Bad Group: CSWEB`, `Hardcoded subs`): `recyclarr/custom-formats/radarr/*.json` and `…/sonarr/*.json` (same patterns, own ids; Sonarr has no `Resolution: DVD`, its DVD quality is 480p and counts as SD), loaded through `recyclarr/settings.yml` (local resource provider); both are mounted into the container.
+it manages. API keys: `secrets/recyclarr.yml` (`!secret radarr_api_key` / `sonarr_api_key`, "Secrets"). Own custom formats (Swiss German, resolution, `Bad: AI upscale`, `Bad Group: BlackBit`, `Bad Group: Vyndros`, `Bad Group: CSWEB`, `Hardcoded subs`): `recyclarr/custom-formats/radarr/*.json` and `…/sonarr/*.json` (same patterns, own ids; Sonarr has no `Resolution: DVD`, its DVD quality is 480p and counts as SD), loaded through `recyclarr/settings.yml` (local resource provider); both are mounted into the container.
 
 Quality sizes: TRaSH's tables (Radarr `movie`, Sonarr `series`), except **Bluray-720p and Bluray-1080p minimum 15 MB/min** in both apps (TRaSH Radarr 25.7 / 50.8, Sonarr 17.1 / 50.4; the codec minimum on top is checked at grab time: [Codec minimum size](#codec-minimum-size), 2026-11-16) and, before that, Sonarr Bluray-1080p 15: Sonarr 4 has one size table for all profiles, and the series minimum rejected normal anime Blu-ray encodes (x265 10-bit, ~18 MB/min), so only bloated packs passed (2026-11-15: a 48 GB Eminence S2 torrent instead of a 5.4 GB pack). 15 = the WEB 1080p floor; Bluray-1080p is only allowed in the anime and older-versions profiles. Test `QualitySizes` in `tests/test_scoring_order.py`.
 
@@ -904,7 +904,7 @@ Owner's order 2026-10-26, inside one quality (quality always ranks first: any al
 | 3 | Radarr: a longer cut | 1000000 | own `Edition: longer cut` ([Editions](#editions)) |
 | 4 | audio format, group tier, streaming service, repack | 25 to < 7000 | audio ladder ([Which version gets downloaded](#which-version-gets-downloaded)); repacks 25/50/75; TRaSH defaults otherwise (Bluray tier 1800, WEB Tier 01 1700, streaming 75, …); the HD and anime templates score no audio formats |
 | 5 | bonuses | 1 to 5 | Radarr `Extras: included` 5, Sonarr `Season Pack` 5, each `Extra audio: <language>` 1 (Radarr 55, Sonarr 44 formats); none in Swiss German |
-| – | reject | −50000000 | dub only, no original audio, x265 without HDR below 2160p, DV without fallback, unwanted formats (upscaled, BR-DISK, LQ, …), VOSTFR (anime), own `Bad Group: BlackBit` / `Bad Group: Vyndros` (4K SDR x265 re-encodes of HDR sources) / `Bad Group: CSWEB` (Chinese web releases: one untagged AAC 2.0 track, no subtitles, likely burnt-in Chinese subs), own `Hardcoded subs` (`HC`, `KORSUB`, `hardsub`, `hardcoded` in the name) |
+| – | reject | −50000000 | dub only, no original audio, x265 without HDR below 2160p, DV without fallback, unwanted formats (upscaled, BR-DISK, LQ, …), VOSTFR (anime), own `Bad: AI upscale`, own `Bad Group: BlackBit` / `Bad Group: Vyndros` (4K SDR x265 re-encodes of HDR sources) / `Bad Group: CSWEB` (Chinese web releases: one untagged AAC 2.0 track, no subtitles, likely burnt-in Chinese subs), own `Hardcoded subs` (`HC`, `KORSUB`, `hardsub`, `hardcoded` in the name) |
 
 | Guarantee | Why it holds |
 |---|---|
@@ -944,6 +944,8 @@ Change it:
 | Audio ladder, remux | `recyclarr/recyclarr.yml` (+ `recyclarr/custom-formats/radarr/remux.json`) → `docker compose run --rm recyclarr sync` |
 
 Recyclarr's nightly sync keeps the native scores (`except` / `except_patterns: ^Extra audio: `). After a rebuild: sync, then `scripts/language-policy.sh`.
+
+Own reject `Bad: AI upscale` (owner 2026-12-17, `recyclarr/custom-formats/*/ai-upscale.json`, tests `tests/test_ai_upscale.py`): AI-upscaled or frame-interpolated releases. TRaSH `Upscaled` missed `American Beauty 1999 Open Matte 2160p AI WEB-DL 60FPS`. Matches `AI` + `upscale(d)` / `enhanced` / `remaster(ed)` / `restored` / `interpolated` (`AI.Upscaled`, `Ai-Upscale`, `AI-Enhanced`, `Ai-Remaster`), `RIFE 4.18` (frame interpolation), and a bare `AI` right beside a resolution, source or fps (`2160p AI WEB-DL`, `AI.60FPS`, `Open.Matte.AI`); not titles with the word (`A.I.Artificial.Intelligence`, `AI.Artificial.Intelligence`, `Ai.Weiwei…`). Plain `60fps` is no marker. −50000000 everywhere, Swiss German −2000000; `recyclarr sync` + `scripts/language-policy.sh` applied it. Check `md.radarr-ai-upscale` / `md.sonarr-ai-upscale`.
 
 Own rejects `Bad Group: BlackBit` and `Bad Group: Vyndros` (`recyclarr/custom-formats/*/bad-group-{blackbit,vyndros}.json`): TRaSH `Bad Dual Groups` matches only a parsed group (`-BlackBit`), so 1337x names like `… H.265 BlackBit.mkv` escaped it (2026-10-26); Vyndros (4K SDR x265 re-encodes of HDR sources, ~2 GB/episode) added 2026-10-27. CSWEB added 2026-11-03 (`Xi.Bu.Shi.Jie.Westworld…-CSWEB`: one untagged AAC 2.0 track, no subtitles; the wrong-film guard had already refused the import). −50000000 everywhere, Swiss German −2000000. Release-title regex `(?<![A-Za-z0-9])<Group>(?![A-Za-z0-9])`, case-insensitive: matches with dash, space, dot, underscore, brackets/parentheses, at the end or before `.mkv`; no match inside longer words (`BlackBitter`, `XVyndros`, `Blackbitumen`) or on separated spellings (`Black Bit`). Checked by `tests/test_scoring_order.py` (`OwnRejects`) and `scripts/scoring-check.py` (l, live `/parse`); verified 2026-10-27: all checks passed. `Hardcoded subs` (`recyclarr/custom-formats/*/hardcoded-subs.json`, 2026-11-30): the phone picker's name rule for every grab, rejected the same way (test `HardcodedSubs`, live (l) checks, verified 2026-11-30: all checks passed); `BILI` and other Chinese web tags get no name rule (Black Clover S02E08 BILI had soft subtitles). A new own reject also replaces the library files it matches the next night ([Burnt-in check](#burnt-in-check), `reject-replace.py`).
 
@@ -2098,7 +2100,7 @@ qBittorrent settings that matter here (in `/srv/appdata/qbittorrent`, not in git
 |---|---|---|
 | `current_network_interface` | `tun0` | bound to the tunnel only (gluetun's WireGuard interface); without it qBit also listened on `eth0`/bridge and had 0 DHT nodes. Takes effect after a qBit restart |
 | `status_bar_external_ip` | `true` | WebUI status bar shows the external IP qBit sees (= VPN IP) |
-| ratio 0 / 0 min, action stop; `up_limit` and `alt_up_limit` 1024 (1 KiB/s) | on | [No seeding](#no-seeding); mouse seeds (private tracker) |
+| ratio 0 / 0 min, action stop; `up_limit` 5242880 (5 MiB/s), `alt_up_limit` 1024 (1 KiB/s) | on | [No seeding](#no-seeding); mouse seeds (private tracker) |
 | queueing, connection limits | on | public trackers |
 
 ### No seeding
@@ -2107,15 +2109,26 @@ Owner 2026-11-09: beefy never seeds. Only the library copy is kept.
 
 | Step | What happens |
 |---|---|
-| While downloading | upload capped at 1 KiB/s (`up_limit`; `alt_up_limit` too, playback-watch switches to alt mode). BitTorrent cannot upload zero: `0` means unlimited. Only usenet uploads nothing |
+| While downloading | upload capped at 5 MiB/s (`up_limit`, bytes/s, owner 2026-12-17; was 1 KiB/s, which left peers with nothing to reciprocate: tit-for-tat choking sends data to peers that send data back). `alt_up_limit` stays 1 KiB/s (playback-watch switches to alt mode). BitTorrent cannot upload zero: `0` means unlimited. Only usenet uploads nothing. The qBittorrent wiki names no number; 5 MiB/s is far below the line and above what 3 slow swarms ask for. Measured 15 min before/after: [Upload while downloading](#upload-while-downloading) |
 | Completion | ratio 0 / 0 min reached at once → qBit stops the torrent (`max_ratio_act` 0 = stop, never remove: Radarr/Sonarr must import first) |
 | Import | Radarr/Sonarr hardlink into the library, then "Remove Completed" deletes the torrent and its download link (within ~1 min) |
 | Not imported (wrong film, import blocked) | stays stopped in qBit with its files, nothing seeds; the queue watchdog reports it |
 
 Indexers carry no own seed ratio/time (`seedCriteria` empty in Radarr/Sonarr), so qBit's global limits apply to every torrent. Applied live 2026-11-09 (6 seeding torrents stopped and removed, library copies intact). Previous preferences: `~/qbit-prefs-before-no-seeding-2026-11-09.json` (not in git).
 
+#### Upload while downloading
+
+Owner 2026-12-17: `up_limit` 1 KiB/s -> 5 MiB/s. Seeding stays off: the ratio/seed-time limits (0 / 0, action stop) stop a torrent at completion, Radarr/Sonarr import it and remove it, so upload happens only while a torrent downloads (the idle watcher ignores VPN uploads). Before the change: `~/.cache/seerr-decisions/qbit-prefs-before-upload.json` on beefy (not in git).
+
+| 2026-12-17, 15 min each, same 4 night torrents resumed by hand by day (timer paused) | avg download | avg upload | seeds / leechers seen |
+|---|---|---|---|
+| `up_limit` 1 KiB/s | 104 KiB/s | 0 | 89 / 181 |
+| `up_limit` 5 MiB/s | 75 MiB/s (~700x, best minutes 100+ MiB/s) | 1.7 MiB/s | 120 / 178 |
+
+One run each on the same torrents, swarm and time of day drift, but the jump is far outside that.
+
 ```bash
-(QBIT_PASS_FILE=secrets/qbit-webui.password; . scripts/qbit-api.sh; qbit_api http://127.0.0.1:8080 /app/setPreferences --data-urlencode 'json={"max_ratio_enabled":true,"max_ratio":0,"max_seeding_time_enabled":true,"max_seeding_time":0,"max_ratio_act":0,"up_limit":1024,"alt_up_limit":1024}'; qbit_logout)
+(QBIT_PASS_FILE=secrets/qbit-webui.password; . scripts/qbit-api.sh; qbit_api http://127.0.0.1:8080 /app/setPreferences --data-urlencode 'json={"max_ratio_enabled":true,"max_ratio":0,"max_seeding_time_enabled":true,"max_seeding_time":0,"max_ratio_act":0,"up_limit":5242880,"alt_up_limit":1024}'; qbit_logout)
 ```
 
 Verify: `md.qbit-tun0-no-seeding` in the post-update check.
