@@ -201,6 +201,8 @@ Hardlinks still work when a download lands on ssd-hot2 or the HDD: mergerfs crea
 
 original-audio (mkvpropedit edits in place) takes the shared media lock `/run/lock/beefy-media.lock` (`flock -w 1800` in both units), so it never edits a file the mover is copying.
 
+**Media lock waiters** (2026-12-17): `original-audio`, `original-audio-import`, `language-block-import`, `quality-block` and `phone-fetch` run `flock -w 1800 -E 75 …`. The lock is held per title by the SSD->HDD mover (`tier-move`) for the whole copy: on 2026-12-17 it kept it 04:02–04:52 (Money Heist, ended in a PermissionError), so these units failed after their 30 min wait (04:32/04:33 and original-audio 04:50). A timeout is exit 75 and the unit retries after 5 min (`Restart=on-failure`, `RestartSec=300`, `RestartPreventExitStatus=1 2`: the scripts' own failures still fail, `StartLimitIntervalSec=0`); no failed unit, no red `md.original-audio-units`. The import chain never holds the media lock while it waits for Jellyfin (only the chapter header edit does), so it was not the holder. Tests: `python3 tests/test_lock_waiters.py`; check `md.lock-retry`.
+
 ### Disk priority
 
 Goal (owner 2026-11-17): a stream always wins the disk over downloads, imports, scans and the mover. Measured 2026-11-17, test notes below.

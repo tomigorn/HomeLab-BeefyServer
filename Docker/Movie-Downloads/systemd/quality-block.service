@@ -8,6 +8,10 @@ StartLimitIntervalSec=0
 # puts a previous file back from the recycle bin: one shared media lock with the SSD->HDD mover, original-audio and language-block
 Type=oneshot
 User=buntu
-ExecStart=/usr/bin/flock -w 1800 /run/lock/beefy-media.lock /home/buntu/Projects/Docker/Movie-Downloads/scripts/quality-block.py
+ExecStart=/usr/bin/flock -w 1800 -E 75 /run/lock/beefy-media.lock /home/buntu/Projects/Docker/Movie-Downloads/scripts/quality-block.py
+# 75 = the media lock stayed busy: try again in 5 min instead of failing (scripts' own exit 1/2 stay failures)
+Restart=on-failure
+RestartSec=300
+RestartPreventExitStatus=1 2
 NoNewPrivileges=true
 PrivateTmp=true
