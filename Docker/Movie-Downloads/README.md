@@ -1098,6 +1098,7 @@ Films and episodes without chapters get unnamed ones at real breaks (Intro Skipp
 | Single files | `sudo scripts/chapters.py [--dry-run] [--no-qsv] FILE…` (host paths under `/srv/video/media`; one JSON line per file) |
 | Restore | `sudo scripts/chapters.py --restore FILE…`: the backed-up chapters back (`none` = all removed), mtime kept, Jellyfin refreshed |
 | Skips | not mkv, 2+ chapters, hard links (seeding, ClamAV queue), changed under an hour ago (import; not in the [Import chain](#import-chain)), playing now, Nosferatu; file changed during detection; "no breaks found" is remembered in `/srv/appdata/chapters/state.json` (path, size, mtime) and the file is left out of later runs until it changes |
+| Deferred | media lock still busy after 2 min (per file, e.g. behind the mover): logged as `deferred`, the file waits for the next run; the unit exits 0 unless a file really failed (`error`) |
 | Estimate | 15 s + 3.0 s per video minute (≤ 1920 wide) or 9.5 s (wider), QSV measured 2026-12-03 |
 | Decoding | Quick Sync first; when that pass fails (QSV cannot decode H.264 High 10, 10-bit anime releases) the same pass runs in software, `"qsv": false` in the JSON line |
 | Breaks | one ffmpeg pass: `blackdetect` + `scdet` (cuts ≥ 10) + `silencedetect` (−40 dB, ≥ 0.3 s); fades ≥ 4 min apart; a run of ≥ 6 fades each ≤ 20 s apart (credits) gives none and, at the file end, ends the content; a gap > 10 min gets the strongest cut with a silence within 1 s in its middle half (≥ 4 min from both ends; none silent: the strongest cut), repeated |

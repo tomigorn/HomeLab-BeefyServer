@@ -64,6 +64,23 @@ class ToolError(Exception):
     pass
 
 
+class LockBusy(ToolError):
+    """The media lock stayed busy: a retryable skip (deferred), not a failure."""
+
+
+def failure(path, e):
+    return {"path": path, "deferred": str(e)} if isinstance(e, LockBusy) else {"path": path, "error": str(e)}
+
+
+def run_summary(results, why, left):
+    """Last log line and exit code of a library run: deferrals (lock busy) are no failure."""
+    n = lambda k: sum(1 for r in results if r.get(k))
+    written = sum(1 for r in results if r.get("starts") and not r.get("skip") and not r.get("error") and not r.get("deferred"))
+    failed, deferred = n("error"), n("deferred")
+    skipped = len(results) - written - failed - deferred
+    return f"stopped: {why}; {written} written, {skipped} skipped, {deferred} deferred, {failed} failed, {left} left", 1 if failed else 0
+
+
 def is_test_film(path, tmdb):
     return str(tmdb or "") == TEST_FILM_TMDB or f"[tmdbid-{TEST_FILM_TMDB}]" in str(path)
 
@@ -419,6 +436,8 @@ def clock_time(sec):
 def log_line(r):
     if r.get("error"):
         return f"error {r['path']}: {r['error']}"
+    if r.get("deferred"):
+        return f"deferred {r['path']}: {r['deferred']}"
     if r.get("skip"):
         return f"skip {r['path']}: {r['skip']}"
     wall = (r.get("timing") or {}).get("wall")
@@ -560,7 +579,7 @@ class media_lock:
             except BlockingIOError:
                 time.sleep(1)
         self.f.close()
-        raise ToolError("media lock busy, later")
+        raise LockBusy("media lock busy, later")
 
     def __exit__(self, *exc):
         fcntl.flock(self.f, fcntl.LOCK_UN)
@@ -663,16 +682,16 @@ def library(dry, qsv):
         try:
             r = handle(f["path"], False, qsv, image, f["item"])
         except (ToolError, OSError) as e:
-            r = {"path": f["path"], "error": str(e)}
+            r = failure(f["path"], e)
         print(log_line(r), flush=True)
         if remember(state, r, os.stat(f["path"])):
             write_state(state)
         return r
     busy = lambda: busy_reason(datetime.datetime.now(TZ), upscale_running(), datetime.datetime.now(TZ).weekday() == 6 and watching())
     results, why = run_library(files, one, time.time, deadline, busy, hdd_spinning)
-    done = sum(1 for r in results if r.get("starts") and not r.get("skip") and not r.get("error"))
-    print(f"stopped: {why}; {done} written, {len(results) - done} skipped or failed, {len(files) - len(results)} left", flush=True)
-    return 1 if any(r.get("error") for r in results) else 0
+    line, rc = run_summary(results, why, len(files) - len(results))
+    print(line, flush=True)
+    return rc
 
 
 def main(argv):
@@ -704,8 +723,9 @@ def main(argv):
         try:
             print(json.dumps(handle(f, dry, qsv, image)), flush=True)
         except (ToolError, OSError) as e:
-            print(json.dumps({"path": f, "error": str(e)}), flush=True)
-            rc = 1
+            r = failure(f, e)
+            print(json.dumps(r), flush=True)
+            rc = rc or int("error" in r)
     return rc
 
 
