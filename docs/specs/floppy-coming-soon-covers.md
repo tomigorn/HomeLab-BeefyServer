@@ -1,6 +1,6 @@
 # Floppy "Coming soon": covers for every entry
 
-Status: 🔨 owner OK 2026-12-17 "as recommended" (all ⭐), building.
+Status: 🔨 owner OK 2026-12-17 "as recommended" (all ⭐), built and live 2026-12-17; waits for the owner's hand test.
 
 ## Goal
 Floppy's Discover "coming soon" rows show a real cover wherever one exists anywhere, and the entries that are junk are handled on purpose. Today 32 of 60 book entries and 2 of 19 TV entries have the grey placeholder.
@@ -41,14 +41,20 @@ So **junk = 6 of 32** books (4 no ISBN + 2 old reprints), none of them has a cov
 | Not done | scraping Orell Füssli or Amazon pages, anything that gets around a bot check |
 
 ## Done-list
-1. Tests first (in `test_discover_refresh.py`): ISBN-13 → ISBN-10 incl. check digit and 979 skipped, Amazon "1x1 gif = none", source order, request spacing, junk rule, no new host in Floppy's config.
-2. Count before/after with the same read-only listing (Floppy's `DiscoverRowCache`, entries without a picture): before 32 books + 2 TV; after, books ≤ 19, TV 2 (junk hidden: ≤ 13 + 2 shown without cover, if question 1 says so).
-3. A canary entry (blank one cover of a book that Amazon has) refills from Amazon; log line shows the source.
-4. `verifier` screenshots of Discover books "Coming soon" and TV "Upcoming" of a real user: covers instead of grey boxes, no broken images, junk as decided.
-5. README section, CUSTOMIZATIONS row if the approved-host list is touched, post-update check, roadmap.
+1. ✅ Tests first (in `test_discover_refresh.py`, 65 tests): ISBN-13 → ISBN-10 incl. check digit and 979 skipped, Amazon "1x1 gif = none", source order, request spacing, junk rule, no new host in Floppy's config.
+2. ✅ Count before/after (Floppy's `DiscoverRowCache` + tab cache, row `coming_soon`, per user, both users alike): books 32 without picture → 13 (60 entries → 54 after 6 junk hidden); visible 12: 9 → 1; TV 2 → 2 (no source has a poster).
+3. ✅ Canary: one cover blanked and its lookup forgotten refilled from Amazon, log `sweep user=… covers book:1/14 … sources amazon=1`.
+4. ◐ Pages: the real rows render and every `/covers/…` picture answers 200 as an image through Floppy's own web layer (Django client as the user); no screenshot in a real browser yet (verifier step left out), owner hand test open.
+5. ✅ README section, CUSTOMIZATIONS row, post-update check (selftest now also needs `local_covers.store_bytes` and `safe_fetch.safe_fetch`), roadmap, wiki What's new.
+
+## Build (2026-12-17)
+- Extends `Docker/Floppy/scripts/discover-refresh.py` + `discover-refresh-apply.py` ([spec](floppy-discover-refresh.md)), no new job.
+- Order for a book edition without a picture: Floppy lookup → Open Library (edition, work, ISBN; downloaded by the job when Floppy's cache can't serve the redirect) → Amazon by ISBN-10. Downloads: Floppy's `safe_fetch`, 1.5 s per host, JPEG 1 KB to 2 MB, stored with `local_covers.store_bytes` → `/covers/<hash>.jpg`.
+- Junk = edition without any ISBN, or publish date a January 1 (the 2 Springer reprints); hidden only in `coming_soon` and only while no cover is found; verdict remembered 24 h next to the miss.
+- Real result: 12 covers from Amazon, 1 from Open Library by ISBN (a redirect Floppy's cache can't follow, so downloaded), 6 junk hidden, 13 real books keep the placeholder (4 of them 979-ISBNs: no ISBN-10).
 
 ## Untouched
-Floppy's code and its artwork for films, series, anime, games; the refresh and rebuild logic of the 15-minute job; entries that already have a cover; the Floppy CSP (unless question 2 says otherwise); fastpi's edge.
+Floppy's code and its artwork for films, series, anime, games; the refresh and rebuild logic of the 15-minute job; entries that already have a cover; the Floppy CSP and approved host list; fastpi's edge.
 
 ## Decisions
 - 2026-12-17 owner: show the "coming soon" entries without a cover too, "but i think we should be able to fetch all, from amazon for instance or orellfüssli."
