@@ -1,10 +1,12 @@
 # Runs inside floppy (manage.py shell) for scripts/discover-refresh.py: the request on stdin, one RESULT line out.
 # Ops: check (are the Floppy internals still there), detect (library fingerprint per user and media type), covers (fill missing Discover covers, hide coming-soon junk, optionally rebuild the tab first).
+import io
 import json
 import re
 import sys
 import time
-from urllib.parse import urlparse
+import unicodedata
+from urllib.parse import quote, urlparse
 
 COVERS = "https://covers.openlibrary.org"
 OPENLIBRARY = "https://openlibrary.org"
@@ -13,11 +15,17 @@ WORK_KEY = re.compile(r"/works/OL\d{1,12}W")
 ISBN = re.compile(r"\d{9}[\dX]|\d{13}")
 ISBN10 = re.compile(r"\d{9}[\dX]")
 AMAZON_IMAGES = "https://images-na.ssl-images-amazon.com/images/P"
+GOOGLE_API = "https://www.googleapis.com/books/v1/volumes"
+GOOGLE_COVERS = "https://books.google.com/books/content"
+GOOGLE_ID = re.compile(r"[A-Za-z0-9_-]{6,20}")
+LOCAL_COVER = re.compile(r"/covers/[0-9a-f]{64}\.(?:jpg|png|webp)")
+SAME_COVER_MAX_DISTANCE = 10
+MAX_AUDITS_PER_RUN = 40
 MAX_COVER_BYTES = 2 * 1024 * 1024
 MIN_COVER_BYTES = 1000
 USER_AGENT = "Mozilla/5.0 (compatible; cover-check/1.0)"
 HOST_GAP_SECONDS = 1.5
-CACHE_PREFIX = "floppy-discover-refresh:v2"
+CACHE_PREFIX = "floppy-discover-refresh:v3"
 JAN_FIRST = re.compile(r"(?:\d{4}-01-01|(?:jan(?:uary)?\.? 1,? \d{4})|(?:1 jan(?:uary)? \d{4})|(?:0?1/0?1/\d{4}))", re.I)
 POSITIVE_SECONDS = 30 * 86400
 NEGATIVE_SECONDS = 24 * 3600
@@ -91,9 +99,17 @@ def amazon_cover_url(isbn10):
     return f"{AMAZON_IMAGES}/{isbn10}.01.LZZZZZZZ.jpg" if isinstance(isbn10, str) and ISBN10.fullmatch(isbn10) else None
 
 
+MAGIC = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n"}
+
+
+def valid_image(content_type, body, types=("image/jpeg",)):
+    kind = (content_type or "").split(";")[0].strip().lower()
+    return kind in types and body[:len(MAGIC[kind])] == MAGIC[kind] and MIN_COVER_BYTES <= len(body) <= MAX_COVER_BYTES
+
+
 def valid_cover_image(content_type, body):
     """Amazon answers a missing cover with a 43-byte 1x1 gif; only a real, sized JPEG counts."""
-    return (content_type or "").split(";")[0].strip().lower() == "image/jpeg" and body[:3] == b"\xff\xd8\xff" and MIN_COVER_BYTES <= len(body) <= MAX_COVER_BYTES
+    return valid_image(content_type, body)
 
 
 def download_cover(url, fetch, store):
@@ -107,15 +123,116 @@ def download_cover(url, fetch, store):
         return None
 
 
-def amazon_cover(isbn10, fetch, store):
-    return download_cover(amazon_cover_url(isbn10), fetch, store)
-
-
 def cover_candidates(edition, fetch_work):
-    """Cover sources in order: Open Library (edition, work, ISBN), then Amazon by ISBN-10."""
-    found = [("openlibrary", url) for url in ol_cover_urls(edition, fetch_work)]
-    isbn10 = isbn10_of(edition)
-    return found + [("amazon", isbn10)] if isbn10 else found
+    """Open Library cover sources in order (edition, work, ISBN). Amazon is not here: it needs Google's confirmation (pick_cover)."""
+    return [("openlibrary", url) for url in ol_cover_urls(edition, fetch_work)]
+
+
+def tokens(text):
+    text = unicodedata.normalize("NFKD", str(text or "")).casefold().replace("'", "").replace("\u2019", "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return [t for t in re.findall(r"\w+", text) if t not in ("the", "a", "an")]
+
+
+def _variants(title):
+    head = str(title or "").split(":", 1)[0]
+    return [t for t in (tokens(title), tokens(head)) if t]
+
+
+def titles_match(wanted, found):
+    """Same title after case, accents, punctuation and articles; one may add a subtitle or volume after at least half of the other's words, never a different volume."""
+    for a in _variants(wanted):
+        for b in _variants(found):
+            short, long = sorted((a, b), key=len)
+            if a == b or (len(short) >= 2 and long[:len(short)] == short and len(short) * 2 >= len(long)):
+                return True
+    return False
+
+
+def wanted_titles(edition, title):
+    subtitle = edition.get("subtitle")
+    own = edition.get("title")
+    out = [title, own, f"{own}: {subtitle}" if own and subtitle else None]
+    return [t for i, t in enumerate(out) if t and t not in out[:i]]
+
+
+def google_query_url(isbn, key):
+    return f"{GOOGLE_API}?q=isbn:{isbn}&maxResults=5&key={quote(key, safe='')}" if isinstance(isbn, str) and ISBN.fullmatch(isbn) and key else None
+
+
+def google_image_url(volume_id, zoom):
+    return f"{GOOGLE_COVERS}?id={volume_id}&printsec=frontcover&img=1&zoom={int(zoom)}" if isinstance(volume_id, str) and GOOGLE_ID.fullmatch(volume_id) else None
+
+
+def google_volume(payload, wanted):
+    """The first Google volume whose title (or title: subtitle) matches one of the wanted titles and that has a cover; None otherwise."""
+    items = payload.get("items") if isinstance(payload, dict) else None
+    for item in items if isinstance(items, list) else []:
+        info = item.get("volumeInfo") if isinstance(item, dict) else None
+        if not isinstance(info, dict) or not isinstance(info.get("title"), str) or not info.get("imageLinks") or not google_image_url(item.get("id"), 1):
+            continue
+        found = [info["title"]] + ([f"{info['title']}: {info['subtitle']}"] if isinstance(info.get("subtitle"), str) else [])
+        if any(titles_match(w, f) for w in wanted for f in found):
+            return {"id": item["id"], "title": info["title"]}
+    return None
+
+
+def distance(a, b):
+    """Difference hash (9x8 grey, 64 bits) distance of two pictures, None when one is unreadable: same cover ~0-3, another cover 24+."""
+    try:
+        from PIL import Image
+        bits = []
+        for body in (a, b):
+            grey = Image.open(io.BytesIO(body)).convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+            px = list(grey.getdata())
+            bits.append([px[r * 9 + c] > px[r * 9 + c + 1] for r in range(8) for c in range(8)])
+    except Exception:
+        return None
+    return sum(x != y for x, y in zip(*bits))
+
+
+def same_cover(a, b):
+    d = distance(a, b)
+    return d is not None and d <= SAME_COVER_MAX_DISTANCE
+
+
+def _isbns(edition):
+    clean = [i.replace("-", "") for i in [*(edition.get("isbn_13") or [])[:1], *(edition.get("isbn_10") or [])[:1]] if isinstance(i, str)]
+    return [i for n, i in enumerate(clean) if ISBN.fullmatch(i) and i not in clean[:n]]
+
+
+def pick_cover(edition, titles, key, fetch_json, fetch_image):
+    """(picture bytes, "amazon" | "google") or None. Needs the Google key. Google must know the book (title) and have its own cover; Amazon's picture counts only when it shows that cover, else Google's own (larger when it shows the same)."""
+    if not key:
+        return None
+    volume = None
+    for isbn in _isbns(edition):
+        volume = google_volume(fetch_json(google_query_url(isbn, key)), titles)
+        if volume:
+            break
+    if not volume:
+        return None
+    thumb = fetch_image(google_image_url(volume["id"], 1))
+    if not thumb or not valid_cover_image(*thumb):
+        return None
+    amazon_url = amazon_cover_url(isbn10_of(edition))
+    amazon = fetch_image(amazon_url) if amazon_url else None
+    if amazon and valid_cover_image(*amazon) and same_cover(amazon[1], thumb[1]):
+        return amazon[1], "amazon"
+    large = fetch_image(google_image_url(volume["id"], 2))
+    if large and valid_image(*large, types=("image/jpeg", "image/png")) and same_cover(large[1], thumb[1]):
+        return large[1], "google"
+    return thumb[1], "google"
+
+
+def audit_cover(edition, titles, local_body, key, fetch_json, fetch_image):
+    """For a stored cover: "remove" when it is Amazon's picture and Google does not confirm it (or there is no key), "amazon-ok" when confirmed, "keep" when it is not Amazon's picture."""
+    amazon_url = amazon_cover_url(isbn10_of(edition))
+    amazon = fetch_image(amazon_url) if amazon_url else None
+    if not amazon or not valid_cover_image(*amazon) or not same_cover(local_body, amazon[1]):
+        return "keep"
+    picked = pick_cover(edition, titles, key, fetch_json, lambda url: amazon if url == amazon_url else fetch_image(url))
+    return "amazon-ok" if picked and picked[1] == "amazon" else "remove"
 
 
 def is_junk_edition(edition):
@@ -153,16 +270,29 @@ def _hide(row, hidden):
             row["items"].append(row["reserve_items"].pop(0))
 
 
-def patch_rows(rows, resolve, none, budget, is_junk=None):
-    """Fill every missing image in the rows' items and reserve items; one lookup per distinct item, at most `budget` lookups. A book without a cover that is_junk() names leaves the coming_soon rows."""
-    found, lookups = {}, 0
+def patch_rows(rows, resolve, none, budget, is_junk=None, audit=None):
+    """Fill every missing image in the rows' items and reserve items; one lookup per distinct item, at most `budget` lookups. A book without a cover that is_junk() names leaves the coming_soon rows. audit(ident, image) judges a stored local book cover: "remove" resets it to missing (and looks it up again), "amazon-ok" is reported as kept, anything else leaves it."""
+    found, lookups, verdicts = {}, 0, {}
     stats = {"missing": 0, "filled": 0, "none": 0, "deferred": 0, "hidden": 0, "changed": False}
+    if audit:
+        stats["audit"] = {"kept": [], "removed": []}
     for row in rows:
         for key in ("items", "reserve_items"):
             for item in row.get(key) or []:
-                if item.get("image") and item["image"] != none:
-                    continue
                 ident = (item["media_type"], item["source"], str(item["media_id"]))
+                if item.get("image") and item["image"] != none:
+                    if not (audit and ident[0] == "book" and LOCAL_COVER.fullmatch(str(item["image"]))):
+                        continue
+                    if ident not in verdicts:
+                        verdicts[ident] = audit(ident, item["image"])
+                        if verdicts[ident] == "amazon-ok":
+                            stats["audit"]["kept"].append(item.get("title"))
+                        elif verdicts[ident] == "remove":
+                            stats["audit"]["removed"].append(item.get("title"))
+                    if verdicts[ident] != "remove":
+                        continue
+                    item["image"] = none
+                    stats["changed"] = True
                 if ident not in found:
                     stats["missing"] += 1
                     if lookups >= budget:
@@ -256,7 +386,7 @@ def detect():
     return {"users": users}
 
 
-def make_resolver(skip_open_library):
+def make_resolver(skip_open_library, google_key=None):
     import requests
     from django.conf import settings
     from django.core.cache import cache
@@ -287,7 +417,15 @@ def make_resolver(skip_open_library):
             return None
         return (response.headers.get("Content-Type", ""), body) if response.status_code == 200 else None
 
-    def lookup(media_type, source, media_id):
+    def fetch_google_json(url):
+        spacer.wait("www.googleapis.com")
+        try:
+            response, body = safe_fetch.safe_fetch(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}, max_bytes=512 * 1024, total_timeout=15)
+            return json.loads(body) if response.status_code == 200 else {}
+        except Exception:
+            return {}
+
+    def lookup(media_type, source, media_id, title):
         """(picture, where it came from, junk verdict or None when the edition could not be read)"""
         try:
             image = (services.get_media_metadata(media_type, media_id, source) or {}).get("image")
@@ -300,32 +438,69 @@ def make_resolver(skip_open_library):
             edition = fetch_json(f"{OPENLIBRARY}/books/{media_id}.json")
             junk = is_junk_edition(edition) if edition else None
             for where, value in cover_candidates(edition, lambda key: fetch_json(f"{OPENLIBRARY}{key}.json")):
-                if where == "openlibrary":
-                    url = value if usable(value) else download_cover(value, fetch_image, local_covers.store_bytes)
-                else:
-                    url = amazon_cover(value, fetch_image, local_covers.store_bytes)
+                url = value if usable(value) else download_cover(value, fetch_image, local_covers.store_bytes)
                 if url:
                     return url, where, junk
+            picked = pick_cover(edition, wanted_titles(edition, title), google_key, fetch_google_json, fetch_image)
+            if picked:
+                try:
+                    return local_covers.store_bytes(picked[0]), picked[1], junk
+                except Exception:
+                    pass
         return None, None, junk
 
-    def resolve(media_type, source, media_id, _title):
+    def resolve(media_type, source, media_id, title):
         key = f"{CACHE_PREFIX}:cover:{media_type}:{source}:{media_id}"
         cached = cache.get(key)
         if cached is not None:
             return cached or None
-        url, where, junk = lookup(media_type, source, media_id)
+        url, where, junk = lookup(media_type, source, media_id, title)
         ttl = POSITIVE_SECONDS if url else NEGATIVE_SECONDS
         cache.set(key, url or "", ttl)
         if junk is not None:
             cache.set(junk_key(media_id), "1" if junk else "0", ttl)
         if url:
             sources[where] = sources.get(where, 0) + 1
+            if where in ("amazon", "google"):
+                cache.set(f"{CACHE_PREFIX}:audit:{media_id}", "ok", ttl)
         return url
+
+    memo = {}
+
+    def audit(ident, image):
+        """Judge a stored local book cover once per 30 days; None = not now (budget, Open Library not answering)."""
+        _type, source, media_id = ident
+        if source != "openlibrary" or not is_edition_id(media_id):
+            return "keep"
+        if ident in memo:
+            return memo[ident]
+        marker = f"{CACHE_PREFIX}:audit:{media_id}"
+        if cache.get(marker):
+            return "keep"
+        if len(memo) >= MAX_AUDITS_PER_RUN:
+            return None
+        edition = fetch_json(f"{OPENLIBRARY}/books/{media_id}.json")
+        path = local_covers.path_for(image.removeprefix(local_covers.COVER_URL_PREFIX))
+        if not edition or not path:
+            return None
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return "keep"
+        memo[ident] = verdict = audit_cover(edition, wanted_titles(edition, None), body, google_key, fetch_google_json, fetch_image)
+        if verdict != "remove":
+            cache.set(marker, verdict, POSITIVE_SECONDS)
+        return verdict
 
     def is_junk(ident):
         return cache.get(junk_key(ident[2])) == "1"
 
-    return resolve, is_junk, sources
+    return resolve, is_junk, sources, audit
+
+
+def note_audit(judged, stats):
+    for kind, titles in stats.get("audit", {}).items():
+        judged[kind] += [t for t in titles if t not in judged[kind]]
 
 
 def covers(req):
@@ -336,7 +511,8 @@ def covers(req):
 
     user = User.objects.get(id=req["user_id"], is_active=True)
     media_types = req.get("media_types") or tab_cache.get_enabled_discover_media_types(user)
-    resolve, is_junk, sources = make_resolver(bool(req.get("skip_open_library")))
+    resolve, is_junk, sources, audit = make_resolver(bool(req.get("skip_open_library")), req.get("google_key") or None)
+    judged = {"kept": [], "removed": []}
     budget = int(req.get("max_lookups", 80))
     out = {}
     for media_type in media_types:
@@ -345,21 +521,24 @@ def covers(req):
             tab_cache.refresh_tab_cache(user, media_type, show_more=False)
         for cache_row in DiscoverRowCache.objects.filter(user=user, media_type=media_type):
             payload = cache_row.payload
-            if patch_rows([payload], resolve, settings.IMG_NONE, budget, is_junk)["changed"]:
+            row_stats = patch_rows([payload], resolve, settings.IMG_NONE, budget, is_junk, audit)
+            note_audit(judged, row_stats)
+            if row_stats["changed"]:
                 cache_row.payload = payload
                 cache_row.save(update_fields=["payload"])
         for show_more in (False, True):
             payload, _stale = tab_cache.get_tab_cache(user.id, media_type, show_more=show_more)
             if not payload:
                 continue
-            stats = patch_rows(payload.get("rows") or [], resolve, settings.IMG_NONE, budget, is_junk)
+            stats = patch_rows(payload.get("rows") or [], resolve, settings.IMG_NONE, budget, is_junk, audit)
+            note_audit(judged, stats)
             if stats.pop("changed"):
                 tab_cache._cache_set(tab_cache._tab_cache_key(user.id, media_type, show_more=show_more), payload, timeout=tab_cache.DISCOVER_TAB_TIMEOUT)
             for k in total:
                 if k != "hidden" or not show_more:
                     total[k] += stats[k]
         out[media_type] = total
-    return {"types": out, "sources": sources}
+    return {"types": out, "sources": sources, "audit": judged}
 
 
 def main():

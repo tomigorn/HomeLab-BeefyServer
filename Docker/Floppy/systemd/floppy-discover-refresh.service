@@ -16,6 +16,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
+# Optional Google Books key (README "Discover refresh"); ProtectHome hides /home, the leading - skips a missing file.
+BindReadOnlyPaths=-/home/buntu/Projects/Docker/Floppy/secrets/google_books_api_key:/run/floppy-google-books-key
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
