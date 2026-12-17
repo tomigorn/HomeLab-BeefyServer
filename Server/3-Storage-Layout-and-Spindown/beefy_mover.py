@@ -5,7 +5,8 @@ Policy: only when the hot SSD is at START_USED_PCT or more, move whole titles (a
 Last use = max(last play by any Jellyfin user over the title's movie/episodes, newest Radarr movieFile / Sonarr episodeFile dateAdded). A title moves only when its last use is older than IDLE_DAYS; from FALLBACK_USED_PCT on, older than FALLBACK_DAYS is enough. atime and file dates are no use (scans, trickplay, original-audio read and touch the files). A title the arrs do not know counts as added today.
 Fails closed: Jellyfin, Radarr or Sonarr unreadable, no Jellyfin user, or under 90 % of the SSD videos known to Jellyfin -> nothing moves. The data is read once at the start (auto-update may restart the apps mid-run).
 Never moves a title with a hardlinked file (still seeding), an open file, a change in the last SETTLE_HOURS (import in progress) or a pinned path.
-The bytes are moved by tier-move -> tier-helper (staging copy, verify read back from disk, source unchanged check, atomic rename, then delete; sidecars stay hot; shared media lock). Bounded per run: MAX_MOVE_GIB, DEADLINE (no title starts that cannot finish by then at 1.5 x size / RATE_MIB_S plus TIER_LOCK_WAIT (60 s) per branch for the media lock), HDD_RESERVE_PCT free kept on the HDD.
+The bytes are moved by tier-move -> tier-helper (staging copy, verify read back from disk, source unchanged check, atomic rename, then delete; sidecars stay hot; shared media lock taken per file, so other media jobs get in between files). Bounded per run: MAX_MOVE_GIB, DEADLINE (from FALLBACK_USED_PCT on DEADLINE_FULL; tier-move --until: no file starts that would not finish by then at 1.5 x its size over the rate measured in the run, RATE_MIB_S before the first file; it stops between files, the title's rest moves next night), HDD_RESERVE_PCT free kept on the HDD.
+A title moved only in part stays whole under /srv/video: each file is either on an SSD or on the HDD at the same pool path.
 Writes PROM (fastpi alerts + morning digest): run result, duplicates, staging orphans, downloads that spilled onto the HDD, SMART counters. Safe to re-run: a title already on the HDD is no candidate, a killed copy leaves the source intact.
 Usage: beefy-mover [--dry-run] [--plan] [--only REL] [--no-deadline]
 """
@@ -47,6 +48,7 @@ class Conf:
     arr: dict
     smart: dict
     deadline: str
+    deadline_full: str
     rate: float
     hdd_reserve: float
     dry_run: bool
@@ -71,7 +73,7 @@ class Conf:
                         "sonarr": (g("SONARR_URL", "http://127.0.0.1:8989"), g("SONARR_CONFIG", "/srv/appdata/sonarr/config.xml"))},
                    smart={"hdd": g("SMART_HDD", "/dev/disk/by-id/ata-ST30000NM004K-3RM133_K1S05Y9M"),
                           "ssd": g("SMART_SSD", "/dev/disk/by-id/ata-Samsung_SSD_870_QVO_8TB_S5SSNF0WA00268B"),
-                          "ssd2": g("SMART_SSD2", "/dev/disk/by-id/ata-Samsung_SSD_870_QVO_8TB_S5SSNF0W909892P")}, deadline=g("DEADLINE", "04:40"), rate=float(g("RATE_MIB_S", "200")) * MIB,
+                          "ssd2": g("SMART_SSD2", "/dev/disk/by-id/ata-Samsung_SSD_870_QVO_8TB_S5SSNF0W909892P")}, deadline=g("DEADLINE", "04:40"), deadline_full=g("DEADLINE_FULL", "05:50"), rate=float(g("RATE_MIB_S", "80")) * MIB,
                    hdd_reserve=float(g("HDD_RESERVE_PCT", "10")) / 100, dry_run=g("DRY_RUN", "0") == "1",
                    pins=pathlib.Path(g("PINS", "/etc/beefy-mover-pins")), tier_move=g("TIER_MOVE", "/usr/local/sbin/tier-move"),
                    keep_awake=pathlib.Path(g("KEEP_AWAKE_FILE", "/run/beefy-keep-awake.d/mover")),
@@ -328,10 +330,12 @@ def human(n):
     return f"{int(n)} B"
 
 
-def deadline_at(conf, now):
-    if not conf.deadline:
+def deadline_at(conf, now, ratio=0):
+    """DEADLINE today; from FALLBACK_USED_PCT on DEADLINE_FULL (the rest of the 04:00-06:00 mover window), when set."""
+    when = conf.deadline_full if conf.deadline_full and ratio >= conf.fallback else conf.deadline
+    if not when:
         return None
-    h, m = map(int, conf.deadline.split(":"))
+    h, m = map(int, when.split(":"))
     return now.astimezone(TZ).replace(hour=h, minute=m, second=0, microsecond=0)
 
 
@@ -369,11 +373,16 @@ def hdd_checks(conf, units):
 
 
 def tier_env(conf, branch):
-    """tier-move environment for one branch; the media lock wait is short (TIER_LOCK_WAIT), so a busy promoter or original-audio costs at most that per branch, counted in the deadline."""
-    return dict(os.environ, HOT=str(branch), COLD=str(conf.cold), TIER_LOCK_WAIT=str(conf.lock_wait))
+    """tier-move environment for one branch; the media lock wait per file is short (TIER_LOCK_WAIT), a busy promoter or original-audio turns the title into a skip."""
+    return dict(os.environ, HOT=str(branch), COLD=str(conf.cold), TIER_LOCK_WAIT=str(conf.lock_wait), TIER_RATE_MIB_S=f"{conf.rate / MIB:g}")
 
 
-TIER_KEYS = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at")
+def tier_cmd(conf, rel, end):
+    """tier-move command line; with a deadline it stops between files once the next one would not finish (exit 6)."""
+    return [conf.tier_move, "demote", rel, "--apply", "--any-time"] + (["--until", str(int(end.timestamp()))] if end else [])
+
+
+TIER_KEYS = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at", "time limit")
 EXCEPTION_LINE = re.compile(r"^\w+(Error|Exception)\b")
 
 
@@ -386,10 +395,12 @@ def tier_move_lines(rc, out):
 
 
 def classify(rc, out):
-    """tier-move result -> (kind, line): moved, skip (lock busy, source changed, guard refused) or failed."""
+    """tier-move result -> (kind, line): moved, limit (stopped between files at the deadline), skip (lock busy, source changed, guard refused) or failed."""
     first = next((l.strip() for l in out.splitlines() if l.strip()), "no output")
     if rc == 0:
         return "moved", first
+    if rc == 6:
+        return "limit", first
     if rc in (3, 4) or "REFUSING" in out or "in use" in out:
         return "skip", first
     return "failed", first
@@ -427,7 +438,7 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
     if res["hdd_overflow_files"]:
         log(f"beefy-mover: {res['hdd_overflow_files']} download file(s) landed on the HDD (SSD was at its mergerfs limit)")
     pins = read_pins(conf.pins)
-    end = deadline_at(conf, now) if use_deadline and only is None else None
+    end = deadline_at(conf, now, ssd_used / ssd_total) if use_deadline and only is None else None
     hdd_total, hdd_used = usage(statvfs, conf.cold)
     for u in (order(units, snap, now) if snap else units):
         ratio = ssd_used / ssd_total
@@ -437,8 +448,8 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
         if only is None and res["moved_bytes"] + u.size > conf.max_move:
             log(f"beefy-mover: per-run data cap of {human(conf.max_move)} reached - stopping")
             break
-        if end and now + dt.timedelta(seconds=time.monotonic() - t0 + conf.lock_wait * len(u.branches) + 1.5 * u.size / conf.rate) > end:
-            log(f"beefy-mover: time limit {conf.deadline}: {u.rel} ({human(u.size)}) would not finish - stopping, the rest goes next night")
+        if end and now + dt.timedelta(seconds=time.monotonic() - t0) >= end:
+            log(f"beefy-mover: time limit {end:%H:%M} reached before {u.rel} ({human(u.size)}) - stopping, the rest goes next night")
             break
         if only is None:
             days = conf.idle_days if ratio < conf.fallback else conf.fallback_days
@@ -467,6 +478,10 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
                 if kind != "moved":
                     break
                 done += 1
+            if kind == "limit":
+                log(f"  time limit {end:%H:%M}: {u.rel} stopped between files ({line}), still whole under /srv/video, the rest next night")
+                ssd_total, ssd_used = usage(statvfs, conf.hots)
+                break
             part = f" (partially moved: {done} of {len(u.branches)} branches, still served by mergerfs, finished next night)" if done and kind != "moved" else ""
             if kind == "failed":
                 res["failed_titles"] += 1
@@ -585,8 +600,10 @@ def main(argv=None):
         print("beefy-mover: another run is busy - nothing done")
         return 0
 
+    end = deadline_at(conf, now, (lambda t, u: u / t)(*usage(os.statvfs, conf.hots))) if a.only is None and not a.no_deadline else None
+
     def tier_move(rel, branch):
-        r = subprocess.run([conf.tier_move, "demote", rel, "--apply", "--any-time"], capture_output=True, text=True, env=tier_env(conf, branch))
+        r = subprocess.run(tier_cmd(conf, rel, end), capture_output=True, text=True, env=tier_env(conf, branch))
         return r.returncode, tier_move_lines(r.returncode, r.stdout + r.stderr)
     with keep_awake(conf.keep_awake):
         try:

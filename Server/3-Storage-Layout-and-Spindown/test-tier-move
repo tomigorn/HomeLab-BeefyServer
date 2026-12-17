@@ -267,6 +267,57 @@ out=$(run promote "media/tv/Only/Season 01" --apply); rc=$?
 check "$rc" "1" "a folder with only phone versions on the HDD has nothing to promote"
 teardown
 
+# A stand-in helper: logs each move with a timestamp, takes FAKE_SECS per file, moves nothing.
+fake_helper() {
+    cat > "$TMP/helper" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = move ] || exit 0
+echo "start \$4 \$(date +%s.%N)" >> "$TMP/log"
+[ -e "$TMP/spawn" ] && { rm "$TMP/spawn"; (flock -w 20 "$TMP/media.lock" -c "echo waiter \\\$(date +%s.%N) >> $TMP/log; sleep 0.5" 8<&- >/dev/null 2>&1) & }
+sleep \${FAKE_SECS:-0.5}
+echo "end \$4 \$(date +%s.%N)" >> "$TMP/log"
+EOF
+    chmod +x "$TMP/helper"
+}
+two_episodes() {
+    S="media/tv/Show/Season 01"; mkdir -p "$HOT/$S"
+    head -c 4000 /dev/urandom > "$HOT/$S/Show S01E01.mkv"
+    head -c 4000 /dev/urandom > "$HOT/$S/Show S01E02.mkv"
+}
+
+echo "20. the media lock is held per file: a waiting job gets in between two files"
+setup; two_episodes; fake_helper; touch "$TMP/spawn"
+out=$(TIER_HELPER="$TMP/helper" run demote media/tv/Show --apply); rc=$?
+for _ in $(seq 50); do grep -q '^waiter' "$TMP/log" && break; sleep 0.2; done
+check "$rc" "0" "exits 0"
+check "$(cut -d' ' -f1 "$TMP/log" | xargs)" "start end waiter start end" "the waiter ran after the first file, before the second"
+teardown
+
+echo "21. --until: no file starts that would not finish in time (rate TIER_RATE_MIB_S before the first file)"
+setup; two_episodes; fake_helper
+out=$(TIER_HELPER="$TMP/helper" TIER_RATE_MIB_S=0.000001 run demote media/tv/Show --apply --until "$(( $(date +%s) + 60 ))"); rc=$?
+check "$rc" "6" "exits 6 (time limit, rest next run)"
+[ ! -e "$TMP/log" ] && ok "no file started" || bad "a file started anyway"
+case "$out" in *"time limit"*) ok "says why" ;; *) bad "no time limit message: $out" ;; esac
+teardown
+
+echo "22. --until: stops between files once the measured rate says the next one would not finish"
+setup; two_episodes; fake_helper
+out=$(FAKE_SECS=2 TIER_HELPER="$TMP/helper" TIER_RATE_MIB_S=1000 run demote media/tv/Show --apply --until "$(( $(date +%s) + 4 ))"); rc=$?
+check "$rc" "6" "exits 6"
+check "$(grep -c '^start' "$TMP/log")" "1" "the first file moved, the second did not start"
+case "$out" in *"1 file(s) moved"*) ok "reports what it moved" ;; *) bad "no count: $out" ;; esac
+teardown
+
+echo "23. --until in the past or malformed: nothing moves"
+setup; two_episodes; fake_helper
+out=$(TIER_HELPER="$TMP/helper" run demote media/tv/Show --apply --until "$(( $(date +%s) - 1 ))"); rc=$?
+check "$rc" "6" "past deadline exits 6"
+out=$(TIER_HELPER="$TMP/helper" run demote media/tv/Show --apply --until soon); rc=$?
+check "$rc" "1" "a malformed --until is refused"
+[ ! -e "$TMP/log" ] && ok "nothing started" || bad "a file started"
+teardown
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

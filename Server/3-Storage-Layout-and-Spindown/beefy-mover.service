@@ -11,12 +11,12 @@ Requires=srv-video.mount
 Type=oneshot
 EnvironmentFile=-/etc/beefy-mover.conf
 ExecStart=/usr/local/sbin/beefy-mover
-# The mover stops starting titles at DEADLINE (04:40, /etc/beefy-mover.conf); this hard stop at 60 min only catches a pathological run. Being killed is SAFE: tier-helper copies into .tier-staging and only deletes a source after the copy was verified and renamed into place.
+# The mover stops between files at DEADLINE (04:40; from 75 % SSD DEADLINE_FULL 05:50, /etc/beefy-mover.conf); this hard stop at 2 h only catches a pathological run. Being killed is SAFE: tier-helper copies into .tier-staging and only deletes a source after the copy was verified and renamed into place.
 #
 # TimeoutStartSec, not RuntimeMaxSec: for Type=oneshot the whole ExecStart is the
 # "start" phase, and systemd-analyze verify flags RuntimeMaxSec as having no effect
 # here. It would have silently done nothing.
-TimeoutStartSec=3600
+TimeoutStartSec=7200
 Nice=10
 IOSchedulingClass=idle
 # IOSchedulingClass misses buffered writeback; the cgroup class puts the copy's writeback behind streams too (mq-deadline honours both).
@@ -34,6 +34,7 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictRealtime=true
+# chmod with a setgid bit fails here (EPERM): tier-helper lets new library dirs inherit it from their parent (2775)
 RestrictSUIDSGID=true
 LockPersonality=true
 
