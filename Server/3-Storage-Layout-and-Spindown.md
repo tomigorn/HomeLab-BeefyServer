@@ -40,6 +40,7 @@ of the time.
 | Limit | Value | Where |
 |---|---|---|
 | Mover starts / stops | SSD tier ≥ 70 % → ≤ 60 % | `/etc/beefy-mover.conf` |
+| Media lock wait per file | 600 s (`TIER_LOCK_WAIT`), so the mover alternates with other media jobs during a download wave | `/etc/beefy-mover.conf` |
 | Mover takes | titles nobody played and nobody added for 30 days; from 75 % also > 7 days | same |
 | Hard stop SSD | each SSD keeps 20 % free for new files (mergerfs) | fstab |
 | Hard stop HDD | 2800G free (mergerfs) | fstab |
