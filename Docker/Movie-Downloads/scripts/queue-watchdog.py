@@ -454,13 +454,19 @@ def part_of(part, whole):
     return bool(p) and any(w[i:i + len(p)] == p for i in range(len(w) - len(p) + 1))
 
 
+def without_subtitle(title):
+    """The part before ' - ', ' -X' or ':' ("Die Tribute von Panem - Das Lied" -> "Die Tribute von Panem"); the title itself when nothing is left."""
+    head = re.split(r"\s+-|\s*:", str(title or ""), maxsplit=1)[0].strip()
+    return head or str(title or "")
+
+
 def strip_year(title):
     return re.sub(r"\s*\(?\b(19|20)\d{2}\)?\s*$", "", title or "")
 
 
 def series_names(series):
     titles = [series.get("title")] + [a.get("title") for a in series.get("alternateTitles") or []]
-    return {clean(strip_year(t)) for t in titles if t} - {""}
+    return {clean(strip_year(n)) for t in titles if t for n in (t, without_subtitle(t))} - {""}
 
 
 def id_match_groups(records):
@@ -509,6 +515,7 @@ def radarr_import_files(api, download_id, recs):
         raise Refused(f"release year {year or 'none'} is not the movie year {movie.get('year')}")
     parsed_words = {w for t in (info.get("movieTitles") or []) + [info.get("primaryMovieTitle")] for w in words(t)}
     names = [movie.get("title"), movie.get("originalTitle")] + [a.get("title") for a in movie.get("alternateTitles") or []]
+    names += [without_subtitle(n) for n in names if n]
     if not any(words(n) and set(words(n)) <= parsed_words for n in names):
         raise Refused(f'release title "{info.get("primaryMovieTitle")}" contains no title or alternate title of the movie')
     out_dir = (recs[0].get("outputPath") or "").rstrip("/")
