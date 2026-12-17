@@ -452,6 +452,28 @@ class Windows(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--cpu-shares") + 1], "2")
 
 
+class DetectionContainer(unittest.TestCase):
+    """host.mem-limits fails on any running container without a memory limit: named, memory, swap and cpus."""
+
+    def cmd(self, qsv=True):
+        return ch.docker_cmd("/srv/video/media/a/a.mkv", qsv, "img")
+
+    def opt(self, cmd, name):
+        return cmd[cmd.index(name) + 1]
+
+    def test_named_limited_and_removed(self):
+        cmd = self.cmd()
+        self.assertTrue(self.opt(cmd, "--name").startswith(f"chapters-{os.getpid()}-"))
+        self.assertEqual(self.opt(cmd, "--memory"), "1536m")
+        self.assertEqual(self.opt(cmd, "--memory-swap"), "3g")
+        self.assertEqual(self.opt(cmd, "--cpus"), "4")
+        self.assertEqual(self.opt(cmd, "--network"), "none")
+        self.assertIn("--rm", cmd)
+
+    def test_names_differ_between_calls(self):
+        self.assertNotEqual(self.opt(self.cmd(), "--name"), self.opt(self.cmd(False), "--name"))
+
+
 class InUse(unittest.TestCase):
     def test_just_imported_waits(self):
         d = ch.decide("/m/a.mkv", chapters=0, tmdb=None, nlink=1, age=600)
