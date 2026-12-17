@@ -53,6 +53,14 @@ So **junk = 6 of 32** books (4 no ISBN + 2 old reprints), none of them has a cov
 - Junk = edition without any ISBN, or publish date a January 1 (the 2 Springer reprints); hidden only in `coming_soon` and only while no cover is found; verdict remembered 24 h next to the miss.
 - Real result: 12 covers from Amazon, 1 from Open Library by ISBN (a redirect Floppy's cache can't follow, so downloaded), 6 junk hidden, 13 real books keep the placeholder (4 of them 979-ISBNs: no ISBN-10).
 
+## Junk stays out (2026-12-17 fix)
+- Bug: the junk was only cut out of the cached rows, so Floppy's hourly rebuild (or a page load after a cache miss) put it back for up to 15 min until the next run.
+- Fix at the source: Floppy filters its own per-user "Not interested" list (`DiscoverFeedback`, the dismiss button) in `_prepare_row_from_candidates` before it writes a row, in every tab incl. "all". The job puts every junk entry it hides there (`source_context=discover-refresh`, `row_key=coming_soon`), with Floppy's own minimal `Item`; a user's own dismissal is never overwritten. Rebuilds then never contain it.
+- Released again (the job deletes only its own rows) when a cover turns up or Open Library now has an ISBN and a real date; checked daily with the same 24 h lookup memory; an unreadable edition or failing lookup keeps it hidden.
+- Not possible earlier than the first sight: a junk entry that appears for the first time is visible until the next run (15 min), as before.
+- Side effect, accepted: "Not interested" also feeds the user's taste profile (genres of the hidden item; junk has none) and a profile recompute once.
+- Real check 2026-12-17: before, a forced rebuild (`manage_discover_cache --user-id 4 --media-type book`) took the Coming-soon row from 54 back to 60 (the 6 junk back); after the job ran, forced rebuilds for both users: 60 entries, 0 junk, row refilled by real books. Supported hooks looked at and not used: no provider setting or filter list for Discover, no signal after the row cache write; a trigger on the cache write would still leave a window.
+
 ## Untouched
 Floppy's code and its artwork for films, series, anime, games; the refresh and rebuild logic of the 15-minute job; entries that already have a cover; the Floppy CSP and approved host list; fastpi's edge.
 
