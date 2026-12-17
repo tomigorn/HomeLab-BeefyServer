@@ -75,7 +75,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(jobs[0].fingerprint, fp(2))
 
 
-class Run(unittest.TestCase):
+class RunBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -101,6 +101,8 @@ class Run(unittest.TestCase):
     def write_state(self, state):
         pathlib.Path(self.state_dir, "state.json").write_text(json.dumps(state))
 
+
+class Run(RunBase):
     def test_internals_changed_does_nothing_and_exits_zero(self):
         out = []
         code = dr.run(self.runner(check={"ok": False, "missing": ["app.discover.tab_cache.refresh_tab_cache"]}), self.state_dir, out.append)
@@ -135,7 +137,7 @@ class Run(unittest.TestCase):
         det = detect(**{"2": ("jane", {"book": fp(2)}), "4": ("joe", {})})
         out = []
         dr.run(self.runner(det=det), self.state_dir, out.append)
-        self.assertEqual(out[0], "discover-refresh: users=2 changed=1 baseline=1")
+        self.assertEqual(out[0], "discover-refresh: users=2 changed=1 baseline=1 google=off")
 
     def test_failed_command_keeps_old_state_and_exits_nonzero(self):
         self.write_state({"2": {"book": fp()}})
@@ -324,28 +326,6 @@ class Amazon(unittest.TestCase):
         self.assertFalse(ap.valid_cover_image("image/jpeg", JPEG[:500]))
         self.assertFalse(ap.valid_cover_image("image/jpeg", JPEG + b"\x00" * ap.MAX_COVER_BYTES))
 
-    def test_the_cover_is_stored_in_floppys_own_store_not_linked(self):
-        stored = []
-        def store(body):
-            stored.append(body)
-            return "/covers/" + "a" * 64 + ".jpg"
-        url = ap.amazon_cover("0306406152", lambda u: ("image/jpeg", JPEG), store)
-        self.assertTrue(url.startswith("/covers/"))
-        self.assertNotIn("amazon", url)
-        self.assertEqual(stored, [JPEG])
-
-    def test_a_placeholder_or_failed_fetch_stores_nothing(self):
-        def boom(body):
-            raise AssertionError("stored")
-        self.assertIsNone(ap.amazon_cover("0306406152", lambda u: ("image/gif", GIF_1X1), boom))
-        self.assertIsNone(ap.amazon_cover("0306406152", lambda u: None, boom))
-        self.assertIsNone(ap.amazon_cover("bad", lambda u: self.fail("fetched"), boom))
-
-    def test_a_store_error_is_none_not_a_crash(self):
-        def bad(body):
-            raise ValueError("not an image")
-        self.assertIsNone(ap.amazon_cover("0306406152", lambda u: ("image/jpeg", JPEG), bad))
-
 
 class Download(unittest.TestCase):
     def test_an_open_library_isbn_cover_that_floppys_cache_cannot_serve_is_stored_too(self):
@@ -357,15 +337,10 @@ class Download(unittest.TestCase):
 
 
 class Order(unittest.TestCase):
-    def test_open_library_first_amazon_last(self):
+    def test_candidates_are_open_library_only_amazon_needs_google_confirmation(self):
         edition = {"covers": [11], "isbn_13": ["9780306406157"], "works": [{"key": "/works/OL1W"}]}
         got = ap.cover_candidates(edition, lambda key: {"covers": [22]})
-        self.assertEqual([s for s, _ in got], ["openlibrary", "openlibrary", "openlibrary", "amazon"])
-        self.assertEqual(got[-1][1], "0306406152")
-
-    def test_979_edition_has_no_amazon_step(self):
-        got = ap.cover_candidates({"isbn_13": ["9798897102778"]}, lambda key: {})
-        self.assertEqual([s for s, _ in got], ["openlibrary"])
+        self.assertEqual([s for s, _ in got], ["openlibrary", "openlibrary", "openlibrary"])
 
     def test_no_isbn_means_nothing_to_ask(self):
         self.assertEqual(ap.cover_candidates({"covers": None}, lambda key: {}), [])
@@ -479,6 +454,398 @@ class LogLine(unittest.TestCase):
     def test_cover_line_unchanged_when_nothing_new(self):
         self.assertEqual(dr.cover_line({"types": {"book": {"missing": 3, "filled": 2}}}), "book:2/3")
         self.assertEqual(dr.cover_line({"types": {}}), "none missing")
+
+
+def fx(name):
+    return (HERE / "fixtures" / name).read_bytes()
+
+
+ABOUT = {
+    "dark_phoenix": ("9781506754949", "The Uncanny X-Men: The Dark Phoenix Saga"),
+    "sixth_faction": ("9780063462649", "The Sixth Faction #2"),
+    "pocket_shells": ("9781802473070", "The Pocket Shells"),
+    "emiya_family_7": ("9781634428460", "Today\u2019s Menu for the Emiya Family 7"),
+    "unauthorized_bread": ("9781250620682", "Unauthorized Bread: A Radicalized Graphic Novel"),
+}
+
+
+class Titles(unittest.TestCase):
+    def test_case_accents_punctuation_and_articles_do_not_matter(self):
+        self.assertTrue(ap.titles_match("The Pocket Shells", "pocket shells"))
+        self.assertTrue(ap.titles_match("L\u2019h\u00e9ritage de rubis", "L'heritage de Rubis"))
+        self.assertTrue(ap.titles_match("Today\u2019s Menu for the Emiya Family 7", "Today's Menu for the Emiya Family, 7"))
+
+    def test_a_subtitle_on_one_side_still_matches(self):
+        self.assertTrue(ap.titles_match("Made Well", "Made Well: How Crafts and Nature Support Your Wellbeing"))
+        self.assertTrue(ap.titles_match("The Sixth Faction #2", "The Sixth Faction"))
+
+    def test_another_book_does_not_match(self):
+        self.assertFalse(ap.titles_match("The Uncanny X-Men: The Dark Phoenix Saga", "The Art of the Uncanny X-Men"))
+        self.assertFalse(ap.titles_match("The Sixth Faction #2", "The Last Testimony"))
+
+    def test_another_volume_does_not_match(self):
+        self.assertFalse(ap.titles_match("Kimen - Tome 3", "Kimen - Tome 4"))
+        self.assertFalse(ap.titles_match("Yona of the Dawn 47", "Yona of the Dawn 7"))
+
+    def test_a_single_shared_word_is_not_enough(self):
+        self.assertFalse(ap.titles_match("Raven", "Raven Shadow and the Long Road Home"))
+
+    def test_empty_never_matches(self):
+        self.assertFalse(ap.titles_match("", "x"))
+        self.assertFalse(ap.titles_match("x", None))
+        self.assertFalse(ap.titles_match("The", "the"))
+
+
+class Similar(unittest.TestCase):
+    def test_the_same_cover_at_another_size_is_the_same(self):
+        for name in ("pocket_shells", "emiya_family_7", "unauthorized_bread"):
+            self.assertTrue(ap.same_cover(fx(f"amazon_{name}.jpg"), fx(f"google_{name}.jpg")), name)
+
+    def test_amazons_wrong_image_is_not_googles_cover(self):
+        self.assertFalse(ap.same_cover(fx("amazon_sixth_faction.jpg"), fx("google_sixth_faction.jpg")))
+
+    def test_two_different_books_never_match(self):
+        names = list(ABOUT)
+        for a in names:
+            for b in names:
+                if a != b:
+                    self.assertFalse(ap.same_cover(fx(f"amazon_{a}.jpg"), fx(f"google_{b}.jpg")), (a, b))
+
+    def test_the_gap_is_wide_open(self):
+        same = max(ap.distance(fx(f"amazon_{n}.jpg"), fx(f"google_{n}.jpg")) for n in ("pocket_shells", "emiya_family_7", "unauthorized_bread"))
+        other = min(ap.distance(fx(f"amazon_{a}.jpg"), fx(f"google_{b}.jpg")) for a in ABOUT for b in ABOUT if a != b)
+        self.assertLess(same, ap.SAME_COVER_MAX_DISTANCE)
+        self.assertGreater(other, ap.SAME_COVER_MAX_DISTANCE)
+
+    def test_dark_phoenix_image_alone_cannot_tell_google_agrees_with_amazon_so_the_title_must(self):
+        self.assertTrue(ap.same_cover(fx("amazon_dark_phoenix.jpg"), fx("google_dark_phoenix.jpg")))
+
+    def test_an_unreadable_image_is_never_the_same(self):
+        self.assertFalse(ap.same_cover(b"junk", fx("google_pocket_shells.jpg")))
+        self.assertFalse(ap.same_cover(fx("google_pocket_shells.jpg"), b""))
+
+
+def volumes(*items):
+    return {"totalItems": len(items), "items": list(items)}
+
+
+def volume(vid, title, subtitle=None, cover=True):
+    info = {"title": title}
+    if subtitle:
+        info["subtitle"] = subtitle
+    if cover:
+        info["imageLinks"] = {"thumbnail": f"http://books.google.com/books/content?id={vid}&printsec=frontcover&img=1&zoom=1&edge=curl&source=gbs_api"}
+    return {"id": vid, "volumeInfo": info}
+
+
+class GoogleVolume(unittest.TestCase):
+    def test_the_matching_volume_with_a_cover_is_picked(self):
+        got = ap.google_volume(volumes(volume("AAAAAAAAAAAA", "Other"), volume("BBBBBBBBBBBB", "The Pocket Shells")), ["The Pocket Shells"])
+        self.assertEqual(got, {"id": "BBBBBBBBBBBB", "title": "The Pocket Shells"})
+
+    def test_subtitle_counts_as_part_of_the_title(self):
+        got = ap.google_volume(volumes(volume("AAAAAAAAAAAA", "Made Well", "How Crafts and Nature Support Your Wellbeing")), ["Made Well: How Crafts and Nature Support Your Wellbeing"])
+        self.assertEqual(got["id"], "AAAAAAAAAAAA")
+
+    def test_no_title_match_no_volume(self):
+        self.assertIsNone(ap.google_volume(volumes(volume("AAAAAAAAAAAA", "The Art of the Uncanny X-Men")), ["The Uncanny X-Men: The Dark Phoenix Saga"]))
+
+    def test_a_volume_without_a_cover_is_no_volume(self):
+        self.assertIsNone(ap.google_volume(volumes(volume("AAAAAAAAAAAA", "The Pocket Shells", cover=False)), ["The Pocket Shells"]))
+
+    def test_any_of_the_wanted_titles_may_match(self):
+        self.assertIsNotNone(ap.google_volume(volumes(volume("AAAAAAAAAAAA", "Yona of the Dawn 47")), ["\u6681\u306e\u30e8\u30ca 47", "Yona of the Dawn 47"]))
+
+    def test_odd_payloads_are_none(self):
+        for bad in (None, {}, {"items": None}, {"items": ["x"]}, {"items": [{"id": "../x", "volumeInfo": {"title": "A B"}}]}, []):
+            self.assertIsNone(ap.google_volume(bad, ["A B"]), bad)
+
+    def test_urls_are_built_by_us_from_the_volume_id_only(self):
+        self.assertEqual(ap.google_image_url("BBBBBBBBBBBB", 2), "https://books.google.com/books/content?id=BBBBBBBBBBBB&printsec=frontcover&img=1&zoom=2")
+        self.assertIsNone(ap.google_image_url("x&y=1", 1))
+        url = ap.google_query_url("9781802473070", "KEY123")
+        self.assertTrue(url.startswith("https://www.googleapis.com/books/v1/volumes?q=isbn:9781802473070&"))
+        self.assertIn("key=KEY123", url)
+        self.assertIsNone(ap.google_query_url("97818;02473070", "K"))
+
+
+class Pick(unittest.TestCase):
+    """Amazon's image is used only when Google confirms the book (title) and its own cover agrees (look); Google's own image otherwise."""
+    KEY = "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1"
+
+    def setUp(self):
+        self.fetched = []
+
+    def world(self, name, *, vol=None, amazon=True, large=None):
+        isbn, title = ABOUT[name]
+        edition = {"title": title, "isbn_13": [isbn]}
+        gid = "GGGGGGGGGGGG"
+        vol = vol if vol is not None else volume(gid, title)
+        images = {ap.google_image_url(gid, 1): ("image/jpeg", fx(f"google_{name}.jpg"))}
+        if amazon:
+            images[ap.amazon_cover_url(ap.isbn10_of(edition))] = ("image/jpeg", fx(f"amazon_{name}.jpg"))
+        if large is not None:
+            images[ap.google_image_url(gid, 2)] = large
+
+        def fetch_json(url):
+            self.fetched.append(url)
+            return volumes(vol) if "googleapis.com" in url else {}
+
+        def fetch_image(url):
+            self.fetched.append(url)
+            return images.get(url)
+        return edition, title, fetch_json, fetch_image, gid
+
+    def pick(self, name, **kw):
+        edition, title, fj, fi, gid = self.world(name, **kw)
+        return ap.pick_cover(edition, [title], self.KEY, fj, fi), gid
+
+    def test_no_key_means_no_amazon_and_no_request(self):
+        edition, title, fj, fi, _ = self.world("pocket_shells")
+        self.assertIsNone(ap.pick_cover(edition, [title], None, fj, fi))
+        self.assertIsNone(ap.pick_cover(edition, [title], "", fj, fi))
+        self.assertEqual(self.fetched, [])
+
+    def test_confirmed_amazon_cover_is_used(self):
+        got, _ = self.pick("pocket_shells")
+        self.assertEqual(got[1], "amazon")
+        self.assertEqual(got[0], fx("amazon_pocket_shells.jpg"))
+
+    def test_wrong_amazon_image_is_not_used_googles_cover_is(self):
+        got, _ = self.pick("sixth_faction")
+        self.assertEqual(got[1], "google")
+        self.assertEqual(got[0], fx("google_sixth_faction.jpg"))
+
+    def test_a_larger_google_image_is_preferred_when_it_shows_the_same_cover(self):
+        edition, title, fj, fi, gid = self.world("pocket_shells", amazon=False, large=("image/jpeg", fx("amazon_pocket_shells.jpg")))
+        self.assertEqual(ap.pick_cover(edition, [title], self.KEY, fj, fi), (fx("amazon_pocket_shells.jpg"), "google"))
+
+    def test_a_large_image_that_is_not_the_thumbnail_cover_is_ignored(self):
+        placeholder = ("image/jpeg", fx("amazon_dark_phoenix.jpg"))
+        got, _ = self.pick("pocket_shells", amazon=False, large=placeholder)
+        self.assertEqual(got, (fx("google_pocket_shells.jpg"), "google"))
+
+    def test_dark_phoenix_title_mismatch_blocks_amazon_even_though_the_images_agree(self):
+        isbn, title = ABOUT["dark_phoenix"]
+        got, _ = self.pick("dark_phoenix", vol=volume("GGGGGGGGGGGG", "The Art of the Uncanny X-Men"))
+        self.assertIsNone(got)
+        self.assertFalse(any("images-na.ssl-images-amazon" in u for u in self.fetched), self.fetched)
+
+    def test_no_google_volume_no_cover(self):
+        edition, title, fj, fi, _ = self.world("pocket_shells")
+        self.assertIsNone(ap.pick_cover(edition, [title], self.KEY, lambda url: {}, fi))
+
+    def test_a_volume_without_thumbnail_cannot_confirm_amazon(self):
+        got, _ = self.pick("pocket_shells", vol=volume("GGGGGGGGGGGG", "The Pocket Shells", cover=False))
+        self.assertIsNone(got)
+
+    def test_an_unreadable_google_thumbnail_cannot_confirm_amazon(self):
+        edition, title, fj, fi, gid = self.world("pocket_shells")
+        got = ap.pick_cover(edition, [title], self.KEY, fj, lambda url: None if "books.google.com" in url else fi(url))
+        self.assertIsNone(got)
+
+    def test_edition_without_isbn10_gets_googles_cover(self):
+        isbn, title = "9798897102778", "Murder in the Crocodile's Lair"
+        edition = {"title": title, "isbn_13": [isbn]}
+        thumb = ("image/jpeg", fx("google_pocket_shells.jpg"))
+        got = ap.pick_cover(edition, [title], self.KEY, lambda url: volumes(volume("GGGGGGGGGGGG", title)), lambda url: thumb if url == ap.google_image_url("GGGGGGGGGGGG", 1) else None)
+        self.assertEqual(got, (fx("google_pocket_shells.jpg"), "google"))
+
+    def test_the_isbn13_is_asked_first_then_the_isbn10(self):
+        edition, title, fj, fi, _ = self.world("pocket_shells")
+        edition["isbn_10"] = [ap.isbn10_of(edition)]
+        queries = []
+        ap.pick_cover(edition, [title], self.KEY, lambda url: queries.append(url) or {}, fi)
+        self.assertEqual([q.split("q=isbn:")[1].split("&")[0] for q in queries], [edition["isbn_13"][0], edition["isbn_10"][0]])
+
+    def test_the_key_never_leaves_in_the_result(self):
+        got, _ = self.pick("pocket_shells")
+        self.assertNotIn(self.KEY.encode(), got[0])
+
+
+class Audit(unittest.TestCase):
+    """A stored cover that is Amazon's picture stays only when Google confirms it; everything else is left alone."""
+    KEY = Pick.KEY
+
+    def case(self, name, local, key=KEY, vol=None, edition_isbns=None):
+        isbn, title = ABOUT[name]
+        edition = {"title": title, "isbn_13": edition_isbns or [isbn]}
+        gid = "GGGGGGGGGGGG"
+        images = {ap.google_image_url(gid, 1): ("image/jpeg", fx(f"google_{name}.jpg"))}
+        a = ap.amazon_cover_url(ap.isbn10_of(edition))
+        if a:
+            images[a] = ("image/jpeg", fx(f"amazon_{name}.jpg"))
+        fj = lambda url: volumes(vol or volume(gid, title))
+        return ap.audit_cover(edition, [title], local, key, fj, images.get)
+
+    def test_a_confirmed_amazon_cover_is_kept(self):
+        self.assertEqual(self.case("pocket_shells", fx("amazon_pocket_shells.jpg")), "amazon-ok")
+
+    def test_the_wrong_amazon_cover_is_removed(self):
+        self.assertEqual(self.case("sixth_faction", fx("amazon_sixth_faction.jpg")), "remove")
+
+    def test_dark_phoenix_is_removed_by_the_title(self):
+        self.assertEqual(self.case("dark_phoenix", fx("amazon_dark_phoenix.jpg"), vol=volume("GGGGGGGGGGGG", "The Art of the Uncanny X-Men")), "remove")
+
+    def test_without_a_key_every_amazon_cover_is_removed(self):
+        self.assertEqual(self.case("pocket_shells", fx("amazon_pocket_shells.jpg"), key=None), "remove")
+
+    def test_a_cover_that_is_not_amazons_is_left_alone_with_or_without_key(self):
+        self.assertEqual(self.case("pocket_shells", fx("google_emiya_family_7.jpg")), "keep")
+        self.assertEqual(self.case("pocket_shells", fx("google_emiya_family_7.jpg"), key=None), "keep")
+
+    def test_no_isbn10_cannot_be_amazon(self):
+        self.assertEqual(self.case("pocket_shells", fx("amazon_pocket_shells.jpg"), edition_isbns=["9798897102778"]), "keep")
+
+    def test_amazon_not_answering_keeps_the_cover(self):
+        edition = {"title": "x y", "isbn_13": ["9781802473070"]}
+        self.assertEqual(ap.audit_cover(edition, ["x y"], fx("amazon_pocket_shells.jpg"), self.KEY, lambda u: {}, lambda u: None), "keep")
+
+
+class AuditInRows(unittest.TestCase):
+    def rows(self):
+        item = lambda mid, img: {"media_type": "book", "source": "openlibrary", "media_id": mid, "title": mid, "image": img}
+        return [{"key": "coming_soon", "items": [item("OL1M", "/covers/" + "a" * 64 + ".jpg"), item("OL2M", "/covers/" + "b" * 64 + ".jpg"), item("OL3M", "https://covers.openlibrary.org/b/id/1-L.jpg")], "reserve_items": [item("OL1M", "/covers/" + "a" * 64 + ".jpg")]}]
+
+    def test_removed_covers_are_reset_then_resolved_again_kept_ones_stay(self):
+        audited, resolved = [], []
+        def audit(ident, image):
+            audited.append(ident[2])
+            return "remove" if ident[2] == "OL1M" else "amazon-ok"
+        def resolve(mt, src, mid, title):
+            resolved.append(mid)
+            return "/covers/" + "c" * 64 + ".jpg"
+        rows = self.rows()
+        stats = ap.patch_rows(rows, resolve, NONE, 50, audit=audit)
+        self.assertEqual(sorted(audited), ["OL1M", "OL2M"])
+        self.assertEqual(resolved, ["OL1M"])
+        self.assertEqual(rows[0]["items"][0]["image"], "/covers/" + "c" * 64 + ".jpg")
+        self.assertEqual(rows[0]["reserve_items"][0]["image"], "/covers/" + "c" * 64 + ".jpg")
+        self.assertEqual(rows[0]["items"][1]["image"], "/covers/" + "b" * 64 + ".jpg")
+        self.assertEqual(stats["audit"], {"kept": ["OL2M"], "removed": ["OL1M"]})
+        self.assertTrue(stats["changed"])
+
+    def test_a_removed_cover_with_nothing_found_is_a_placeholder_again(self):
+        rows = self.rows()
+        ap.patch_rows(rows, lambda *a: None, NONE, 50, audit=lambda ident, image: "remove")
+        self.assertEqual(rows[0]["items"][0]["image"], NONE)
+        self.assertEqual(rows[0]["items"][1]["image"], NONE)
+
+    def test_plain_keep_is_not_reported_and_non_local_images_are_not_audited(self):
+        seen = []
+        stats = ap.patch_rows(self.rows(), lambda *a: None, NONE, 50, audit=lambda ident, image: seen.append(ident[2]) or "keep")
+        self.assertNotIn("OL3M", seen)
+        self.assertEqual(stats["audit"], {"kept": [], "removed": []})
+
+    def test_a_deferred_audit_changes_nothing(self):
+        rows = self.rows()
+        stats = ap.patch_rows(rows, lambda *a: None, NONE, 50, audit=lambda ident, image: None)
+        self.assertFalse(stats["changed"])
+        self.assertEqual(rows[0]["items"][0]["image"], "/covers/" + "a" * 64 + ".jpg")
+
+    def test_audit_only_touches_books(self):
+        rows = [{"key": "k", "items": [{"media_type": "movie", "source": "tmdb", "media_id": "1", "title": "x", "image": "/covers/" + "a" * 64 + ".jpg"}]}]
+        stats = ap.patch_rows(rows, lambda *a: None, NONE, 5, audit=lambda ident, image: self.fail("audited"))
+        self.assertFalse(stats["changed"])
+
+
+class Edition(unittest.TestCase):
+    def test_wanted_titles_are_the_entry_title_the_edition_title_and_title_with_subtitle(self):
+        got = ap.wanted_titles({"title": "Made Well", "subtitle": "How Crafts"}, "made well!")
+        self.assertEqual(got, ["made well!", "Made Well", "Made Well: How Crafts"])
+        self.assertEqual(ap.wanted_titles({}, None), [])
+
+
+class GoogleKey(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = pathlib.Path(self.tmp.name, "google_books_api_key")
+        self.log = []
+
+    def put(self, text, mode):
+        self.path.write_text(text)
+        self.path.chmod(mode)
+
+    def test_no_file_means_off_without_noise(self):
+        self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
+        self.assertEqual(self.log, [])
+
+    def test_a_0600_file_gives_the_trimmed_key(self):
+        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1\n", 0o600)
+        self.assertEqual(dr.read_google_key([str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+
+    def test_a_file_others_can_read_is_not_used_and_the_log_never_shows_the_key(self):
+        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o644)
+        self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
+        self.assertTrue(self.log and "0600" in self.log[0])
+        self.assertNotIn("AIza", " ".join(self.log))
+
+    def test_a_group_readable_file_is_refused_too(self):
+        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o640)
+        self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
+
+    def test_an_odd_value_is_refused_and_not_logged(self):
+        self.put("not a key; rm -rf /\n", 0o600)
+        self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
+        self.assertTrue(self.log)
+        self.assertNotIn("rm -rf", " ".join(self.log))
+
+    def test_an_empty_file_is_off(self):
+        self.put("\n", 0o600)
+        self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
+
+    def test_an_empty_world_readable_file_is_the_unit_mount_point_and_is_ignored_silently(self):
+        mount_point = pathlib.Path(self.tmp.name, "mount")
+        mount_point.write_text("")
+        mount_point.chmod(0o644)
+        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o600)
+        self.assertEqual(dr.read_google_key([str(mount_point), str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+        self.assertEqual(self.log, [])
+        self.assertIsNone(dr.read_google_key([str(mount_point)], self.log.append))
+        self.assertEqual(self.log, [])
+
+    def test_first_existing_path_wins(self):
+        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o600)
+        self.assertEqual(dr.read_google_key(["/nonexistent/x", str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+
+    def test_key_state_line(self):
+        self.assertEqual(dr.key_state(None), "google=off")
+        self.assertEqual(dr.key_state("k"), "google=on")
+
+
+class RunWithKey(RunBase):
+    KEY = "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1"
+
+    def test_key_goes_to_every_cover_request_and_the_summary_says_on_never_the_key(self):
+        self.write_state({"2": {"book": fp()}})
+        det = detect(**{"2": ("jane", {"book": fp(2)})})
+        out = []
+        dr.run(self.runner(det=det, covers={"types": {"book": {"missing": 1, "filled": 1}}}), self.state_dir, out.append, key=self.KEY)
+        reqs = [c[1] for c in self.calls if c[0] == "snippet" and c[1]["op"] == "covers"]
+        self.assertEqual(len(reqs), 2)
+        self.assertTrue(all(r["google_key"] == self.KEY for r in reqs))
+        self.assertEqual(out[0], "discover-refresh: users=1 changed=1 baseline=0 google=on")
+        self.assertNotIn("AIza", "\n".join(out))
+
+    def test_without_a_key_none_is_sent(self):
+        self.write_state({"2": {"book": fp()}})
+        dr.run(self.runner(det=detect(**{"2": ("jane", {"book": fp()})})), self.state_dir, lambda _l: None)
+        reqs = [c[1] for c in self.calls if c[0] == "snippet" and c[1]["op"] == "covers"]
+        self.assertTrue(all(r.get("google_key") is None for r in reqs))
+
+    def test_the_audit_is_logged_with_titles(self):
+        self.write_state({"2": {"book": fp()}})
+        out = []
+        covers = {"types": {"book": {"missing": 0, "filled": 0}}, "audit": {"kept": ["Pocket"], "removed": ["Dark Phoenix", "Sixth"]}}
+        dr.run(self.runner(det=detect(**{"2": ("jane", {"book": fp()})}), covers=covers), self.state_dir, out.append)
+        self.assertIn("amazon-audit user=jane kept=1 removed=2 | kept: Pocket | removed: Dark Phoenix; Sixth", out)
+
+    def test_no_audit_no_line(self):
+        self.write_state({"2": {"book": fp()}})
+        out = []
+        dr.run(self.runner(det=detect(**{"2": ("jane", {"book": fp()})}), covers={"types": {}, "audit": {"kept": [], "removed": []}}), self.state_dir, out.append)
+        self.assertFalse(any("amazon-audit" in l for l in out))
 
 
 if __name__ == "__main__":

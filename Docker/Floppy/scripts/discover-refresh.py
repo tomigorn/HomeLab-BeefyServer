@@ -3,6 +3,7 @@
 
 discover-refresh.py run        as root (timer): changed users -> Floppy's manage_discover_cache + tab rebuild, then a cover sweep over every user
 discover-refresh.py selftest   sudo; checks that the Floppy internals the job uses are still there (post-update check)
+discover-refresh.py key-state  prints google=on when a usable Google Books key file exists, else google=off (post-update check)
 """
 import json
 import os
@@ -16,6 +17,9 @@ from dataclasses import dataclass
 HERE = pathlib.Path(__file__).resolve().parent
 APPLY_SNIPPET = HERE / "discover-refresh-apply.py"
 STATE_DIR = "/var/lib/floppy-discover-refresh"
+# First path: bind-mounted into the service (ProtectHome hides /home); second: the repo file, for a run by hand.
+KEY_PATHS = ["/run/floppy-google-books-key", "/home/buntu/Projects/Docker/Floppy/secrets/google_books_api_key"]
+KEY_FORMAT = re.compile(r"[A-Za-z0-9_-]{20,80}")
 SKIP_USERS = {"abr", "audiobook-importer", "floppy-sync", "root"}
 MEDIA_TYPES = {"movie", "tv", "anime", "music", "podcast", "book", "comic", "manga", "game", "boardgame"}
 MAX_JOBS_PER_RUN = 6
@@ -99,12 +103,48 @@ def cover_line(stats):
     return f"{types} sources {sources}" if sources else types
 
 
+def read_google_key(paths=KEY_PATHS, log=print):
+    """The Google Books API key, or None (Amazon covers then stay off). Only a 0600 file with a plausible key is used; the key is never logged."""
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_size == 0:
+            continue
+        if st.st_mode & 0o077:
+            log(f"discover-refresh: Google key file {path} must be mode 0600, Google Books off")
+            return None
+        try:
+            key = pathlib.Path(path).read_text().strip()
+        except OSError:
+            return None
+        if not key:
+            return None
+        if not KEY_FORMAT.fullmatch(key):
+            log(f"discover-refresh: Google key file {path} does not hold a key, Google Books off")
+            return None
+        return key
+    return None
+
+
+def key_state(key):
+    return "google=on" if key else "google=off"
+
+
+def audit_line(name, audit):
+    kept, removed = (audit or {}).get("kept") or [], (audit or {}).get("removed") or []
+    if not kept and not removed:
+        return None
+    return f"amazon-audit user={name} kept={len(kept)} removed={len(removed)} | kept: {'; '.join(kept) or '-'} | removed: {'; '.join(removed) or '-'}"
+
+
 def snippet(runner, op, **kw):
     code, out = runner("snippet", {"op": op, **kw})
     return code, result_of(out)
 
 
-def run(runner, state_dir, log):
+def run(runner, state_dir, log, key=None):
     code, check = snippet(runner, "check")
     if code != 0 or not check:
         log(f"discover-refresh: Floppy check failed (exit {code}), nothing done")
@@ -120,7 +160,7 @@ def run(runner, state_dir, log):
     jobs, new_state = plan(detect, state, SKIP_USERS, MAX_JOBS_PER_RUN)
     skip_ol = bool(check.get("upstream_books"))
     baselines = sum(1 for uid, info in detect["users"].items() if uid not in state and info["username"] not in SKIP_USERS)
-    log(f"discover-refresh: users={len(detect['users'])} changed={len(jobs)} baseline={baselines}")
+    log(f"discover-refresh: users={len(detect['users'])} changed={len(jobs)} baseline={baselines} {key_state(key)}")
     ok = True
     by_user = {}
     for job in jobs:
@@ -137,23 +177,27 @@ def run(runner, state_dir, log):
         if not done:
             continue
         types = [j.media_type for j in done]
-        code, stats = snippet(runner, "covers", user_id=int(uid), media_types=types, rebuild=True, skip_open_library=skip_ol)
+        code, stats = snippet(runner, "covers", user_id=int(uid), media_types=types, rebuild=True, skip_open_library=skip_ol, google_key=key)
         if code != 0 or stats is None:
             ok = False
             log(f"refresh user={name} types={','.join(types)} rebuilt, cover step failed (exit {code})")
         else:
             log(f"refresh user={name} types={','.join(types)} rebuilt, covers {cover_line(stats)}")
+            if audit_line(name, stats.get("audit")):
+                log(audit_line(name, stats.get("audit")))
         for job in done:
             new_state.setdefault(uid, {})[job.media_type] = job.fingerprint
     for uid, info in sorted(detect.get("users", {}).items(), key=lambda kv: int(kv[0])):
         if info["username"] in SKIP_USERS:
             continue
-        code, stats = snippet(runner, "covers", user_id=int(uid), media_types=None, rebuild=False, skip_open_library=skip_ol)
+        code, stats = snippet(runner, "covers", user_id=int(uid), media_types=None, rebuild=False, skip_open_library=skip_ol, google_key=key)
         if code != 0 or stats is None:
             ok = False
             log(f"sweep user={info['username']} cover step failed (exit {code})")
         elif any(s.get("filled") or s.get("deferred") or s.get("hidden") for s in stats.get("types", {}).values()):
             log(f"sweep user={info['username']} covers {cover_line(stats)}")
+        if audit_line(info["username"], (stats or {}).get("audit")):
+            log(audit_line(info["username"], (stats or {}).get("audit")))
     save_state(state_dir, new_state)
     return 0 if ok else 1
 
@@ -171,7 +215,10 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     state_dir = os.path.realpath(os.environ.get("STATE_DIRECTORY", STATE_DIR))
     if cmd == "run":
-        return run(run_floppy, state_dir, print)
+        return run(run_floppy, state_dir, print, read_google_key())
+    if cmd == "key-state":
+        print(key_state(read_google_key()))
+        return 0
     if cmd == "selftest":
         return 0 if selftest() else 1
     print(__doc__.split("\n\n")[1])
