@@ -29,6 +29,19 @@ KEY=$(xml ApiKey)
 URL="http://localhost:$(xml Port)$(xml UrlBase)/api/v3"
 api() { local path=$1; shift; curl -sf -m 10 -H @<(printf 'X-Api-Key: %s\n' "$KEY") "$URL$path" "$@"; }
 
+# Duplicate job: while three long searches hold the app's three command slots, RefreshMonitoredDownloads does not run, the app's queue is empty and it sends a release already waiting in SABnzbd (paused for the night) again. The new job is deleted in SABnzbd; the first one stays.
+if [ -n "$dlid" ] && ! [[ $dlid =~ ^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$ ]] && [ -r "${GG_SAB_KEY:-/secrets/sabnzbd.apikey}" ]; then
+  sk=$(tr -d '[:space:]' < "${GG_SAB_KEY:-/secrets/sabnzbd.apikey}")
+  sab() { curl -sf -m 10 -G "${GG_SAB_URL:-http://gluetun:8081}/api" --data-urlencode apikey@<(printf %s "$sk") "$@"; }
+  first=$(sab -d mode=queue -d output=json -d limit=10000 | jq -r --arg t "$title" --arg d "$dlid" \
+    '[.queue.slots[] | select(.filename == $t and .nzo_id != $d) | .nzo_id][0] // empty') || first=
+  if [ -n "$first" ] && sab -d mode=queue -d name=delete -d "value=$dlid" -d del_files=1 -d output=json >/dev/null; then
+    noun=movie; [ "$app" = sonarr ] && noun=series
+    echo "$noun $id: grabbed '$title' is already queued in SABnzbd as $first: duplicate job $dlid removed"
+    exit 0
+  fi
+fi
+
 enc=$(jq -rn --arg t "$title" '$t | @uri')
 case $app in
   radarr)

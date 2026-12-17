@@ -24,10 +24,19 @@ class H(http.server.BaseHTTPRequestHandler):
     def handle_any(self):
         with open(os.path.join(T, "requests"), "a") as f:
             f.write(f"{self.command} {self.path}\n")
-        if self.headers.get("X-Api-Key") != "testkey":
-            return self.reply(401)
         state = json.load(open(os.path.join(T, "state.json")))
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api":
+            q = dict(urllib.parse.parse_qsl(u.query))
+            if q.get("apikey") != "sabkey" or "sab" not in state:
+                return self.reply(403)
+            if q.get("mode") == "queue" and q.get("name") == "delete":
+                return self.reply(200, {"status": True, "nzo_ids": [q.get("value")]})
+            if q.get("mode") == "queue":
+                return self.reply(200, {"queue": {"slots": state["sab"]}})
+            return self.reply(404)
+        if self.headers.get("X-Api-Key") != "testkey":
+            return self.reply(401)
         p = u.path.removeprefix("/api/v3")
         q = dict(urllib.parse.parse_qsl(u.query))
         if self.command == "GET" and p == "/parse":
@@ -66,12 +75,14 @@ python3 "$T/fake.py" "$T" & SRV=$!
 for _ in $(seq 50); do [ -s "$T/port" ] && break; sleep 0.1; done
 PORT=$(cat "$T/port")
 printf '<Config>\n  <Port>%s</Port>\n  <UrlBase></UrlBase>\n  <ApiKey>testkey</ApiKey>\n</Config>\n' "$PORT" > "$T/config.xml"
+echo sabkey > "$T/sabkey"
+SABENV=(GG_SAB_URL="http://127.0.0.1:$PORT" GG_SAB_KEY="$T/sabkey")
 
 # run <state json> <release title> <env...>: leaves the DELETEs in $T/deletes and the exit code in $RC
 run() {
   echo "$1" > "$T/state.json"; local title=$2; shift 2
   : > "$T/requests"; rm -rf "$T/events"
-  env -i PATH="$PATH" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" GG_DUBONLY="$T/dub-only.json" GG_CAUGHT="$T/caught-run.json" sonarr_eventtype=Grab sonarr_series_id=4 \
+  env -i PATH="$PATH" "${SABENV[@]}" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" GG_DUBONLY="$T/dub-only.json" GG_CAUGHT="$T/caught-run.json" sonarr_eventtype=Grab sonarr_series_id=4 \
     sonarr_release_title="$title" sonarr_download_id=abc "$@" bash "$GUARD" > "$T/out" 2>&1; RC=$?
   grep '^DELETE ' "$T/requests" | cut -d' ' -f2- > "$T/deletes"
   grep '^POST ' "$T/requests" | cut -d' ' -f2- > "$T/posts"
@@ -167,7 +178,7 @@ assert_eq "queue DELETE and history both fail: exit non-zero, check-by-hand even
 
 # Sonarr writes the grab history and shows the queue item only after the Connect script returns: the removal runs detached.
 echo "{\"series_year\": 2017, \"parsed_year\": 1995, \"queue\": $Q}" > "$T/state.json"; : > "$T/requests"; rm -rf "$T/events"
-env -i PATH="$PATH" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_LOG="$T/guard.log" GG_EVENTS="$T/events" sonarr_eventtype=Grab sonarr_series_id=4 \
+env -i PATH="$PATH" "${SABENV[@]}" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_LOG="$T/guard.log" GG_EVENTS="$T/events" sonarr_eventtype=Grab sonarr_series_id=4 \
   sonarr_release_title="$REL" sonarr_download_id=abc bash "$GUARD" > "$T/out" 2>&1; RC=$?
 assert_eq "detached: script returns at once, nothing deleted yet" "0|" "$RC|$(grep '^DELETE ' "$T/requests")"
 for _ in $(seq 50); do grep -q '^DELETE ' "$T/requests" && break; sleep 0.2; done
@@ -241,6 +252,24 @@ assert_eq "season without known air dates is kept" "" "$(cat "$T/deletes")"
 num '"x": 0' Black.Clover.S00E05.1080p.BluRay.x265-GRP sonarr_release_quality=Bluray-1080p sonarr_release_seasonnumber=0 sonarr_release_episodeairdates=2026-12-30
 assert_eq "specials (season 0) are not checked" "" "$(cat "$T/deletes")"
 
+echo "grab-guard duplicate download (SABnzbd)"
+# Sonarr's queue check is blind while three long searches hold its command slots (no RefreshMonitoredDownloads): the same release is sent to SABnzbd again.
+DREL=Barry.S04.GERMAN.DUBBED.DL.2160p.DV.HDR.WEB.x265-TSCC
+SAB2="[{\"nzo_id\": \"old-1\", \"filename\": \"$DREL\", \"status\": \"Paused\"}, {\"nzo_id\": \"abc\", \"filename\": \"$DREL\", \"status\": \"Paused\"}]"
+sabdel() { grep '^GET /api?' "$T/requests" | grep -o 'mode=queue&name=delete&value=[^&]*' ; }
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $SAB2}" "$DREL"
+assert_eq "same release already queued in SABnzbd under another job: the new job is deleted there" "mode=queue&name=delete&value=abc" "$(sabdel)"
+assert_eq "  the app's queue is left alone (no blocklist)" "" "$(cat "$T/deletes")"
+assert_eq "  exit 0, log" "0|series 4: grabbed '$DREL' is already queued in SABnzbd as old-1: duplicate job abc removed" "$RC|$(cat "$T/out")"
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": [{\"nzo_id\": \"abc\", \"filename\": \"$DREL\"}, {\"nzo_id\": \"x\", \"filename\": \"Barry.S03.GERMAN.DUBBED.DL.2160p.DV.HDR.WEB.x265-TSCC\"}]}" "$DREL"
+assert_eq "only the new job has that name: nothing deleted" "|0" "$(sabdel)|$RC"
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q, \"sab\": $SAB2}" "$DREL" sonarr_download_id=0123456789abcdef0123456789abcdef01234567
+assert_eq "torrent grab (info hash): SABnzbd not asked" "" "$(grep '^GET /api?' "$T/requests")"
+run "{\"series_year\": 2017, \"parsed_year\": 2017, \"queue\": $Q}" "$DREL"
+assert_eq "SABnzbd not readable: grab kept, exit 0" "|0" "$(sabdel)|$RC"
+run "{\"series_year\": 2017, \"parsed_year\": 1995, \"queue\": $Q, \"sab\": $SAB2}" "$DREL"
+assert_eq "a duplicate is removed before the other rules (no blocklist of the release)" "mode=queue&name=delete&value=abc|" "$(sabdel)|$(cat "$T/deletes")"
+
 run "{}" "x" sonarr_eventtype=Test
 assert_eq "Test event exits 0 and calls nothing" "0|" "$RC|$(cat "$T/requests")"
 
@@ -251,7 +280,7 @@ assert_eq "other events are ignored" "0|" "$RC|$(cat "$T/requests")"
 echo "$T/state.json" >/dev/null
 echo "{\"series_year\": 2017, \"parsed_year\": 1990, \"queue\": $Q}" > "$T/state.json"
 : > "$T/requests"
-env -i PATH="$PATH" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" radarr_eventtype=Grab radarr_movie_id=7 \
+env -i PATH="$PATH" "${SABENV[@]}" LP_CONFIG="$T/config.xml" GG_WAIT=2 GG_DETACH=0 GG_EVENTS="$T/events" radarr_eventtype=Grab radarr_movie_id=7 \
   radarr_release_title="Night.of.the.Living.Dead.1990.2160p.UHD.BluRay.x265-GROUP" radarr_download_id=abc bash "$GUARD" > "$T/out" 2>&1; RC=$?
 grep '^DELETE ' "$T/requests" | cut -d' ' -f2- > "$T/deletes"
 assert_eq "Radarr grab still routed and removed by the shared guard" "/api/v3/queue/42?removeFromClient=true&blocklist=true&skipRedownload=false" "$(cat "$T/deletes")"
