@@ -592,5 +592,43 @@ class Library(unittest.TestCase):
         self.assertEqual(tc.parse_queue_line("12\t/data/media/x.mkv\n"), ("12", "/data/media/x.mkv"))
 
 
+class ThrowAwayContainers(unittest.TestCase):
+    """host.mem-limits fails on any running container without a memory limit: every throw-away container gets a name, memory, swap and cpus."""
+
+    def argv(self, call, *a, **k):
+        seen = []
+
+        class R:
+            returncode, stdout, stderr = 0, "{}", ""
+        orig = tc.subprocess.run
+        tc.subprocess.run = lambda cmd, **kw: (seen.append(cmd), R())[1]
+        try:
+            call(*a, **k)
+        finally:
+            tc.subprocess.run = orig
+        return seen[0]
+
+    def test_ffsubsync_container_named_and_limited(self):
+        cmd = self.argv(tc.ffs, "bazarr:1", [], ["/w/ref.npz"])
+        self.assertTrue(values(cmd, "--name")[0].startswith(f"track-cleanup-ffsubsync-{os.getpid()}-"))
+        self.assertEqual(values(cmd, "--memory"), ["1g"])
+        self.assertEqual(values(cmd, "--memory-swap"), ["2g"])
+        self.assertEqual(values(cmd, "--cpus"), ["2"])
+        self.assertEqual(values(cmd, "--network"), ["none"])
+        self.assertIn("--rm", cmd)
+
+    def test_language_detection_container_named_and_limited(self):
+        cmd = self.argv(tc.detect, {"e1": "text"})
+        self.assertTrue(values(cmd, "--name")[0].startswith(f"track-cleanup-lang-{os.getpid()}-"))
+        self.assertEqual(values(cmd, "--memory"), ["512m"])
+        self.assertEqual(values(cmd, "--memory-swap"), ["1g"])
+        self.assertEqual(values(cmd, "--cpus"), ["2"])
+
+    def test_names_differ_between_calls(self):
+        a = values(self.argv(tc.ffs, "i", [], []), "--name")[0]
+        b = values(self.argv(tc.ffs, "i", [], []), "--name")[0]
+        self.assertNotEqual(a, b)
+
+
 if __name__ == "__main__":
     unittest.main()

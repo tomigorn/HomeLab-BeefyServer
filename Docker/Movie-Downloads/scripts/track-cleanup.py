@@ -11,6 +11,7 @@ Usage: scripts/track-cleanup.py [--dry-run] FILE...         one or more files (r
 Image: sudo docker build --network host -t track-lang:local Docker/Movie-Downloads/scripts/track-lang"""
 import datetime
 import importlib.util
+import itertools
 import json
 import os
 import pathlib
@@ -582,9 +583,13 @@ def mkv_info(path):
     return pgs.mkv_info(path)
 
 
-def docker(args, stdin=None, timeout=3600):
-    r = subprocess.run(["docker", "run", "--rm", *(["-i"] if stdin is not None else []), "--network", "none", "--user", "65534:65534", "--read-only",
-                        "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--cpu-shares", "2", *args],
+_runs = itertools.count(1)
+
+
+def docker(args, name, mem, swap, stdin=None, timeout=3600):
+    """Throw-away container: named and memory-limited (host.mem-limits fails on a running container without a limit)."""
+    r = subprocess.run(["docker", "run", "--rm", "--name", f"track-cleanup-{name}-{os.getpid()}-{next(_runs)}", *(["-i"] if stdin is not None else []), "--network", "none", "--user", "65534:65534", "--read-only",
+                        "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", mem, "--memory-swap", swap, "--cpus", "2", "--cpu-shares", "2", *args],
                        input=stdin, capture_output=True, text=True, timeout=timeout)
     return r
 
@@ -602,7 +607,7 @@ def detect(texts):
     """{key: [[code, confidence], ...]} from lingua in the throw-away track-lang container."""
     if not texts:
         return {}
-    r = docker([LANG_IMAGE], stdin=json.dumps(texts), timeout=1800)
+    r = docker([LANG_IMAGE], "lang", "512m", "1g", stdin=json.dumps(texts), timeout=1800)
     if r.returncode:
         raise ToolError(f"language detection: {r.stderr.strip()[-400:]}")
     return json.loads(r.stdout)
@@ -613,7 +618,7 @@ FFS = "import sys; from ffsubsync.ffsubsync import main; sys.argv = ['ffs'] + sy
 
 def ffs(image, mounts, args):
     vols = sum((["-v", m] for m in mounts), [])
-    r = docker([*vols, "-e", "PYTHONPATH=/app/bazarr/bin/libs", "--entrypoint", "/lsiopy/bin/python3", image, "-c", FFS, *args])
+    r = docker([*vols, "-e", "PYTHONPATH=/app/bazarr/bin/libs", "--entrypoint", "/lsiopy/bin/python3", image, "-c", FFS, *args], "ffsubsync", "1g", "2g")
     return r.returncode, r.stdout + r.stderr
 
 
