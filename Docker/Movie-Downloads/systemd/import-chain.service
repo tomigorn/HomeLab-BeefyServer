@@ -11,7 +11,7 @@ Type=oneshot
 ExecStartPre=/usr/local/sbin/beefy-keep-awake on import-chain
 ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/import-chain.py --queue
 ExecStopPost=/usr/local/sbin/beefy-keep-awake off import-chain
-# a run is one folder (at most 30 files, scripts/import-chain.py MAX_FILES): minutes normally, about 3 h at the very worst; 4 h is only a safety net
+# a run is one folder (at most 30 files, MAX_FILES) and takes no new file after 3 h (RUN_BUDGET), so only the file in flight is left of the 4 h; TimeoutStartSec is the safety net. Files left over (lock busy, error to retry, budget) stay queued and the path unit starts the next run; a retry run pauses 5 min first (ERROR_PAUSE)
 TimeoutStartSec=4h
 Nice=19
 IOSchedulingClass=idle

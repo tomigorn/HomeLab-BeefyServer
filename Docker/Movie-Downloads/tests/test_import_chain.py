@@ -184,6 +184,44 @@ class Chain(unittest.TestCase):
         self.assertIn("seconds", out[0])
 
 
+class Deferred(unittest.TestCase):
+    """A lock-busy file is a deferral (retried later, never an error); a run stops taking files after its time budget."""
+
+    def test_lock_busy_is_deferred_not_error(self):
+        f = Fake({"e1": ep("e1"), "e2": ep("e2")})
+
+        def busy(path, item):
+            if item["Id"] == "e1":
+                raise ic.ch.LockBusy("media lock busy, later")
+            return {"skip": "has 4 chapters"}
+        f.chapters = busy
+        out = ic.run([f"{MEDIA}/tv/e1.mkv", f"{MEDIA}/tv/e2.mkv"], f.deps())
+        self.assertEqual(out[0]["deferred"], "media lock busy, later")
+        self.assertNotIn("error", out[0])
+        self.assertNotIn("refreshed", out[0])
+        self.assertTrue(out[1]["refreshed"])
+
+    def test_files_after_the_budget_are_deferred_untouched(self):
+        f = Fake({"e1": ep("e1"), "e2": ep("e2"), "e3": ep("e3")})
+        base = f.chapters
+
+        def slow(path, item):
+            f.clock.t += 3600
+            return base(path, item)
+        f.chapters = slow
+        out = ic.run([f"{MEDIA}/tv/e1.mkv", f"{MEDIA}/tv/e2.mkv", f"{MEDIA}/tv/e3.mkv"], f.deps(), deadline=2 * 3600)
+        self.assertEqual([("chapters", "e1"), ("chapters", "e2")], [c for c in f.calls if c[0] == "chapters"])
+        self.assertTrue(out[2]["budget"])
+        self.assertIn("deferred", out[2])
+        self.assertNotIn("error", out[2])
+
+    def test_budget_is_well_below_the_unit_timeout(self):
+        unit = (ROOT / "systemd" / "import-chain.service").read_text()
+        self.assertEqual(ic.RUN_BUDGET, 3 * 3600)
+        self.assertIn("TimeoutStartSec=4h\n", unit)
+        self.assertNotIn("about 3 h at the very worst", unit)
+
+
 class SeasonHold(unittest.TestCase):
     """A season pack arrives file by file (each after its ClamAV scan): its season is scanned once, after the last file."""
     S1 = f"{MEDIA}/tv/Show (2015) [tvdbid-1]/Season 01"
@@ -255,6 +293,97 @@ class Queue(unittest.TestCase):
     def test_paths_outside_the_media_tree_dropped(self):
         self.q.write_text(f"/etc/passwd\n{MEDIA}/../../etc/shadow\n{MEDIA}/tv/ok.mkv\n")
         self.assertEqual(list(ic.claim(self.q, now=1)), [f"{MEDIA}/tv/ok.mkv"])
+
+
+class Retries(unittest.TestCase):
+    """Deferred files stay queued without a try; errors are retried MAX_ATTEMPTS times in all, then dropped with a log line and a count."""
+    F = f"{MEDIA}/tv/Show/Season 01/e1.mkv"
+    G = f"{MEDIA}/tv/Show/Season 01/e2.mkv"
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.q = pathlib.Path(self.d.name) / "queue"
+        self.gave_up = pathlib.Path(str(self.q) + ".gave-up")
+        self.out = []
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def step(self, results, now=1000):
+        return ic.step(self.q, lambda paths: [dict(r, path=p) for p, r in zip(paths, results)], now, set(), False, report=self.out.extend)
+
+    def queued(self):
+        return list(ic.claim(self.q, now=5000))
+
+    def test_deferred_stays_queued_no_try_counted(self):
+        self.q.write_text(f"{self.F}\n")
+        for _ in range(ic.MAX_ATTEMPTS + 2):
+            kind, rc, pause = self.step([{"deferred": "media lock busy, later"}])
+            self.assertEqual((kind, rc, pause), ("done", 0, True))
+        self.assertEqual(self.queued(), [self.F])
+        self.assertFalse(self.gave_up.exists())
+
+    def test_error_retried_then_dropped_with_log_and_count(self):
+        self.q.write_text(f"{self.F}\n")
+        for n in range(1, ic.MAX_ATTEMPTS):
+            self.assertEqual(self.step([{"error": "mkvpropedit failed"}]), ("done", 0, True))
+            self.assertEqual(self.queued(), [self.F])
+        kind, rc, pause = self.step([{"error": "mkvpropedit failed"}])
+        self.assertEqual((kind, rc), ("done", 1))
+        self.assertEqual(self.queued(), [])
+        self.assertFalse(pathlib.Path(str(self.q) + ".work").exists())
+        lines = self.gave_up.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0].split("\t")[1:], [self.F, "mkvpropedit failed"])
+        logged = [r for r in self.out if r.get("gave_up")]
+        self.assertEqual(logged[0]["path"], self.F)
+        self.assertIn(f"{ic.MAX_ATTEMPTS} attempts", logged[0]["gave_up"])
+
+    def test_success_removes_the_file_and_no_pause(self):
+        self.q.write_text(f"{self.F}\n{self.G}\n")
+        self.assertEqual(self.step([{"item": "i"}, {"error": "x"}]), ("done", 0, True))
+        self.assertEqual(self.queued(), [self.G])
+        self.assertEqual(self.step([{"item": "i"}]), ("done", 0, False))
+
+    def test_budget_deferral_does_not_pause(self):
+        self.q.write_text(f"{self.F}\n")
+        self.assertEqual(self.step([{"deferred": "run time budget used", "budget": True}]), ("done", 0, False))
+        self.assertEqual(self.queued(), [self.F])
+
+    def test_tries_survive_a_new_claim_and_first_seen_stays(self):
+        self.q.write_text(f"{self.F}\n")
+        self.step([{"error": "x"}], now=1000)
+        self.q.write_text(f"{self.G}\n")
+        self.assertEqual(ic.claim(self.q, now=2000), {self.F: 1000, self.G: 2000})
+        self.assertEqual(ic.tries(self.q), {self.F: 1})
+
+
+class Main(unittest.TestCase):
+    """--queue ends with ERROR_PAUSE while retries are left (the path unit restarts a finished run at once), exit 1 only for a dropped file."""
+    F = f"{MEDIA}/tv/Show/Season 01/e1.mkv"
+
+    def run_main(self, result):
+        sleeps = []
+        with tempfile.TemporaryDirectory() as d:
+            q = pathlib.Path(d) / "queue"
+            q.write_text(f"{self.F}\n")
+            keep = (ic.QUEUE, ic.run, ic.live_deps, ic.pending_dirs, ic.track_cleanup_running, ic.time.sleep, ic.log)
+            ic.QUEUE, ic.run, ic.live_deps = q, lambda paths, deps, deadline=None: [dict(result, path=p) for p in paths], lambda: None
+            ic.pending_dirs, ic.track_cleanup_running, ic.time.sleep, ic.log = lambda: set(), lambda: False, sleeps.append, lambda r: 0
+            try:
+                rc = ic.main(["--queue"])
+            finally:
+                ic.QUEUE, ic.run, ic.live_deps, ic.pending_dirs, ic.track_cleanup_running, ic.time.sleep, ic.log = keep
+        return rc, sleeps
+
+    def test_lock_busy_pauses_and_exits_0(self):
+        self.assertEqual(self.run_main({"deferred": "media lock busy, later"}), (0, [ic.ERROR_PAUSE]))
+
+    def test_error_with_tries_left_pauses_and_exits_0(self):
+        self.assertEqual(self.run_main({"error": "boom"}), (0, [ic.ERROR_PAUSE]))
+
+    def test_clean_run_no_pause(self):
+        self.assertEqual(self.run_main({"item": "i"}), (0, []))
 
 
 class Step(unittest.TestCase):
