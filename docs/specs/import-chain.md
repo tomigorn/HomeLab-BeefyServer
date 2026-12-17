@@ -22,6 +22,7 @@ A new episode is only fully ready hours later: Intro Skipper analysis runs at 04
 
 ## Decisions
 - 2026-12-16 owner: one chain right after import (track cleanup → Intro Skipper → chapters → refresh), recap included; recap/preview "Ask to skip" set as the default in the web player.
+- 2026-12-17 finding: the chain is not the media-lock holder (its Intro Skipper scans run without the lock; only the chapter header edit takes it). The 04:20 original-audio failure came from the SSD->HDD mover holding the lock 04:02–04:52; lock waiters now retry after 5 min (Movie-Downloads README "Media lock waiters"). Separate: `import-chain.service` has `TimeoutStartSec=4h` and was killed at 04:01 after a 4 h run of season scans (the path unit restarted it 04:53).
 
 ## Build 2026-12-16
 - `Movie-Downloads/scripts/import-chain.py` + `systemd/import-chain.{path,service}` (queue `/srv/appdata/import-chain/queue`, written by `track-cleanup.py --queue` per handled file); `chapters.py` `fresh` (no import-age skip in the chain). Tests: import chain 24, chapters 91, track cleanup 81.
