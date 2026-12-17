@@ -85,19 +85,28 @@ def fsync_up(branch, rel_dir):
 
 
 def clone_dirs(src_branch, dst_branch, rel_dir):
-    """Create rel_dir under dst_branch, each new level with the owner, group and mode of the same level under src_branch."""
+    """Create rel_dir under dst_branch, each new level with the owner, group and permission bits of the same level under src_branch.
+    The setgid bit normally comes from the parent (library dirs are 2775): beefy-mover.service has RestrictSUIDSGID=yes, where a chmod with it fails with EPERM; then the dir keeps its permission bits without it."""
     cur_src, cur_dst = pathlib.Path(src_branch), pathlib.Path(dst_branch)
     for part in pathlib.PurePosixPath(rel_dir).parts:
         cur_src, cur_dst = cur_src / part, cur_dst / part
         if cur_dst.is_dir():
             continue
-        cur_dst.mkdir()
         st = cur_src.stat()
+        old = os.umask(0)
+        try:
+            os.mkdir(cur_dst, st.st_mode & 0o777)
+        finally:
+            os.umask(old)
         try:
             os.chown(cur_dst, st.st_uid, st.st_gid)
         except PermissionError:
             pass
-        os.chmod(cur_dst, st.st_mode & 0o7777)
+        if cur_dst.stat().st_mode & 0o7777 != st.st_mode & 0o7777:
+            try:
+                os.chmod(cur_dst, st.st_mode & 0o7777)
+            except PermissionError:
+                pass
 
 
 def unchanged(src, before, stage, rel, log):

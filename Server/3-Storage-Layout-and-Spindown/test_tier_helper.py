@@ -5,9 +5,11 @@ import importlib.util
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("th", HERE / "tier_helper.py")
@@ -228,6 +230,76 @@ class Recover(unittest.TestCase):
     def test_empty_staging_dirs_are_pruned(self):
         self.assertEqual(self.recover(), 0)
         self.assertEqual([p for p in (self.cold / th.STAGING).rglob("*")], [])
+
+
+real_chmod, real_mkdir = os.chmod, os.mkdir
+
+
+def restricted_chmod(path, mode, *a, **kw):
+    if mode & (stat.S_ISUID | stat.S_ISGID):
+        raise PermissionError(1, "Operation not permitted", str(path))
+    return real_chmod(path, mode, *a, **kw)
+
+
+def restricted_mkdir(path, mode=0o777, *a, **kw):
+    if mode & (stat.S_ISUID | stat.S_ISGID):
+        raise PermissionError(1, "Operation not permitted", str(path))
+    return real_mkdir(path, mode, *a, **kw)
+
+
+class CloneDirs(unittest.TestCase):
+    """beefy-mover.service has RestrictSUIDSGID=yes: chmod/mkdir with a setuid or setgid bit fail with EPERM (seccomp). New library dirs get the setgid bit from their parent."""
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.src, self.dst = self.tmp / "hot", self.tmp / "cold"
+        for b in (self.src, self.dst):
+            (b / "media/tv").mkdir(parents=True)
+            real_chmod(b / "media/tv", 0o2775)
+        (self.src / "media/tv/Show/Season 01").mkdir(parents=True)
+        for d in ("media/tv/Show", "media/tv/Show/Season 01"):
+            real_chmod(self.src / d, 0o2775)
+        self.umask = os.umask(0o022)
+
+    def tearDown(self):
+        os.umask(self.umask)
+        shutil.rmtree(self.tmp)
+
+    def mode(self, rel):
+        return stat.S_IMODE((self.dst / rel).stat().st_mode)
+
+    def test_setgid_library_dirs_under_restrict_suid_sgid(self):
+        with mock.patch.object(th.os, "chmod", restricted_chmod), mock.patch.object(th.os, "mkdir", restricted_mkdir):
+            th.clone_dirs(self.src, self.dst, "media/tv/Show/Season 01")
+        self.assertEqual(self.mode("media/tv/Show"), 0o2775)
+        self.assertEqual(self.mode("media/tv/Show/Season 01"), 0o2775)
+
+    def test_group_write_kept_despite_the_umask(self):
+        th.clone_dirs(self.src, self.dst, "media/tv/Show/Season 01")
+        self.assertEqual(self.mode("media/tv/Show/Season 01") & 0o777, 0o775)
+        self.assertEqual(os.umask(0o022), 0o022)
+
+    def test_plain_dir_without_setgid_parent(self):
+        (self.src / "media/movies/Film").mkdir(parents=True)
+        real_chmod(self.src / "media/movies", 0o755)
+        real_chmod(self.src / "media/movies/Film", 0o750)
+        (self.dst / "media/movies").mkdir()
+        real_chmod(self.dst / "media/movies", 0o755)
+        th.clone_dirs(self.src, self.dst, "media/movies/Film")
+        self.assertEqual(self.mode("media/movies/Film"), 0o750)
+
+    def test_parent_without_setgid_under_restrict_suid_sgid_keeps_the_permission_bits(self):
+        real_chmod(self.dst / "media/tv", 0o775)
+        with mock.patch.object(th.os, "chmod", restricted_chmod), mock.patch.object(th.os, "mkdir", restricted_mkdir):
+            th.clone_dirs(self.src, self.dst, "media/tv/Show/Season 01")
+        self.assertEqual(self.mode("media/tv/Show/Season 01"), 0o775)
+
+    def test_existing_dir_left_alone(self):
+        (self.dst / "media/tv/Show").mkdir()
+        real_chmod(self.dst / "media/tv/Show", 0o2770)
+        th.clone_dirs(self.src, self.dst, "media/tv/Show/Season 01")
+        self.assertEqual(self.mode("media/tv/Show"), 0o2770)
+        self.assertEqual(self.mode("media/tv/Show/Season 01"), 0o2775)
+
 
 if __name__ == "__main__":
     unittest.main()
