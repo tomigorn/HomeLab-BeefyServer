@@ -623,7 +623,7 @@ class GoogleVolume(unittest.TestCase):
 
 class Pick(unittest.TestCase):
     """Amazon's image is used only when Google confirms the book (title) and its own cover agrees (look); Google's own image otherwise."""
-    KEY = "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1"
+    KEY = "fake-books-key-for-tests-only"
 
     def setUp(self):
         self.fetched = []
@@ -824,17 +824,17 @@ class GoogleKey(unittest.TestCase):
         self.assertEqual(self.log, [])
 
     def test_a_0600_file_gives_the_trimmed_key(self):
-        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1\n", 0o600)
-        self.assertEqual(dr.read_google_key([str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+        self.put("fake-books-key-for-tests-only\n", 0o600)
+        self.assertEqual(dr.read_google_key([str(self.path)], self.log.append), "fake-books-key-for-tests-only")
 
     def test_a_file_others_can_read_is_not_used_and_the_log_never_shows_the_key(self):
-        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o644)
+        self.put("fake-books-key-for-tests-only", 0o644)
         self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
         self.assertTrue(self.log and "0600" in self.log[0])
-        self.assertNotIn("AIza", " ".join(self.log))
+        self.assertNotIn("fake-books-key-for-tests-only", " ".join(self.log))
 
     def test_a_group_readable_file_is_refused_too(self):
-        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o640)
+        self.put("fake-books-key-for-tests-only", 0o640)
         self.assertIsNone(dr.read_google_key([str(self.path)], self.log.append))
 
     def test_an_odd_value_is_refused_and_not_logged(self):
@@ -851,15 +851,15 @@ class GoogleKey(unittest.TestCase):
         mount_point = pathlib.Path(self.tmp.name, "mount")
         mount_point.write_text("")
         mount_point.chmod(0o644)
-        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o600)
-        self.assertEqual(dr.read_google_key([str(mount_point), str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+        self.put("fake-books-key-for-tests-only", 0o600)
+        self.assertEqual(dr.read_google_key([str(mount_point), str(self.path)], self.log.append), "fake-books-key-for-tests-only")
         self.assertEqual(self.log, [])
         self.assertIsNone(dr.read_google_key([str(mount_point)], self.log.append))
         self.assertEqual(self.log, [])
 
     def test_first_existing_path_wins(self):
-        self.put("AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1", 0o600)
-        self.assertEqual(dr.read_google_key(["/nonexistent/x", str(self.path)], self.log.append), "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1")
+        self.put("fake-books-key-for-tests-only", 0o600)
+        self.assertEqual(dr.read_google_key(["/nonexistent/x", str(self.path)], self.log.append), "fake-books-key-for-tests-only")
 
     def test_key_state_line(self):
         self.assertEqual(dr.key_state(None), "google=off")
@@ -867,7 +867,7 @@ class GoogleKey(unittest.TestCase):
 
 
 class RunWithKey(RunBase):
-    KEY = "AIzaSyTESTTESTTESTTESTTESTTESTTESTTEST1"
+    KEY = "fake-books-key-for-tests-only"
 
     def test_key_goes_to_every_cover_request_and_the_summary_says_on_never_the_key(self):
         self.write_state({"2": {"book": fp()}})
@@ -878,7 +878,7 @@ class RunWithKey(RunBase):
         self.assertEqual(len(reqs), 2)
         self.assertTrue(all(r["google_key"] == self.KEY for r in reqs))
         self.assertEqual(out[0], "discover-refresh: users=1 changed=1 baseline=0 google=on")
-        self.assertNotIn("AIza", "\n".join(out))
+        self.assertNotIn(self.KEY, "\n".join(out))
 
     def test_without_a_key_none_is_sent(self):
         self.write_state({"2": {"book": fp()}})
