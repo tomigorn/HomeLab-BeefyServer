@@ -94,7 +94,9 @@ def save_state(state_dir, state):
 
 
 def cover_line(stats):
-    return " ".join(f"{t}:{s.get('filled', 0)}/{s.get('missing', 0)}" for t, s in sorted(stats.get("types", {}).items()) if s.get("missing")) or "none missing"
+    types = " ".join(f"{t}:{s.get('filled', 0)}/{s.get('missing', 0)}" + (f" hidden={s['hidden']}" if s.get("hidden") else "") for t, s in sorted(stats.get("types", {}).items()) if s.get("missing") or s.get("hidden")) or "none missing"
+    sources = ",".join(f"{k}={v}" for k, v in sorted(stats.get("sources", {}).items()))
+    return f"{types} sources {sources}" if sources else types
 
 
 def snippet(runner, op, **kw):
@@ -150,7 +152,7 @@ def run(runner, state_dir, log):
         if code != 0 or stats is None:
             ok = False
             log(f"sweep user={info['username']} cover step failed (exit {code})")
-        elif any(s.get("filled") or s.get("deferred") for s in stats.get("types", {}).values()):
+        elif any(s.get("filled") or s.get("deferred") or s.get("hidden") for s in stats.get("types", {}).values()):
             log(f"sweep user={info['username']} covers {cover_line(stats)}")
     save_state(state_dir, new_state)
     return 0 if ok else 1
