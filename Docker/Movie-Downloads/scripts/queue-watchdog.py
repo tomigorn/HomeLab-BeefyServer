@@ -515,8 +515,9 @@ def radarr_import_files(api, download_id, recs):
         raise Refused(f"release year {year or 'none'} is not the movie year {movie.get('year')}")
     parsed_words = {w for t in (info.get("movieTitles") or []) + [info.get("primaryMovieTitle")] for w in words(t)}
     names = [movie.get("title"), movie.get("originalTitle")] + [a.get("title") for a in movie.get("alternateTitles") or []]
-    names += [without_subtitle(n) for n in names if n]
-    if not any(words(n) and set(words(n)) <= parsed_words for n in names):
+    parsed_titles = [words(t) for t in (info.get("movieTitles") or []) + [info.get("primaryMovieTitle")]]
+    heads = [words(without_subtitle(n)) for n in names if n]
+    if not any(words(n) and set(words(n)) <= parsed_words for n in names) and not any(h and h in parsed_titles for h in heads):
         raise Refused(f'release title "{info.get("primaryMovieTitle")}" contains no title or alternate title of the movie')
     out_dir = (recs[0].get("outputPath") or "").rstrip("/")
     proposals = api("GET", "/manualimport", {"downloadId": download_id, "filterExistingFiles": "true"}) or []

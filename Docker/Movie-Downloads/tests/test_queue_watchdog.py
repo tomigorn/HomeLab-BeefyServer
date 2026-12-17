@@ -1146,6 +1146,9 @@ MOVIES = {
           "tmdbId": 695721, "alternateTitles": [{"title": "Die Tribute von Panem - Das Lied von Vogel und Schlange"}]},
     340: {"id": 340, "title": "The Hunger Games", "originalTitle": "The Hunger Games", "year": 2012, "tmdbId": 70160,
           "alternateTitles": [{"title": "Die Tribute von Panem - Tödliche Spiele"}]},
+    341: {"id": 341, "title": "Mission: Impossible", "originalTitle": "Mission: Impossible", "year": 1996, "tmdbId": 954, "alternateTitles": []},
+    342: {"id": 342, "title": "Alien: Covenant", "originalTitle": "Alien: Covenant", "year": 2017, "tmdbId": 126889, "alternateTitles": []},
+    343: {"id": 343, "title": "Bright: The Sequel", "originalTitle": "Bright: The Sequel", "year": 2020, "tmdbId": 5550, "alternateTitles": []},
 }
 RELEASES = {
     139: ("Traffic.-.Die.Macht.des.Kartells.Special.Edition.2000.German.DTS.DL.1080p.BluRay.x264-AVG", ["Traffic -. Die Macht des Kartells"], 2000),
@@ -1154,6 +1157,9 @@ RELEASES = {
     104: ("Drive.1997.Directors.Cut.2160p.UHD.BluRay.HDR.DoVi.TrueHD.7.1.Atmos.x265-SPHD", ["Drive"], 1997),
     337: ("Die.Tribute.von.Panem.2023.German.DL.EAC3D.2160p.DV.HDR.UHD.BluRay.x265-ZeroTwo", ["Die Tribute von Panem"], 2023),
     340: ("Die.Tribute.von.Panem.2012.German.DTSHD.DL.2160p.UHD.BluRay.HDR.x265-NIMA4K", ["Die Tribute von Panem"], 2012),
+    341: ("Mission.Accomplished.1996.German.DL.1080p.BluRay.x264-X", ["Mission Accomplished"], 1996),
+    342: ("Alien.Resurrection.2017.German.DL.1080p.BluRay.x264-X", ["Alien Resurrection"], 2017),
+    343: ("Bright.2020.German.DL.1080p.BluRay.x264-X", ["Bright"], 2020),
 }
 
 
@@ -1406,6 +1412,16 @@ class RadarrAutoImport(Harness):
         api = FakeRadarr([movie_rec(337, title="Die.Andere.Geschichte.2023.German.DL.2160p-X")], releases=rel)
         with self.assertRaisesRegex(qw.Refused, "title"):
             self.check(api, 337)
+
+    def test_head_only_inside_another_title_is_refused(self):
+        api = FakeRadarr([movie_rec(341), movie_rec(342)])
+        for mid in (341, 342):
+            with self.assertRaisesRegex(qw.Refused, "title"):
+                self.check(api, mid)
+
+    def test_title_without_its_subtitle_equal_to_the_head_is_imported(self):
+        api = FakeRadarr([movie_rec(343)])
+        self.assertEqual(len(self.check(api, 343)), 1)
 
     def test_subtitle_separators(self):
         self.assertEqual(qw.without_subtitle("Die Tribute von Panem - Das Lied"), "Die Tribute von Panem")
