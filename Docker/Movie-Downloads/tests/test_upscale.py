@@ -349,5 +349,38 @@ class StateFile(unittest.TestCase):
             self.assertEqual(oct(os.stat(p).st_mode & 0o777), "0o644")
 
 
+class Containers(unittest.TestCase):
+    """host.mem-limits fails on any running container without a memory limit: named, memory, swap and cpus."""
+
+    def deps(self):
+        d = up.Deps()
+        d._image = "img"
+        return d
+
+    def opt(self, cmd, name):
+        return cmd[cmd.index(name) + 1]
+
+    def test_probe_container_named_and_limited(self):
+        cmd = self.deps().container("/m", None, up.FFPROBE, "-v", "error", "/in/a.mkv", name=up.probe_name())
+        self.assertTrue(self.opt(cmd, "--name").startswith(f"upscale-probe-{os.getpid()}-"))
+        self.assertEqual(self.opt(cmd, "--memory"), "64m")
+        self.assertEqual(self.opt(cmd, "--memory-swap"), "128m")
+        self.assertEqual(self.opt(cmd, "--cpus"), "2")
+        self.assertEqual(self.opt(cmd, "--network"), "none")
+        self.assertIn("--rm", cmd)
+
+    def test_probe_names_differ_between_calls(self):
+        self.assertNotEqual(up.probe_name(), up.probe_name())
+
+    def test_encode_container_keeps_its_unit_name_and_is_limited(self):
+        cmd = self.deps().container("/m", "/w", up.FFMPEG, "-i", "/in/a.mkv", name=up.CONTAINER)
+        self.assertEqual(self.opt(cmd, "--name"), "upscale-convert")
+        self.assertEqual(self.opt(cmd, "--memory"), "7g")
+        self.assertEqual(self.opt(cmd, "--memory-swap"), "14g")
+        self.assertEqual(self.opt(cmd, "--cpus"), "10")
+        self.assertEqual(self.opt(cmd, "--network"), "none")
+        self.assertIn("--rm", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()
