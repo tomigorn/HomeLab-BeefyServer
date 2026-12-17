@@ -5,6 +5,7 @@ run (root, systemd/upscale.timer 22:10): night only, oldest first, one at a time
 Usage: scripts/upscale.py detect | run | status | add <library file> | -h"""
 import datetime
 import fcntl
+import itertools
 import json
 import os
 import pathlib
@@ -31,6 +32,14 @@ FFPROBE = "/usr/lib/jellyfin-ffmpeg/ffprobe"
 # Jellyfin's container user and the shared media group, as phone-fetch.py
 CONVERT_USER = os.environ.get("UP_CONVERT_USER", "65108:1100")
 CONTAINER = "upscale-convert"
+_runs = itertools.count(1)
+# measured 2026-12-17: ffprobe peak 31 MiB; encode of a 4 min DVD clip to 2160p: anon 3224 MiB (peak 4022 with page cache), 7.5 cores. Limits about 2x
+PROBE_LIMITS = ("64m", "128m", "2")
+ENCODE_LIMITS = ("7g", "14g", "10")
+
+
+def probe_name():
+    return f"upscale-probe-{os.getpid()}-{next(_runs)}"
 LABEL = "2160p upscale"
 WORK = "upscale-work"
 PARTIAL = "upscale.partial.mkv"
@@ -380,14 +389,15 @@ class Deps:
             self._image = subprocess.run(["docker", "inspect", "jellyfin", "--format", "{{.Config.Image}}"], capture_output=True, text=True, check=True).stdout.strip()
         return self._image
 
-    def container(self, src_dir, work, entry, *args, name=None):
-        return ["docker", "run", "--rm", *(["--name", name] if name else []), "--network", "none", "--user", CONVERT_USER, "--group-add", str(render_gid()),
+    def container(self, src_dir, work, entry, *args, name):
+        mem, swap, cpus = ENCODE_LIMITS if work else PROBE_LIMITS
+        return ["docker", "run", "--rm", "--name", name, "--network", "none", "--memory", mem, "--memory-swap", swap, "--cpus", cpus, "--user", CONVERT_USER, "--group-add", str(render_gid()),
                 "--device", "/dev/dri", "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
                 "-v", f"{src_dir}:/in:ro", *(["-v", f"{work}:/out"] if work else []), "--entrypoint", entry, self.image(), *args]
 
     def probe(self, path):
         d, name = os.path.split(path)
-        p = subprocess.run(self.container(d, None, FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", f"/in/{name}"), capture_output=True, text=True)
+        p = subprocess.run(self.container(d, None, FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", f"/in/{name}", name=probe_name()), capture_output=True, text=True)
         if p.returncode:
             raise RuntimeError(f"ffprobe: {p.stderr.strip()[-300:]}")
         return json.loads(p.stdout)
