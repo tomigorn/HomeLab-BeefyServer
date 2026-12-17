@@ -8,6 +8,7 @@ Usage:
   scripts/chapters.py [--dry-run] [--no-qsv] FILE...   single files (host paths under /srv/video/media; one JSON line per file)"""
 import datetime
 import fcntl
+import itertools
 import json
 import os
 import pathlib
@@ -500,10 +501,15 @@ def ffmpeg_args(name, qsv):
 BENCH = re.compile(r"bench: utime=([0-9.]+)s stime=([0-9.]+)s rtime=([0-9.]+)s")
 
 
+_runs = itertools.count(1)
+# measured 2026-12-17 on a 4K HEVC episode: anon 475 MiB with QSV, 740 MiB in the software fallback (6 cores); page cache is reclaimed. Limit about 2x
+MEM, SWAP, CPUS = "1536m", "3g", "4"
+
+
 def docker_cmd(path, qsv, image):
-    """Lowest CPU weight (--cpu-shares 2): the container is outside the unit's Nice, streams win."""
+    """Lowest CPU weight (--cpu-shares 2): the container is outside the unit's Nice, streams win. Named and memory-limited (host.mem-limits)."""
     p = pathlib.Path(path)
-    return ["docker", "run", "--rm", "--network", "none", "--cpu-shares", "2", "--user", FFMPEG_USER, "--group-add", str(render_gid()), "--device", "/dev/dri",
+    return ["docker", "run", "--rm", "--name", f"chapters-{os.getpid()}-{next(_runs)}", "--network", "none", "--memory", MEM, "--memory-swap", SWAP, "--cpus", CPUS, "--cpu-shares", "2", "--user", FFMPEG_USER, "--group-add", str(render_gid()), "--device", "/dev/dri",
             "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "-v", f"{p.parent}:/in:ro", "--entrypoint", FFMPEG, image, *ffmpeg_args(p.name, qsv)]
 
 
