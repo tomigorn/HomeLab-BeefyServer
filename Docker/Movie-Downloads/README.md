@@ -641,7 +641,7 @@ Radarr/Sonarr use a tagged client only for a title with a matching tag, otherwis
 |---|---|
 | Resume | `scripts/night-downloads.py` (`systemd/night-downloads.timer`: boot, every 2 min, 22:05, as buntu), in the low tariff: |
 | · Movies | every night movie resumes at once, in parallel. The clients limit it: qBittorrent queueing max 3 active downloads (global, all categories; extra ones wait `queuedDL`; a torrent under 2 KiB/s for 60 s, e.g. seedless, doesn't count), SABnzbd downloads its queue one job after the other |
-| · TV | ONE TV download at a time across qBittorrent + SABnzbd: one series at a time, FIFO by its first grab (qBittorrent `added_on`, SABnzbd `time_added`); within it season, then episode (Sonarr queue `episode`, a season pack = its first episode; fallback `SxxEyy`/`Sxx` in the name, none = last). The next series starts when the current one has nothing left in the night categories. A later episode that runs anyway is paused back. The running TV torrent goes to the top of the qBittorrent queue (`topPrio`), so movies cannot hold it `queuedDL` |
+| · TV | one series at a time across qBittorrent + SABnzbd, FIFO by its first grab (qBittorrent `added_on`, SABnzbd `time_added`); within it season, then episode (Sonarr queue `episode`, a season pack = its first episode; fallback `SxxEyy`/`Sxx` in the name, none = last). A torrent episode runs alone; the series' next SABnzbd episodes in that order (up to the next torrent or series) resume together and are sorted into episode order in the SABnzbd queue (`mode=switch`): SABnzbd downloads strictly top-down, so they still finish one after the other, without waiting up to 2 min for the next timer run between episodes (2026-12-18, [Night throughput](#night-throughput)). The next series starts when the current one has nothing left in the night categories. A later episode that runs anyway is paused back. The running TV torrent goes to the top of the qBittorrent queue (`topPrio`), so movies cannot hold it `queuedDL` |
 | · Stall | a torrent `stalledDL`/`metaDL` for `STALL_MIN` (20, env `ND_STALL_MIN`) frees the TV slot: the next episode starts. Own logic, not qBittorrent queueing (global) or SABnzbd `top_only` (would hold `download-now` jobs behind night jobs) |
 | 06:00 pause | outside the low tariff (not Sunday) every night item still downloading is paused, except ETA < `GRACE_MIN` (15 min; qBittorrent `eta`, SABnzbd `timeleft`; unknown, stalled or no speed = pause). Checked every run, so a grace item whose ETA grows to ≥ 15 min is paused too. Paused items keep their partial data and resume at the next low tariff (movies at once, TV in series order) |
 | `download-now` | resumed any time, never paused or queued by this |
@@ -673,6 +673,18 @@ cd ~/Projects/Docker/Movie-Downloads/systemd
 sudo install -m 0644 night-downloads.service night-downloads.timer request-state.service request-state.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now night-downloads.timer request-state.timer
 ```
+
+#### Night throughput
+
+Night 2026-12-17/18 (22:01-06:00, 478 min): 667 GB imported (SABnzbd 500 GB in 232 episodes, qBittorrent 166 GB in 14), ~140 Mbit/s average on beefy's 1 Gbit/s NIC (Realtek RTL8111, link 1000 Mb/s full).
+
+| Where the time went | Evidence |
+|---|---|
+| SABnzbd idle between TV episodes (fixed 2026-12-18: SAB batch above) | 177 SAB jobs, median download 26 s, then median 105 s until the next 2-min run resumed the next episode: 270 of 478 min idle. While a job runs it gets 57-130 MB/s (hourly medians) |
+| Downloads on the HDD | both SSDs at their mergerfs minfreespace (1513 / 1558 G free, limit 1479 G): from ~01:00 no writes on the SSDs, the HDD 60-85 % busy (read 100-170 MB/s, write 15-80 MB/s), iowait 25-45 %; 92 of 103 new library files landed on the HDD. Freed only by the mover (storage doc) |
+| Failed usenet jobs | 25 incomplete / repair failed on the one provider, 20 marked failed; Sonarr grabbed again |
+
+Next night: `sar -n DEV -f /var/log/sysstat/saDD` (rx per 10 min) and the time from SABnzbd "Starting Post-Processing" of one episode to the start of the next.
 
 ### Delete a title
 
