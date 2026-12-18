@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -70,6 +71,21 @@ class Move(unittest.TestCase):
         self.assertTrue(th.same_on_disk(self.src, other))
         other.write_bytes(self.data + b"x")
         self.assertFalse(th.same_on_disk(self.src, other))
+
+    def test_compare_reads_both_files_at_the_same_time(self):
+        other = self.tmp / "o.mkv"
+        other.write_bytes(self.data)
+        real, inside, most = os.read, [0], [0]
+
+        def slow(fd, n):
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+            time.sleep(0.05)
+            inside[0] -= 1
+            return real(fd, n)
+        with mock.patch.object(th, "CHUNK", 64 * 1024), mock.patch.object(th.os, "read", slow):
+            self.assertTrue(th.same_on_disk(self.src, other))
+        self.assertEqual(most[0], 2)
 
     def run_with(self, during):
         real = subprocess.run

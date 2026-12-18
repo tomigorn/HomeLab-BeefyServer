@@ -5,7 +5,7 @@
 
 1. note the source's (inode, size, ctime ns)
 2. rsync -aHAX into <dst branch>/.tier-staging/<rel> (an interrupted copy never sits under the real name)
-3. fsync, drop both files from the page cache, compare them read back from disk (dropping cache as it goes, so a night of moves does not evict everything else)
+3. fsync, drop both files from the page cache, compare them read back from disk (both read at the same time, so the HDD read sets the pace; dropping cache as it goes, so a night of moves does not evict everything else)
 4. source unchanged and still there? else discard the copy (original-audio edits in place, Radarr/Sonarr upgrades replace files)
 5. create missing parent dirs with the source dirs' owner/mode, rename the copy into place (same filesystem, atomic)
 6. fsync the destination dirs (the rename is on disk before the source can go: beefy has no UPS), re-check the source once more, then delete it
@@ -23,6 +23,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 STAGING = ".tier-staging"
 RECOVERED = ".tier-recovered"
@@ -51,16 +52,21 @@ def same_on_disk(a, b):
     try:
         if os.fstat(fa).st_size != os.fstat(fb).st_size:
             return False
+        for fd in (fa, fb):
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
         off = 0
-        while True:
-            x, y = os.read(fa, CHUNK), os.read(fb, CHUNK)
-            if x != y:
-                return False
-            if not x:
-                return True
-            os.posix_fadvise(fa, off, len(x), os.POSIX_FADV_DONTNEED)
-            os.posix_fadvise(fb, off, len(x), os.POSIX_FADV_DONTNEED)
-            off += len(x)
+        with ThreadPoolExecutor(1) as pool:
+            while True:
+                pending = pool.submit(os.read, fa, CHUNK)
+                y = os.read(fb, CHUNK)
+                x = pending.result()
+                if x != y:
+                    return False
+                if not x:
+                    return True
+                os.posix_fadvise(fa, off, len(x), os.POSIX_FADV_DONTNEED)
+                os.posix_fadvise(fb, off, len(x), os.POSIX_FADV_DONTNEED)
+                off += len(x)
     finally:
         os.close(fa)
         os.close(fb)
