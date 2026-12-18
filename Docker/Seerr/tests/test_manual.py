@@ -2043,6 +2043,23 @@ class DeleteDownload(unittest.TestCase):
         w = World(rqueue=[qrec(31, kind="movie", title="Some.Film.2024.1080p-GRP", year=2024, tid=43, tmdb=673, msgs=(NOT_UP_FILM,), has_file=False)])
         self.assertNotIn("delete-download", one(w, "import")["offers"])
 
+    def test_the_sample_file_beside_the_episode_does_not_hide_delete(self):
+        # Psycho-Pass S01E13-E21 ANiHLS, 2026-12-18: the sample's "Sample" message came first, the page offered no Delete download
+        r = qrec(1, ep=501, msgs=(), has_file=True)
+        r["statusMessages"] = [{"title": "One or more episodes expected in this release were not imported or missing from the release", "messages": []},
+                               {"title": "anihls-psy.s01e13.1080p.bluray-sample.mkv", "messages": ["Sample", NOT_UP]},
+                               {"title": "anihls-psy.s01e13.1080p.bluray.mkv", "messages": [NOT_UP]}]
+        p = one(World(squeue=[r]), "import")
+        self.assertEqual((p["details"]["reason"], p["details"]["deletable"]), ("not-upgrade", True))
+        self.assertIn("delete-download", p["offers"])
+
+    def test_a_main_file_taken_for_a_sample_stays_a_sample(self):
+        r = qrec(1, ep=501, msgs=(), has_file=True)
+        r["statusMessages"] = [{"title": "Show.S01E01.1080p.mkv", "messages": ["Sample"]}]
+        p = one(World(squeue=[r]), "import")
+        self.assertEqual(p["details"]["reason"], "sample")
+        self.assertNotIn("delete-download", p["offers"])
+
 
 class MatchedById(unittest.TestCase):
     """An import held back only because the release was matched by ID: import it; blocking re-grabbed the same release from another indexer (2026-12-01)."""
