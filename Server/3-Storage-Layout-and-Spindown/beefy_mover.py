@@ -365,10 +365,14 @@ def count_files(path):
     return n
 
 
+def duplicates(conf, units):
+    """Videos at the same path on an SSD and on the HDD (a move ends with the SSD copy deleted, so a run resolves the ones of the titles it moved)."""
+    return [v.rel for u in units for v in u.videos if (conf.cold / v.rel).exists() and (pathlib.Path(v.branch) / v.rel).exists()]
+
+
 def hdd_checks(conf, units):
     """Only while the mover works (the HDD is awake then): duplicates, staging leftovers (incl. .tier-recovered, kept for a look by hand), downloads that spilled onto the HDD."""
-    dups = sum((conf.cold / v.rel).exists() for u in units for v in u.videos)
-    return {"duplicates": dups, "staging_orphans": count_files(conf.cold / ".tier-staging") + count_files(conf.cold / ".tier-recovered"),
+    return {"duplicates": len(duplicates(conf, units)), "staging_orphans": count_files(conf.cold / ".tier-staging") + count_files(conf.cold / ".tier-recovered"),
             "hdd_overflow_files": count_files(conf.cold / "torrents") + count_files(conf.cold / "usenet")}
 
 
@@ -511,6 +515,11 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
             hdd_total, hdd_used = usage(statvfs, conf.cold)
     if not conf.dry_run and res["moved_files"]:
         ssd_total, ssd_used = usage(statvfs, conf.hots)
+    # Counted again after the moves: the metric stays until the next run, so it must show what is left, not what this run already resolved.
+    dups = duplicates(conf, units)
+    res["duplicates"] = len(dups)
+    for rel in dups[:10]:
+        log(f"beefy-mover: on both an SSD and the HDD: {rel}")
     res["ssd_after"] = ssd_used / ssd_total
     res["duration_seconds"] = int(time.monotonic() - t0)
     rate = f", {res['moved_bytes'] / res['duration_seconds'] / 1e6:.0f} MB/s" if res["moved_bytes"] and res["duration_seconds"] and not conf.dry_run else ""
