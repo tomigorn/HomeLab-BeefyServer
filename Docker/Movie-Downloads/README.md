@@ -467,6 +467,8 @@ Torrent indexers (`scripts/torrent-indexers.sh`, idempotent, also the FlareSolve
 | 1337x, EZTV (Sonarr only), The Pirate Bay, Knaben | 40 | 5 | none | every title | 1337x/EZTV: FlareSolverr (Prowlarr tag `flaresolverr`, Cloudflare); others direct; 1337x on the mirror `https://1337x.st/` (`BASE_1337X` in `scripts/torrent-indexers.sh`): `1337x.to` answers the VPN exit with Cloudflare error 1006 (IP banned, 2026-11-03), the mirrors only with the challenge FlareSolverr solves |
 | same four, `<name> (old-rare)` | 40 | 1 | `old-rare` | only titles tagged `old-rare` (= on Any quality, [Old and rare titles](#old-and-rare-titles)) | same |
 
+- RSS (2026-12-18): the `(old-rare)` twins of 1337x and EZTV use the Prowlarr app profile **Search only**: their feed is the main copy's, and Radarr (30 min) and Sonarr (15 min) polling both copies at the same second hit 1337x's Cloudflare limit (HTTP 429, error 1015: Prowlarr paused it 1-20 min, the digest showed "1337x paused: too many searches" ×4 and "works again"). Searches still use both. Check `md.prowlarr-twin-rss`.
+
 - Owner 2026-10-26: 5 seeders for normal titles, 1 for old & rare (they may have one seeder). Usenet unchanged.
 - Radarr/Sonarr: a tagged indexer is used only for titles with a matching tag; untagged indexers for all. An old-rare title sees both copies (same results, the min-1 copy keeps the 1-seeder ones).
 - Prowlarr's sync (also "Sync App Indexers", forced) overwrites `minimumSeeders` in the apps but keeps app-side tags, and never pushes its own tags (tested 2026-10-26). So: seeders in Prowlarr (`appMinimumSeeders`), `old-rare` tag set app-side by the script after the sync. Change: `MINSEEDERS` / `RARE_MINSEEDERS` in the script, re-run it.
