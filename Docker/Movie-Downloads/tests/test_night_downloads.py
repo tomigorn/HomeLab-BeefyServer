@@ -164,7 +164,7 @@ class Fifo(unittest.TestCase):
         js = [job("boys1", 0, "Downloading", added=10), job("vox1", 1, added=20), job("vox2", 2, added=30), job("boys5", 3, added=40)]
         p = plan(MON_2205, slots=js, titles=titles)
         self.assertEqual([i.id for i in p.tv_order], ["boys1", "boys5", "vox1", "vox2"])
-        self.assertEqual((p.nzos, p.pause_nzos, p.pending), ([], [], 3))
+        self.assertEqual((p.nzos, p.pause_nzos, p.pending), (["boys5"], [], 2))
 
     def test_resume_order_after_a_0600_pause(self):
         ts = [tor("t1", 100, "stoppedDL", cat="radarr-night"), tor("t2", 200, cat="radarr-night"), tor("e1", 300), tor("e2", 400)]
@@ -215,7 +215,7 @@ class Rule(unittest.TestCase):
         js = [job("s1e2", 0, added=50), job("s1e1", 1, added=300)]
         p = plan(MON_2205, ts, js, titles=T_SHOW, positions=P_SHOW)
         self.assertEqual([i.id for i in p.tv_order], ["s1e1", "s1e2", "other"])
-        self.assertEqual((p.nzos, p.pause_hashes, p.pending), (["s1e1"], ["other"], 2))
+        self.assertEqual((p.nzos, p.pause_hashes, p.pending), (["s1e1", "s1e2"], ["other"], 1))
 
     def test_next_series_starts_when_the_current_has_nothing_left(self):
         p = plan(MON_2205, [tor("other", 100), tor("done", 10, "uploading")], titles=T_SHOW, positions=P_SHOW)
@@ -225,7 +225,7 @@ class Rule(unittest.TestCase):
         ts = [tor("m1", 100, cat="radarr-night"), tor("m2", 200, cat="radarr-night"), tor("other", 150)]
         js = [job("s1e1", 0, added=50), job("n1", 1, cat="movies-night"), job("s1e2", 2, added=60)]
         p = plan(MON_2205, ts, js, titles=T_SHOW, positions=P_SHOW)
-        self.assertEqual((sorted(p.hashes), p.nzos, p.pending), (["m1", "m2"], ["n1", "s1e1"], 2))
+        self.assertEqual((sorted(p.hashes), p.nzos, p.pending), (["m1", "m2"], ["n1", "s1e1", "s1e2"], 1))
 
     def test_running_tv_torrent_head_goes_to_the_top_of_the_qbit_queue(self):
         p = plan(MON_2205, [tor("s1e1", 10), tor("m1", 5, "downloading", cat="radarr-night")], titles=T_SHOW, positions=P_SHOW)
@@ -255,6 +255,41 @@ class Rule(unittest.TestCase):
         p = plan(TUE_0602, ts, titles=T_SHOW, positions=P_SHOW)
         self.assertEqual((p.hashes, sorted(p.pause_hashes), p.pending, sorted(p.waiting)), ([], ["m1", "s1e1"], 3, ["m1", "s1e1", "s1e2"]))
         self.assertEqual(p.top_hashes, [])
+
+
+class SabBatch(unittest.TestCase):
+    def test_current_series_sab_episodes_resume_together(self):
+        js = [job("s2e3", 0, added=70), job("s1e2", 1, added=60), job("s1e1", 2, added=50), job("other", 3, added=100)]
+        p = plan(MON_2205, slots=js, titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual((p.nzos, p.pause_nzos, p.pending), (["s1e1", "s1e2", "s2e3"], [], 1))
+
+    def test_batch_stops_at_a_torrent_of_the_series(self):
+        p = plan(MON_2205, [tor("s2", 80, name="Show.S02.1080p")], [job("s1e1", 0, added=50), job("s2e3", 1, added=70)], titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual((p.nzos, p.hashes, p.pending), (["s1e1"], [], 2))
+
+    def test_torrent_head_takes_no_sab_batch(self):
+        p = plan(MON_2205, [tor("s1e1", 10)], [job("s1e2", 0, added=60)], titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual((p.hashes, p.nzos, p.pending), (["s1e1"], [], 1))
+
+    def test_queued_batch_keeps_running_and_the_next_series_waits(self):
+        js = [job("s1e1", 0, "Downloading", added=50), job("s1e2", 1, "Queued", added=60), job("other", 2, added=90)]
+        p = plan(MON_2205, slots=js, titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual((p.nzos, p.pause_nzos, p.pending), ([], [], 1))
+
+    def test_batch_put_in_episode_order_in_the_sab_queue(self):
+        js = [job("s1e2", 0, added=10), job("n1", 1, cat="movies-night"), job("s1e1", 2, added=20)]
+        p = plan(MON_2205, slots=js, titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual(p.sab_moves, [("s1e2", "s1e1")])
+        ok = plan(MON_2205, slots=[job("s1e1", 0), job("n1", 1, cat="movies-night"), job("s1e2", 2)], titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual(ok.sab_moves, [])
+
+    def test_sab_moves_follow_sab_switch_semantics(self):
+        self.assertEqual(nd.sab_moves(["a", "b", "c"], [job("c", 0), job("x", 1), job("b", 2), job("a", 3)]), [("b", "a"), ("c", "b")])
+
+    def test_0600_pauses_the_queued_batch(self):
+        js = [job("s1e1", 0, "Downloading", timeleft="1:00:00", added=50), job("s1e2", 1, "Queued", added=60)]
+        p = plan(TUE_0602, slots=js, titles=T_SHOW, positions=P_SHOW)
+        self.assertEqual((p.pause_nzos, p.pending), (["s1e1", "s1e2"], 2))
 
 
 class Seedless(unittest.TestCase):
@@ -853,7 +888,7 @@ class Fake:
         return call
 
     def actions(self):
-        return [c for c in self.calls if (c[0] == "qbit" and c[1] != "/torrents/info") or (c[0] == "sab" and c[1].get("name"))]
+        return [c for c in self.calls if (c[0] == "qbit" and c[1] != "/torrents/info") or (c[0] == "sab" and (c[1].get("name") or c[1].get("mode") == "switch"))]
 
 
 class Run(unittest.TestCase):
@@ -968,6 +1003,13 @@ class Run(unittest.TestCase):
         f.qbit = lambda path, data=None: (_ for _ in ()).throw(nd.ApiError("409 queueing off")) if path == "/torrents/topPrio" else qbit(path, data)
         self.assertEqual(self.go(f, MON_2205), 0)
         self.assertEqual(json.loads(self.state.read_text())["pending"], 0)
+
+    def test_sab_batch_resumed_then_sorted_into_episode_order(self):
+        f = Fake([], [job("e2", 0, added=10), job("e1", 1, added=20)])
+        recs = [{"downloadId": "e1", "seriesId": 9, "episode": {"seasonNumber": 1, "episodeNumber": 1}}, {"downloadId": "e2", "seriesId": 9, "episode": {"seasonNumber": 1, "episodeNumber": 2}}]
+        f.arr = lambda app: (lambda path: {"records": recs if app == "sonarr" else []} if path.startswith("/queue") else [])
+        self.assertEqual(self.go(f, MON_2205), 0)
+        self.assertEqual(f.actions(), [("sab", {"mode": "queue", "name": "resume", "value": "e1"}), ("sab", {"mode": "queue", "name": "resume", "value": "e2"}), ("sab", {"mode": "switch", "value": "e2", "value2": "e1"})])
 
     def test_sonarr_queue_asks_for_the_episodes(self):
         f = Fake([])
