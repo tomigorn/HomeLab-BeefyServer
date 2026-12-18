@@ -62,6 +62,7 @@ of the time.
 | I/O class | best-effort 7 (since 2026-12-18; idle before) |
 | Fixes 2026-12-17 | EPERM on every new HDD dir since 2026-10-28 (`clone_dirs` chmod 2775 under `RestrictSUIDSGID`): each title failed once per new dir, 17 failures, 0 moved the last 3 nights, 20 HDD dirs left 2755 (repaired to the SSD's 2775). 04:01–04:52 overrun: the whole-title estimate (1.5 × size / 200 MiB/s) vs 23 MB/s real (HDD 80 % busy with imports that spilled onto it, mover at idle I/O) and the lock held for the whole title |
 | Mover speed 2026-12-18 | see the table below |
+| Duplicates | `beefy_mover_duplicates` = videos at the same path on an SSD and the HDD, counted again after the moves (a move overwrites the HDD copy with the verified one and deletes the SSD copy); the log names up to 10 (`on both an SSD and the HDD: …`). Before 2026-12-18 it was counted before the moves only: the catch-up run resolved the one duplicate but the metric kept saying 1 until the next run |
 | Output | `journalctl -u beefy-mover` (summary: titles moved = completed + in progress, files, bytes, MB/s); `/var/lib/beefy-mover/mover.prom` (fastpi alerts + morning digest): `moved_titles` (any file moved), `completed_titles`, `partial_titles` (stopped between files, rest next night), `moved_files`, `moved_bytes` (real bytes, also of partly moved titles), `duration_seconds`; `/var/lib/beefy-mover/smart-cycles.log` (HDD Start_Stop / Power_Cycle per night, to compare spin-ups per boot) |
 
 ```bash

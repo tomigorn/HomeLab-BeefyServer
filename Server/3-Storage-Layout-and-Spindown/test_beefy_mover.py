@@ -408,6 +408,23 @@ class Run(Tree):
         res, _ = self.go(s)
         self.assertEqual((res["duplicates"], res["staging_orphans"], res["hdd_overflow_files"]), (1, 2, 2))
 
+    def test_duplicates_are_counted_after_the_moves_and_named_in_the_log(self):
+        self.file("media/movies/M0/M0.mkv", branch=self.cold)
+        self.file("media/movies/M4/M4.mkv", branch=self.cold)
+        s = Stub(self, 1000, 750)
+        orig = s.tier_move
+
+        def move_and_delete_source(rel, branch):
+            rc, out = orig(rel, branch)
+            for f in (branch / rel).rglob("*.mkv"):
+                f.unlink()
+            return rc, out
+        s.tier_move = move_and_delete_source
+        res, logs = self.go(s)
+        self.assertIn("media/movies/M0", s.moved)
+        self.assertEqual(res["duplicates"], 1)
+        self.assertTrue(any("media/movies/M4/M4.mkv" in l and "both" in l for l in logs), logs)
+
     def test_plan_lists_titles_with_last_played_and_added_even_below_start(self):
         self.snap.played["media/movies/M0"] = ago(60)
         s = Stub(self, 1000, 100)
