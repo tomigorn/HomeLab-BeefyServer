@@ -45,6 +45,8 @@ DISK_TEXT = {
 }
 NOTE = {"en": "When a limited indexer is used up, requests may wait until it resets; the other indexers keep searching. Searches made by hand on the indexer websites are not counted.",
         "de": "Ist ein begrenzter Indexer aufgebraucht, warten Anfragen eventuell, bis er zurückgesetzt wird; die anderen Indexer suchen weiter. Von Hand auf den Indexer-Websites gemachte Suchen werden nicht gezählt."}
+# The NVMe root filesystem (SABnzbd temporary download folder): beefy_nvme_* in storage.prom for BeefyNvmeLow.
+NVME_PATH = "/srv/scratch/sabnzbd"
 PROM = pathlib.Path.home() / ".local/state/indexer-bar/storage.prom"
 SUB_STATE = pathlib.Path.home() / ".local/state/indexer-bar/subtitle-searches.json"
 ACCOUNT_STATE = pathlib.Path.home() / ".local/state/indexer-bar/subtitle-accounts.json"
@@ -428,10 +430,20 @@ def bar_disk(d):
     return out
 
 
-def storage_prom(disks, now):
+def nvme(statvfs=os.statvfs):
+    try:
+        st = statvfs(NVME_PATH)
+    except OSError:
+        return None
+    return st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+
+
+def storage_prom(disks, now, nvme_figures=None):
     lines = []
     for metric, key in (("size", "total"), ("avail", "free")):
         lines += [f'beefy_storage_{metric}_bytes{{branch="{d["id"]}"}} {d[key]}' for d in disks]
+    if nvme_figures:
+        lines += [f"beefy_nvme_size_bytes {nvme_figures[0]}", f"beefy_nvme_avail_bytes {nvme_figures[1]}"]
     lines.append(f"beefy_storage_updated_timestamp_seconds {int(now.timestamp())}")
     return "\n".join(lines) + "\n"
 
@@ -557,7 +569,7 @@ def run(cfg, api, out, now, disks=DISKS, statvfs=os.statvfs, prom=None, bazarr=N
     write(out, data)
     if prom and disk_rows:
         pathlib.Path(prom).parent.mkdir(parents=True, exist_ok=True)
-        write(prom, storage_prom(disk_rows, now))
+        write(prom, storage_prom(disk_rows, now, nvme(statvfs)))
     return data
 
 
