@@ -39,7 +39,7 @@ ACTIONS = {
 }
 INDEXER_CHECKS = {"IndexerStatusCheck", "IndexerLongTermStatusCheck"}
 EXPECTED = {"treasure maps": re.compile(r"429|limit|quota|too many", re.I), "the pirate bay": re.compile(r"no results", re.I)}
-Alert = namedtuple("Alert", "key condition text title not_upgrade", defaults=("", False))
+Alert = namedtuple("Alert", "key condition text title not_upgrade why", defaults=("", False, ""))
 TZ = "Europe/Zurich"
 GUARD_DIGEST = {"removed", "marked-failed"}
 SUBTITLE_DIGEST = {"subtitle_repaired", "subtitle_suspect", "subtitle_forced_synced", "subtitle_forced_unverified", "burnin_hit"}
@@ -56,11 +56,17 @@ FAKE_NAME_EXT = {".exe", ".scr", ".lnk", ".msi", ".bat", ".cmd", ".pif", ".vbs",
 VIDEO_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts", ".wmv", ".mov", ".webm", ".mpg", ".mpeg", ".vob", ".iso", ".flv"}
 YEAR_RULE = HERE / "guard-year.jq"
 DELETE = {"removeFromClient": "true", "blocklist": "true", "skipRedownload": "false"}
+# orphans: nothing to blocklist or search; superseded: the manual page's Delete download (blocklist, no search)
+FLAGS = {"orphan_removed": {"removeFromClient": "true", "blocklist": "false", "skipRedownload": "true"},
+         "superseded_removed": {"removeFromClient": "true", "blocklist": "true", "skipRedownload": "true"}}
+DONE_TEXT = {"orphan_removed": "client entry removed, no blocklist, no search", "superseded_removed": "download deleted and blocklisted, library file kept, no search"}
 YEAR_SLACK = 1
 DIGEST_HOURS, DIGEST_MAX, SENDS_MAX, TITLE_MAX = 48, 40, 1000, 80
 TEST_FILM = {"tmdbId": 653, "title": "Nosferatu", "year": 1922, "tag": "keep-test"}
 NOT_UPGRADE = re.compile(r"not (a custom format )?an? upgrade|not a custom format upgrade|existing (episode|movie) file", re.I)
 MANUAL_PAGE = "https://requests.holy-grail.ch/manual"
+SAMPLE_FILE = re.compile(r"\bsample\b", re.I)
+GROUP_MAX = 10
 
 
 class ApiError(Exception):
@@ -78,6 +84,7 @@ class Config:
     data_root: str = "/srv/video"
     indexer_page_hours: int = 24
     not_upgrade_hours: int = 24
+    delete_superseded: bool = False
 
 
 def in_quiet_hours(now, cfg):
@@ -179,10 +186,27 @@ def label(app, rec):
     return name
 
 
+def status_messages(rec):
+    """The record's status messages; a sample file's group is left out when another file has messages (a sample is never imported, it must not hide the real reason)."""
+    groups = [(str(sm.get("title") or ""), [m for m in sm.get("messages") or [] if m]) for sm in rec.get("statusMessages") or []]
+    real = [ms for t, ms in groups if ms and not SAMPLE_FILE.search(t)]
+    return [m for t, ms in groups for m in ms if not real or not SAMPLE_FILE.search(t)]
+
+
 def not_upgrade_only(recs):
     """Every record of the download is held back only as "not an upgrade" over the library file: the manual page's Delete download handles it."""
-    msgs = [m for r in recs for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m]
+    msgs = [m for r in recs for m in status_messages(r)]
     return bool(msgs) and all(NOT_UPGRADE.search(m) for m in msgs)
+
+
+def why_line(rec, not_upgrade):
+    """One line: why the download needs a hand."""
+    if rec.get("autoImport"):
+        return f"🤖 auto-import refused: {rec['autoImport']}"
+    if not_upgrade:
+        return "not an upgrade, the library has it: Delete download"
+    msg = next(iter(status_messages(rec)), None) or rec.get("errorMessage") or rec.get("trackedDownloadState") or rec.get("status") or "unknown"
+    return msg if len(msg) <= 120 else msg[:119] + "…"
 
 
 def message(app, rec, condition, since, now, not_upgrade=False):
@@ -212,8 +236,8 @@ def link(app, page):
 def blocked_group_message(app, alerts):
     app_name = app.capitalize()
     lines = [f"🟠 <b>{app_name}: {len(alerts)} downloads blocked in the queue</b>"]
-    lines += [f"• {html.escape(a.title)}" for a in alerts[:3]]
-    if len(alerts) > 3:
+    lines += [f"• {html.escape(a.title)}: {html.escape(a.why, quote=False)}" if a.why else f"• {html.escape(a.title)}" for a in alerts[:GROUP_MAX]]
+    if len(alerts) > GROUP_MAX:
         lines.append(f"• … {len(alerts)} in total")
     if all(a.not_upgrade for a in alerts):
         lines.append("<blockquote expandable>👉 The library already has them: Manual interaction → Delete download</blockquote>")
@@ -267,7 +291,7 @@ def evaluate(app, records, state, now, cfg):
             if d and cond not in st["alerted"]:
                 st["alerted"].append(cond)
                 nu = cond == "blocked" and dl in slow
-                alerts.append(Alert(key, cond, message(app, rec, cond, since[cond], now, nu), label(app, rec), nu))
+                alerts.append(Alert(key, cond, message(app, rec, cond, since[cond], now, nu), label(app, rec), nu, why_line(rec, nu)))
         keep[key] = st
     return alerts, {k: v for k, v in state.items() if not k.startswith(app + ":")} | keep
 
@@ -829,18 +853,62 @@ def wrong_year(app, api, recs):
     return None if year_fits(facts) else f"release year {facts['got']}, not {facts['year']}"
 
 
+def orphan_reason(recs, cfg):
+    """A finished download no title knows whose folder is gone (the pool mounted): nothing can ever be imported from it."""
+    rec = recs[0]
+    if rec.get("status") != "completed" or rec.get("trackedDownloadState") not in BLOCKED_STATES:
+        return None
+    if any(r.get("movieId") or r.get("seriesId") or r.get("movie") or r.get("series") for r in recs):
+        return None
+    out = str(rec.get("outputPath") or "").rstrip("/")
+    root = pathlib.Path(cfg.data_root)
+    if not out.startswith("/data/") or not (root / "media").is_dir():
+        return None
+    return None if (root / out[len("/data/"):]).exists() else f"no title and its folder {out} is gone"
+
+
+def history_of(app, api, rec):
+    if app == "radarr":
+        return api("GET", "/history/movie", {"movieId": rec.get("movieId")}) or []
+    return (api("GET", "/history", {"episodeId": rec.get("episodeId"), "pageSize": 1000}) or {}).get("records") or []
+
+
+def superseded_reason(app, api, recs, cfg):
+    """Not an upgrade, every title in the library, and each got another download imported after this one was grabbed (a later grab overtook it)."""
+    if not cfg.delete_superseded or not not_upgrade_only(recs) or any(r.get("status") != "completed" for r in recs):
+        return None
+    if not all(((r.get("movie") if app == "radarr" else r.get("episode")) or {}).get("hasFile") for r in recs):
+        return None
+    dl = recs[0].get("downloadId")
+    grabs = [h.get("date") or "" for h in (api("GET", "/history", {"downloadId": dl, "pageSize": 1000}) or {}).get("records") or [] if h.get("eventType") == "grabbed"]
+    if not grabs:
+        return None
+    grabbed = max(grabs)
+    items = {(r.get("movieId") if app == "radarr" else r.get("episodeId")): r for r in recs}
+    for r in items.values():
+        if not any(h.get("eventType") == "downloadFolderImported" and h.get("downloadId") != dl and (h.get("date") or "") > grabbed for h in history_of(app, api, r)):
+            return None
+    return "not an upgrade, a later download of the same title was imported after this one was grabbed"
+
+
 def removal(app, api, recs, cfg):
-    """(digest kind, reason) when the download is to be removed and blocklisted, else None."""
+    """(digest kind, reason) when the download is to be removed, else None."""
     why = fake_reason(recs, cfg)
     if why:
         return "malware_removed", why
+    why = orphan_reason(recs, cfg)
+    if why:
+        return "orphan_removed", why
     why = wrong_year(app, api, recs)
-    return ("guard_removed", why) if why else None
+    if why:
+        return "guard_removed", why
+    why = superseded_reason(app, api, recs, cfg)
+    return ("superseded_removed", why) if why else None
 
 
 def removal_failed_text(app, kind, recs, why, err):
     app_name = app.capitalize()
-    head = "Fake download" if kind == "malware_removed" else "Wrong-film backstop"
+    head = {"malware_removed": "Fake download", "orphan_removed": "Download without a title", "superseded_removed": "Superseded download"}.get(kind, "Wrong-film backstop")
     return "\n".join([f"🔴 <b>{head}: {app_name}</b>", "", f"• 🎬 {html.escape(label(app, recs[0]))}", f"• Release: <code>{html.escape(recs[0].get('title') or '')}</code>",
                       f"• Why: {html.escape(why)}", "• Result: could not be removed: check by hand",
                       f"<blockquote expandable>{html.escape(err)}\n{app_name} → Activity → Queue</blockquote>"])
@@ -868,7 +936,7 @@ def removals(app, api, records, state, out, now, cfg):
         kind, why = found
         handled.add(dl)
         try:
-            api("DELETE", f"/queue/{recs[0]['id']}", DELETE)
+            api("DELETE", f"/queue/{recs[0]['id']}", FLAGS.get(kind, DELETE))
         except ApiError as e:
             print(f"{kind}: removal failed, retried next run: {name}: {why}: {e}", file=sys.stderr)
             rc = 1
@@ -880,7 +948,7 @@ def removals(app, api, records, state, out, now, cfg):
             continue
         state[f"removed:{app}:{dl}"] = now
         state.pop(f"removefail:{app}:{dl}", None)
-        print(f"{kind}: {name}: {why}: removed, blocklisted, searching again")
+        print(f"{kind}: {name}: {why}: {DONE_TEXT.get(kind, 'removed, blocklisted, searching again')}")
         out.digest(kind, app, name)
     return handled, rc
 
@@ -1045,7 +1113,8 @@ def main():
     apps = {app: client(app, os.environ.get(f"QW_{app.upper()}_CONFIG", f"/srv/appdata/{app}/config.xml")) for app in APPS}
     dirs = os.environ.get("QW_EVENTS", DEFAULT_EVENTS).split(":")
     cfg = Config(int(os.environ.get("QW_BLOCKED_MIN", 30)), int(os.environ.get("QW_STALL_HOURS", 6)), auto_import=os.environ.get("QW_AUTO_IMPORT", "1") != "0",
-                 data_root=os.environ.get("QW_DATA_ROOT", "/srv/video"), indexer_page_hours=int(os.environ.get("QW_INDEXER_PAGE_HOURS", 24)))
+                 data_root=os.environ.get("QW_DATA_ROOT", "/srv/video"), indexer_page_hours=int(os.environ.get("QW_INDEXER_PAGE_HOURS", 24)),
+                 delete_superseded=os.environ.get("QW_DELETE_SUPERSEDED", "0") == "1")
     if sys.argv[1:] == ["--dry-run"]:
         try:
             print("\n".join(dry_run(apps, cfg, clients_finished())))

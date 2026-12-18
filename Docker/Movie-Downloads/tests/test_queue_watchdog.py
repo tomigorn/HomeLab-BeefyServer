@@ -786,7 +786,7 @@ class BlockedGrouping(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         lines = self.sent[0].splitlines()
         self.assertEqual(lines[0], "🟠 <b>Sonarr: 5 downloads blocked in the queue</b>")
-        self.assertEqual([l for l in lines if l.startswith("• ")], ["• Show (2019) S01E01", "• Show (2019) S01E02", "• Show (2019) S01E03", "• … 5 in total"])
+        self.assertEqual([l for l in lines if l.startswith("• ")], [f"• Show (2019) S01E0{i}: importBlocked" for i in range(1, 6)])
         self.assertEqual(lines[-1], "🔗 https://sonarr.holy-grail.ch/activity/queue")
         self.assertEqual([l.split(" ", 3)[1:3] for l in sends(self.dir)].count(["blocked", "sent"]), 5)
         self.go({"sonarr": fake(recs)}, T0 + 46 * MIN)
@@ -1863,6 +1863,182 @@ class TestFilm(unittest.TestCase):
 
     def test_main_runs_the_check(self):
         self.assertIn("film=test_film", (ROOT / "scripts" / "queue-watchdog.py").read_text())
+
+
+SAMPLE_GROUPS = [{"title": "One or more episodes expected in this release were not imported or missing from the release", "messages": []},
+                 {"title": "anihls-psy.s01e13.1080p.bluray-sample.mkv", "messages": ["Sample", NOT_UP]},
+                 {"title": "anihls-psy.s01e13.1080p.bluray.mkv", "messages": [NOT_UP]}]
+
+
+class SampleBeside(unittest.TestCase):
+    """Psycho-Pass S01E13-E21 ANiHLS (2026-12-18): the sample file's "Sample" message made a not-an-upgrade download look like a real block."""
+
+    def test_a_sample_file_does_not_hide_not_an_upgrade(self):
+        rec = dict(EP, status="completed", trackedDownloadState="importBlocked", statusMessages=SAMPLE_GROUPS)
+        self.assertTrue(qw.not_upgrade_only([rec]))
+
+    def test_a_main_file_taken_for_a_sample_is_no_not_an_upgrade(self):
+        rec = dict(EP, status="completed", trackedDownloadState="importBlocked", statusMessages=[{"title": "Show.S02E03.mkv", "messages": ["Sample"]}])
+        self.assertFalse(qw.not_upgrade_only([rec]))
+
+
+def orphan_rec(out="/data/usenet/complete/movies/RingThing-compare-The.Ring.Thing.German.2004.DVDRIP.XVID-G", **kw):
+    r = {"id": 1289087005, "downloadId": "dccba07e", "title": out.rsplit("/", 1)[1], "status": "completed", "trackedDownloadStatus": "warning",
+         "trackedDownloadState": "importBlocked", "sizeleft": 0, "outputPath": out,
+         "statusMessages": [{"title": "x", "messages": ["Movie title mismatch, automatic import is not possible. Manual Import required."]}]}
+    return r | kw
+
+
+KEEP_QUERY = {"removeFromClient": "true", "blocklist": "false", "skipRedownload": "true"}
+
+
+class Orphans(Fakes):
+    """A finished download no title knows (movieId/seriesId none) whose folder is gone holds nothing to import: its client entry is removed, no blocklist, no search (RingThing-compare, 2026-12-18)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.dir / "video"
+        (self.root / "media").mkdir(parents=True)
+
+    def run_one(self, rec, **cfg):
+        api = self.api([rec])
+        rc = self.go({"radarr": api}, T0, data_root=str(self.root), **cfg)
+        return rc, self.deletes
+
+    def test_unknown_download_without_folder_is_removed_without_blocklist(self):
+        rc, deletes = self.run_one(orphan_rec())
+        self.assertEqual((rc, deletes), (0, [("/queue/1289087005", KEEP_QUERY)]))
+        self.assertEqual([e["kind"] for e in digest(self.dir)], ["orphan_removed"])
+        self.assertEqual(self.sent, [])
+
+    def test_folder_still_there_is_kept(self):
+        rec = orphan_rec()
+        (self.root / "usenet/complete/movies" / rec["title"]).mkdir(parents=True)
+        self.assertEqual(self.run_one(rec)[1], [])
+
+    def test_pool_not_mounted_is_kept(self):
+        (self.root / "media").rmdir()
+        self.assertEqual(self.run_one(orphan_rec())[1], [])
+
+    def test_a_known_movie_is_kept(self):
+        self.assertEqual(self.run_one(orphan_rec(movieId=7, movie={"title": "The Ring Thing", "year": 2004}))[1], [])
+
+    def test_a_running_download_is_kept(self):
+        self.assertEqual(self.run_one(orphan_rec(status="downloading", trackedDownloadState="downloading"))[1], [])
+
+    def test_a_path_outside_the_data_root_is_kept(self):
+        self.assertEqual(self.run_one(orphan_rec(out="/downloads/movies/X"))[1], [])
+
+
+class FakeSuperseded:
+    """Radarr / Sonarr with one not-an-upgrade download and the title's history."""
+
+    def __init__(self, app, queue, history, by_dl):
+        self.app, self.queue, self.history, self.by_dl = app, queue, history, by_dl
+        self.deletes = []
+
+    def __call__(self, method, path, query=None, body=None):
+        if method == "DELETE":
+            self.deletes.append((path, dict(query or {})))
+            return None
+        if path == "/queue":
+            return {"totalRecords": len(self.queue), "records": list(self.queue)}
+        if path in ("/health", "/indexerstatus", "/indexer"):
+            return []
+        if path == "/history" and "downloadId" in query:
+            return {"records": self.by_dl.get(query["downloadId"], [])}
+        if path == "/history/movie":
+            return self.history.get(int(query["movieId"]), [])
+        if path == "/history" and "episodeId" in query:
+            return {"records": self.history.get(int(query["episodeId"]), [])}
+        raise AssertionError((method, path, query))
+
+
+NOT_UP_FILM = "Not a Custom Format upgrade for existing movie file(s). New: [Extra audio: Italian] (20000001) do not improve on Existing: [DD+, German DL] (22001750)"
+DEL_DOWNLOAD = {"removeFromClient": "true", "blocklist": "true", "skipRedownload": "true"}
+
+
+def clayface(has_file=True):
+    return {"id": 490752570, "downloadId": "505B40", "title": "Clayface.2026.iTA-ENG.WEBDL.2160p.HEVC.HDR.x265-CYBER.mkv", "status": "completed",
+            "trackedDownloadStatus": "warning", "trackedDownloadState": "importPending", "sizeleft": 0, "movieId": 40,
+            "movie": {"title": "Clayface", "year": 2026, "hasFile": has_file}, "statusMessages": [{"title": "Clayface", "messages": [NOT_UP_FILM]}]}
+
+
+def ev(kind, dl, date):
+    return {"eventType": kind, "downloadId": dl, "date": date}
+
+
+class Superseded(Harness):
+    """A not-an-upgrade download whose title got a later grab imported after it was grabbed (Clayface CYBER torrent 2026-12-08, Psycho-Pass ANiHLS 2026-12-15): Delete download by itself, only with QW_DELETE_SUPERSEDED=1."""
+
+    GRAB = [ev("grabbed", "505B40", "2026-12-08T00:18:00Z")]
+    LATER = {40: [ev("grabbed", "505B40", "2026-12-08T00:18:00Z"), ev("grabbed", "XEBEC", "2026-12-08T06:34:00Z"), ev("downloadFolderImported", "XEBEC", "2026-12-08T21:08:00Z")]}
+
+    def test_off_by_default(self):
+        api = FakeSuperseded("radarr", [clayface()], self.LATER, {"505B40": self.GRAB})
+        self.go({"radarr": api}, T0)
+        self.assertEqual(api.deletes, [])
+
+    def test_later_import_deletes_the_download_once(self):
+        api = FakeSuperseded("radarr", [clayface()], self.LATER, {"505B40": self.GRAB})
+        self.assertEqual(self.go({"radarr": api}, T0, delete_superseded=True), 0)
+        self.assertEqual(api.deletes, [("/queue/490752570", DEL_DOWNLOAD)])
+        self.assertEqual([e["kind"] for e in digest(self.dir)], ["superseded_removed"])
+        self.assertEqual(self.sent, [])
+
+    def test_library_file_from_before_the_grab_is_no_proof(self):
+        before = {40: [ev("downloadFolderImported", "OLD", "2026-10-25T23:33:00Z"), ev("grabbed", "505B40", "2026-12-08T00:18:00Z")]}
+        api = FakeSuperseded("radarr", [clayface()], before, {"505B40": self.GRAB})
+        self.go({"radarr": api}, T0, delete_superseded=True)
+        self.assertEqual(api.deletes, [])
+
+    def test_no_library_file_is_kept(self):
+        api = FakeSuperseded("radarr", [clayface(has_file=False)], self.LATER, {"505B40": self.GRAB})
+        self.go({"radarr": api}, T0, delete_superseded=True)
+        self.assertEqual(api.deletes, [])
+
+    def test_other_reasons_are_kept(self):
+        rec = clayface()
+        rec["statusMessages"] = [{"title": "x", "messages": [NOT_UP_FILM, "No files found are eligible for import"]}]
+        api = FakeSuperseded("radarr", [rec], self.LATER, {"505B40": self.GRAB})
+        self.go({"radarr": api}, T0, delete_superseded=True)
+        self.assertEqual(api.deletes, [])
+
+    def test_sonarr_needs_the_proof_for_every_episode(self):
+        def ep(i, eid):
+            return dict(EP, id=900 + i, downloadId="ANI", status="completed", trackedDownloadState="importBlocked", trackedDownloadStatus="warning", episodeId=eid,
+                        episode={"id": eid, "seasonNumber": 1, "episodeNumber": i, "hasFile": True}, statusMessages=SAMPLE_GROUPS)
+        grab = {"ANI": [ev("grabbed", "ANI", "2026-12-15T17:01:00Z")]}
+        later = [ev("downloadFolderImported", "BD10", "2026-12-17T22:36:00Z")]
+        api = FakeSuperseded("sonarr", [ep(13, 4560), ep(14, 4561)], {4560: later, 4561: []}, grab)
+        self.go({"sonarr": api}, T0, delete_superseded=True)
+        self.assertEqual(api.deletes, [])
+        api = FakeSuperseded("sonarr", [ep(13, 4560), ep(14, 4561)], {4560: later, 4561: later}, grab)
+        self.go({"sonarr": api}, T0, delete_superseded=True)
+        self.assertEqual(api.deletes, [("/queue/913", DEL_DOWNLOAD)])
+
+    def test_main_reads_the_switch(self):
+        self.assertIn('QW_DELETE_SUPERSEDED', (ROOT / "scripts" / "queue-watchdog.py").read_text())
+
+
+class Reasons(unittest.TestCase):
+    """The blocked summary names each download with a one-line reason, up to 10."""
+
+    def test_each_line_has_its_reason(self):
+        recs = [dict(EP, id=100 + i, downloadId=f"r{i}", status="completed", trackedDownloadState="importBlocked", trackedDownloadStatus="warning",
+                     episode={"seasonNumber": 1, "episodeNumber": i + 1}, statusMessages=[{"title": "x", "messages": [f"Reason number {i}"]}]) for i in range(12)]
+        recs[0]["autoImport"] = 'release title "Psycho-Pass 1" is not the series title'
+        recs[1]["statusMessages"] = SAMPLE_GROUPS
+        state = {}
+        alerts, _ = qw.evaluate("sonarr", recs, state, T0, qw.Config(blocked_min=0, not_upgrade_hours=0))
+        alerts, _ = qw.evaluate("sonarr", recs, _, T0 + MIN, qw.Config(blocked_min=0, not_upgrade_hours=0))
+        text = qw.blocked_group_message("sonarr", [a for a in alerts if a.condition == "blocked"])
+        items = [l for l in text.splitlines() if l.startswith("• ")]
+        self.assertEqual(items[0], '• Show (2019) S01E01: 🤖 auto-import refused: release title "Psycho-Pass 1" is not the series title')
+        self.assertEqual(items[1], "• Show (2019) S01E02: not an upgrade, the library has it: Delete download")
+        self.assertEqual(items[2], "• Show (2019) S01E03: Reason number 2")
+        self.assertEqual(items[10], "• … 12 in total")
+        self.assertEqual(len(items), 11)
 
 
 if __name__ == "__main__":

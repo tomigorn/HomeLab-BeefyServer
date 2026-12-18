@@ -99,6 +99,14 @@ if want sonarr; then
   check md.sonarr-id-parse '^The Boys 2024 4$' "$(md_arr sonarr 8989 '/api/v3/parse?title=The.Boys.2024.S04.2160p.AMZN.WEB-DL-GRP' | jq -r '.parsedEpisodeInfo | "\(.seriesTitleInfo.titleWithoutYear) \(.seriesTitleInfo.year) \(.seasonNumber)"' 2>&1)"
   check md.sonarr-id-import '^id-match auto-import: [0-9]+ candidate\(s\), [0-9]+ importable$' "$(python3 "$MD_DIR/scripts/queue-watchdog.py" --dry-run 2>&1 | tail -1)"
   check md.partial-pack-clients '^SABnzbd: not in the history \| qBittorrent: torrent not found$' "$(python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("qw", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); f = m.clients_finished(); print(f({"downloadId": "none", "protocol": "usenet"}), "|", f({"downloadId": "0" * 40, "protocol": "torrent"}))' "$MD_DIR/scripts/queue-watchdog.py" 2>&1)"
+  # superseded downloads (README "Removals"): the import history carries the download id, per movie and per episode
+  check md.superseded-history '^radarr True sonarr True$' "$(python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("qw", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+out = []
+for app, key in (("radarr", "movieId"), ("sonarr", "episodeId")):
+    api = m.client(app, f"/srv/appdata/{app}/config.xml")
+    ev = ((api("GET", "/history", {"eventType": 3, "pageSize": 1}) or {}).get("records") or [{}])[0]
+    out += [app, str(bool(ev.get("downloadId")) and any(h.get("eventType") == "downloadFolderImported" and h.get("downloadId") == ev["downloadId"] for h in m.history_of(app, api, {key: ev.get(key)})))]
+print(*out)' "$MD_DIR/scripts/queue-watchdog.py" 2>&1)"
 fi
 if want radarr sonarr recyclarr; then
   check md.scoring 'all checks passed' "$(python3 "$MD_DIR/scripts/scoring-check.py" 2>&1 | tail -1)"
