@@ -435,6 +435,46 @@ class Run(Tree):
         self.assertTrue(any(l.startswith("  skip") and "M4" in l and "added in the last 30 days" in l for l in lines))
 
 
+class NightSlot(Tree):
+    """Extra run while beefy is awake for the night downloads: only from NIGHT_SLOT_START_PCT, ends at NIGHT_SLOT_DEADLINE."""
+    NIGHT = dt.datetime(2026, 10, 29, 0, 35, tzinfo=TZ)
+
+    def setUp(self):
+        super().setUp()
+        for i, age in enumerate(Run.AGES):
+            self.file(f"media/movies/M{i}/M{i}.mkv", size=100, age_days=age)
+        self.snap = snap({}, {f"media/movies/M{i}": ago(a) for i, a in enumerate(Run.AGES)}, {f"media/movies/M{i}/M{i}.mkv" for i in range(5)})
+
+    def test_defaults(self):
+        c = bm.night_slot(self.conf())
+        self.assertEqual((c.start, c.deadline, c.deadline_full), (0.75, "03:45", "03:45"))
+
+    def test_uses_its_own_start_and_deadline(self):
+        c = bm.night_slot(self.conf(NIGHT_SLOT_START_PCT=78, NIGHT_SLOT_DEADLINE="03:30"))
+        self.assertEqual(c.start, 0.78)
+        self.assertEqual(bm.deadline_at(c, self.NIGHT, 0.9), dt.datetime(2026, 10, 29, 3, 30, tzinfo=TZ))
+        self.assertEqual(bm.deadline_at(c, self.NIGHT, 0.7), dt.datetime(2026, 10, 29, 3, 30, tzinfo=TZ))
+
+    def test_below_its_start_it_is_skipped_quietly(self):
+        c = bm.night_slot(self.conf())
+        self.assertTrue(bm.quiet_skip(c, Stub(self, 1000, 749).statvfs, self.NIGHT))
+        self.assertFalse(bm.quiet_skip(c, Stub(self, 1000, 750).statvfs, self.NIGHT))
+
+    def test_after_its_deadline_it_is_skipped_quietly(self):
+        c = bm.night_slot(self.conf())
+        self.assertTrue(bm.quiet_skip(c, Stub(self, 1000, 900).statvfs, dt.datetime(2026, 10, 29, 3, 45, tzinfo=TZ)))
+
+    def test_moves_until_the_target_before_its_deadline(self):
+        s = Stub(self, 1000, 780)
+        logs = []
+        res = bm.run(bm.night_slot(self.conf()), now=self.NIGHT, statvfs=s.statvfs, tier_move=s.tier_move, is_open=lambda p: False, snap=self.snap, log=logs.append)
+        self.assertEqual(s.moved, ["media/movies/M0", "media/movies/M1"])
+        s = Stub(self, 1000, 780)
+        res = bm.run(bm.night_slot(self.conf()), now=dt.datetime(2026, 10, 29, 3, 46, tzinfo=TZ), statvfs=s.statvfs, tier_move=s.tier_move, is_open=lambda p: False, snap=self.snap, log=logs.append)
+        self.assertEqual(s.moved, [])
+        self.assertTrue(any("time limit 03:45" in l for l in logs), logs)
+
+
 class TwoSsds(Tree):
     def test_a_title_split_over_both_ssds_moves_from_both_and_usage_is_summed(self):
         hot2 = self.tmp / "hot2"

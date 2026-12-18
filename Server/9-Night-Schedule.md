@@ -45,6 +45,7 @@ fastpi pulls from beefy at 04:02-04:20 (never wakes it: `fetch_nowake`).
 | 22:16-01:50 | Embedded track cleanup (`Docker/Movie-Downloads/README.md` "Embedded tracks"): **timer off until the owner arms it**; removes embedded audio/subtitle tracks outside the wanted languages, one SSD file at a time, at most 40 a night, no file whose estimate ends after 01:50; waits for a running PGS run (OCR first), skipped while upscale runs, lowest priority, holds beefy awake while it runs; runs only when beefy is awake at 22:16 |
 | 22:20 | Jellyfin popular lists and region rows (only when beefy is awake; Netflix publishes on Tuesday evening) |
 | 23:30 | original-audio sweep (`original-audio.timer`; only when beefy is awake, a night asleep is skipped, new imports are handled live by `original-audio-import.path`): holds the media lock for its whole run (11-17 min), so it sits outside 04:00-06:00 where it blocked the mover (2026-12-18); after the 22:10 upscale start and 22:16 track cleanup, before chapters 01:55 |
+| 00:35-03:45 | mover night slot (`beefy-mover-night.timer`; only while beefy is awake, only from 75 % SSD, no file ending after 03:45; storage doc §5 "Night slot") |
 | boot, every 2 min | `night-downloads.timer`: low tariff (22:00-06:00, all Sunday): one night download per client at a time, FIFO; after 06:00 (not Sunday) pauses night items still downloading unless ETA < 15 min, they resume the next night |
 
 Details: `Docker/Movie-Downloads/README.md` "Can wait: downloads at night".
