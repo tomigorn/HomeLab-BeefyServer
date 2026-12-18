@@ -360,6 +360,15 @@ class Storage(unittest.TestCase):
         self.assertTrue(text.endswith("beefy_storage_updated_timestamp_seconds 1793016000\n"))
         self.assertNotIn("/hot", text)
 
+    def test_prom_has_the_nvme_scratch_figures(self):
+        st = fake_statvfs({"/hot": FakeStat(8 * TIB, 5 * TIB), "/cold": FakeStat(28 * TIB, 27 * TIB), iu.NVME_PATH: FakeStat(900 * 2**30, 600 * 2**30)})
+        text = iu.storage_prom(iu.storage(DISKS, st), utc(2026, 10, 26, 12, 0), iu.nvme(st))
+        self.assertIn(f"beefy_nvme_size_bytes {900 * 2**30}\n", text)
+        self.assertIn(f"beefy_nvme_avail_bytes {600 * 2**30}\n", text)
+        self.assertTrue(text.endswith("beefy_storage_updated_timestamp_seconds 1793016000\n"))
+        self.assertIsNone(iu.nvme(fake_statvfs({})))
+        self.assertNotIn("beefy_nvme", iu.storage_prom(iu.storage(DISKS, st), utc(2026, 10, 26, 12, 0), None))
+
     def test_run_writes_storage_even_when_prowlarr_is_down(self):
         def api(path):
             raise iu.ApiError("down")
