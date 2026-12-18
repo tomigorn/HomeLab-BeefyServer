@@ -3,6 +3,10 @@
 FROM ghcr.io/linuxserver/mods@sha256:693fb2e01ad3d6280cda67a0b9022d892020f7cf2b89a2e58cc0111208556b32 AS opencl
 
 FROM lscr.io/linuxserver/jellyfin:12.4ubu2604-ls62
+# Ubuntu security fixes newer than the base; the Jellyfin packages stay on the linuxserver build (their repo is configured in the image)
+RUN apt-mark hold jellyfin jellyfin-server jellyfin-web jellyfin-ffmpeg8 \
+ && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+ && apt-mark unhold jellyfin jellyfin-server jellyfin-web jellyfin-ffmpeg8 && rm -rf /var/lib/apt/lists/*
 COPY --from=opencl /opencl-intel-legacy1 /tmp/opencl-intel-legacy1
 COPY --from=opencl /opencl-intel /tmp/opencl-intel
 RUN dpkg -i /tmp/opencl-intel-legacy1/*.deb \
