@@ -1,9 +1,9 @@
 [Unit]
-Description=Original audio default: full sweep daily 04:20 inside the beefy maintenance window (imports are handled by original-audio-import.path)
+Description=Original audio default: full sweep daily 23:30, outside the 04:00-06:00 mover window (only when beefy is awake; imports are handled by original-audio-import.path)
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Timer]
-OnCalendar=*-*-* 04:20:00 Europe/Zurich
+OnCalendar=*-*-* 23:30:00 Europe/Zurich
 Persistent=false
 
 [Install]
