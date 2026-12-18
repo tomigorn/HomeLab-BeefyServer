@@ -8,11 +8,13 @@
 #     -> source unchanged? -> atomic rename into place -> only then delete the source
 #     (tier-helper). beefy has no UPS, so a power cut mid-move must leave the original intact.
 #   * one shared media lock (/run/lock/beefy-media.lock) with the mover, promoter and original-audio,
-#     taken per file and released between files, so other media jobs get in during a long title.
+#     taken per file and released between files; a job blocked on it (/proc/locks) gets it before the next file.
+#     With --until the wait for it lasts as long as the next file still fits, else TIER_LOCK_WAIT.
 #   * --until EPOCH: no file starts that would not finish by then (1.5 x size at the rate measured
 #     in this run, before the first file TIER_RATE_MIB_S); stops between files, the rest next run.
 #     Each file moves atomically, so a half-moved title stays complete under /srv/video.
 #   * exit 3 = media lock busy, 4 = source changed/vanished during the copy (nothing lost), 6 = time limit.
+#     Once copying started, every exit prints "tier-move: totals: N file(s), B bytes" (what moved) for the mover.
 #   * staging leftovers of a killed run or power cut are never wiped blindly: `tier-helper recover`
 #     removes one only while its original still exists, puts an only copy in place, keeps the rest in <dst>/.tier-recovered.
 #   * never `rename` across branches - mergerfs returns EXDEV for that.
@@ -43,10 +45,10 @@ HOT_MINFREE_GIB=${HOT_MINFREE_GIB:-1479}
 COLD=${COLD:-/srv/.disks/hdd-cold}
 WINDOW_START=${WINDOW_START:-4}      # the decided mover window, 04:00-06:00
 WINDOW_END=${WINDOW_END:-6}
-# One media job at a time on the branches (mover, promoter, manual moves): an apply waits this long for the shared lock.
+# One media job at a time on the branches (mover, promoter, manual moves): an apply without --until waits this long for the shared lock.
 TIER_LOCK=${TIER_LOCK:-/run/lock/beefy-media.lock}
 TIER_LOCK_WAIT=${TIER_LOCK_WAIT:-600}
-# Pause after releasing the lock between files, so a waiting job takes it before the next file.
+# Pause after releasing the lock between files when another job is blocked on it, so that job takes it before the next file.
 TIER_LOCK_GAP=${TIER_LOCK_GAP:-2}
 # Copy+verify rate for the --until estimate before the first file of a run has been timed (MiB/s).
 TIER_RATE_MIB_S=${TIER_RATE_MIB_S:-80}
@@ -231,9 +233,15 @@ prune_source() { for b in "${SRCS[@]}"; do find "$b/$REL" -xdev -depth -type d -
 needs() { awk -v s="$1" -v b="$done_bytes" -v t="$done_secs" -v r="$TIER_RATE_MIB_S" \
               'BEGIN{rate = (b > 0 && t > 0) ? b / t : r * 1048576; if (rate <= 0) rate = 1; printf "%d", 1.5 * s / rate + 0.999}'; }
 fits() { [ -z "$UNTIL" ] || [ $(( $(date +%s) + $(needs "$1") )) -le "$UNTIL" ]; }
+# Lock wait for the next file: with --until as long as it would still finish in time, else TIER_LOCK_WAIT.
+lock_wait() { if [ -n "$UNTIL" ]; then echo $(( UNTIL - $(date +%s) - $(needs "$1") )); else echo "$TIER_LOCK_WAIT"; fi; }
+# Another process blocked on the media lock (a "->" line for its inode in /proc/locks).
+lock_waiters() { grep -qE -- "-> FLOCK .* [0-9a-f]+:[0-9a-f]+:$(stat -L -c %i "$TIER_LOCK") " /proc/locks 2>/dev/null; }
+totals() { echo "tier-move: totals: $moved file(s), $done_bytes bytes" >&2; }
 stop_at_limit() {
     prune_staging; prune_source
     echo "tier-move: time limit: stopped before $1, $moved file(s) moved, the rest next run" >&2
+    totals
     exit 6
 }
 echo
@@ -244,9 +252,12 @@ for f in "${FILES[@]}"; do
     rel=${f#"$SRCB"/}
     size=$(stat -c %s "$f" 2>/dev/null || echo 0)
     fits "$size" || stop_at_limit "$rel"
-    if ! flock -w "$TIER_LOCK_WAIT" 8; then
+    wait_s=$(lock_wait "$size")
+    if ! flock -w "$wait_s" 8; then
+        [ -n "$UNTIL" ] && stop_at_limit "$rel (the media lock stayed busy)"
         prune_staging; prune_source
-        echo "tier-move: another media job still holds the media lock $TIER_LOCK after ${TIER_LOCK_WAIT}s - $moved file(s) moved, the rest left" >&2
+        echo "tier-move: another media job still holds the media lock $TIER_LOCK after ${wait_s}s - $moved file(s) moved, the rest left" >&2
+        totals
         exit 3
     fi
     fits "$size" || { flock -u 8; stop_at_limit "$rel"; }
@@ -266,11 +277,11 @@ for f in "${FILES[@]}"; do
     "$TIER_HELPER" move "$SRCB" "$DSTB" "$rel" ${TIER_BWLIMIT:+--bwlimit "$TIER_BWLIMIT"} | sed 's/^/    /'
     rc=${PIPESTATUS[0]}
     flock -u 8
-    [ "$rc" -eq 0 ] || { prune_staging; echo "tier-move: stopped at $rel, its source left untouched" >&2; exit "$rc"; }
+    [ "$rc" -eq 0 ] || { prune_staging; echo "tier-move: stopped at $rel, its source left untouched" >&2; totals; exit "$rc"; }
     moved=$(( moved + 1 ))
     done_bytes=$(( done_bytes + size ))
     done_secs=$(awk -v a="$done_secs" -v t0="$t0" -v t1="$(date +%s.%N)" 'BEGIN{print a + t1 - t0}')
-    [ "$moved" -lt "${#FILES[@]}" ] && sleep "$TIER_LOCK_GAP"
+    [ "$moved" -lt "${#FILES[@]}" ] && lock_waiters && sleep "$TIER_LOCK_GAP"
 done
 prune_staging
 
@@ -280,5 +291,6 @@ prune_source
 
 echo
 echo "  moved $moved file(s)."
+totals
 echo "  $POOL/$REL now resolves to the $( [ "$ACTION" = demote ] && echo cold || echo hot ) tier."
 echo "  No app reconfiguration or library rescan is needed - the path did not change."

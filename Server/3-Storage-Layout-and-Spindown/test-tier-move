@@ -318,6 +318,44 @@ check "$rc" "1" "a malformed --until is refused"
 [ ! -e "$TMP/log" ] && ok "nothing started" || bad "a file started"
 teardown
 
+echo "24. --until: a held media lock is waited for as long as the file still fits, not only TIER_LOCK_WAIT"
+setup; two_episodes; fake_helper
+( flock 9; sleep 3 ) 9> "$TIER_LOCK" &
+sleep 0.3
+out=$(TIER_LOCK_WAIT=1 TIER_HELPER="$TMP/helper" TIER_RATE_MIB_S=1000 run demote media/tv/Show --apply --until "$(( $(date +%s) + 60 ))"); rc=$?
+wait
+check "$rc" "0" "waited past TIER_LOCK_WAIT and moved both files"
+check "$(grep -c '^start' "$TMP/log")" "2" "both files started"
+teardown
+
+echo "25. --until: a lock held until the deadline is a time limit (rest next run), not a busy-lock skip"
+setup; two_episodes; fake_helper
+( flock 9; sleep 6 ) 9> "$TIER_LOCK" &
+sleep 0.3
+out=$(TIER_LOCK_WAIT=600 TIER_HELPER="$TMP/helper" TIER_RATE_MIB_S=1000 run demote media/tv/Show --apply --until "$(( $(date +%s) + 3 ))"); rc=$?
+wait
+check "$rc" "6" "exits 6 at the deadline"
+[ ! -e "$TMP/log" ] && ok "no file started" || bad "a file started"
+teardown
+
+echo "26. no job waiting for the media lock: no pause between files"
+setup; two_episodes; fake_helper
+t0=$(date +%s)
+out=$(FAKE_SECS=0.1 TIER_LOCK_GAP=5 TIER_HELPER="$TMP/helper" run demote media/tv/Show --apply); rc=$?
+check "$rc" "0" "exits 0"
+[ $(( $(date +%s) - t0 )) -lt 4 ] && ok "did not sleep TIER_LOCK_GAP with nobody waiting" || bad "paused although nobody waited"
+teardown
+
+echo "27. totals line for the mover: files and bytes moved, also when stopped at the time limit"
+setup; two_episodes
+out=$(run demote media/tv/Show --apply); rc=$?
+case "$out" in *"tier-move: totals: 2 file(s), 8000 bytes"*) ok "totals after a full move" ;; *) bad "no totals line: $out" ;; esac
+teardown
+setup; two_episodes; fake_helper
+out=$(FAKE_SECS=2 TIER_HELPER="$TMP/helper" TIER_RATE_MIB_S=1000 run demote media/tv/Show --apply --until "$(( $(date +%s) + 4 ))"); rc=$?
+case "$out" in *"tier-move: totals: 1 file(s), 4000 bytes"*) ok "totals after a time limit" ;; *) bad "no totals line: $out" ;; esac
+teardown
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
