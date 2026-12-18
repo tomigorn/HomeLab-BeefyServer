@@ -1,10 +1,11 @@
 [Unit]
-Description=Burnt-in check retry every 15 min while beefy is awake (checked files Radarr/Sonarr have not picked up yet, replacement follow-up)
+Description=Burnt-in check retry every 20 min while beefy is awake (checked files Radarr/Sonarr have not picked up yet, replacement follow-up)
 Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
 
 [Timer]
-OnBootSec=15min
-OnUnitActiveSec=15min
+# 20, not 15: the run makes Radarr/Sonarr busy for a minute; every 15 min it reset the idle watcher just before its 15 idle minutes, so beefy never slept by day (2026-12-18, README "Quality check")
+OnBootSec=20min
+OnUnitActiveSec=20min
 
 [Install]
 WantedBy=timers.target
