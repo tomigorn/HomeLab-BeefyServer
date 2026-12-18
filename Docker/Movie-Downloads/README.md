@@ -2058,6 +2058,7 @@ Every finished download is checked **on disk** before Sonarr/Radarr can import i
 | Corrupt, SABnzbd | exit 1, job failed: Sonarr/Radarr blocklist the release and search again (`autoRedownloadFailed`, remove failed on); ClamAV not run |
 | Corrupt, qBittorrent | recheck (bad pieces download again, the hardlinked library file is repaired in place) + tag `corrupt`; the hook runs again when it finishes |
 | Not readable | job goes through, `download_integrity_errors_total` +1 (never blocks on its own error) |
+| Removed by the import | every video is opened before the first is read: qBittorrent runs the hook on finish while Radarr/Sonarr import and remove the torrent (no seeding), an open file stays readable. A file gone before it was opened is logged `gone before the check`, no error. Before 2026-12-18 each removed file counted as an error (19 on 2026-12-17/18: Psycho-Pass S02, a sample) |
 | SABnzbd write mode | `direct_write = 0` since 2026-10-29: articles are appended in order, no sparse file written from several threads (the corrupt files were direct-write) |
 | Out | `/var/lib/clamav-scan/textfile/download-integrity.prom`: `download_integrity_{checked,corrupt,errors}_total{client}`, `download_integrity_last_{run,corrupt}_timestamp_seconds{client}`; `download-integrity-hits.tsv`: date TAB client TAB title TAB path TAB reason |
 | Setup | `scripts/clamav-hooks.sh` (idempotent) |
