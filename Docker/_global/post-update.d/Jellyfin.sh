@@ -9,6 +9,9 @@ jf_user_systemctl() { # buntu's user units; as root (sudo, nightly auto-update) 
 # a downloaded plugin update shows as Superseded (still loaded) + Restart (active after the next restart): the loaded one counts as Active
 jf_plugin() { jf_api /Plugins | jq -r --arg n "$1" '[.[] | select(.Name == $n)] | (map(select(.Status == "Active")) + (if any(.Status == "Restart") then map(select(.Status == "Superseded") | .Status = "Active") else [] end) + .) | first | if . == null then "missing" else "\(.Status) \(.Version)" end' 2>&1; }
 if want jellyfin; then
+  # right after a restart /Plugins is empty for up to a minute: wait until every plugin checked below is loaded
+  mapfile -t jf_expected < <(grep -o "jf_plugin '[A-Z][^']*'" "${BASH_SOURCE[0]}" | cut -d"'" -f2)
+  python3 "$DIR/../../Jellyfin/scripts/wait-ready.py" "${jf_expected[@]}" | sed 's/^/  wait: /'
   check jf.local-build '^jellyfin-local:' "$(docker inspect -f '{{.Config.Image}}' jellyfin 2>&1)"
   check jf.opencl 'intel\.icd intel_legacy1\.icd' "$(docker exec jellyfin ls /etc/OpenCL/vendors 2>&1 | xargs)"
   check jf.menu-links '^https://wiki\.holy-grail\.ch/apps/jellyfin/ https://sso\.holy-grail\.ch/$' "$(docker exec jellyfin jq -r '.menuLinks[].url' /usr/share/jellyfin/web/config.json 2>&1 | xargs)"
