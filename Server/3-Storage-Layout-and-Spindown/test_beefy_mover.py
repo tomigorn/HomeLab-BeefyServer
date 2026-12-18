@@ -342,6 +342,31 @@ class Run(Tree):
         self.assertEqual(s.moved, [f"media/movies/M{i}" for i in range(5)])
         self.assertTrue(any("added in the last 7 days" in l and "M5" in l for l in logs))
 
+    def test_a_partly_moved_title_counts_its_files_and_bytes(self):
+        out = "tier-move: time limit: stopped before M0/c.mkv, 3 file(s) moved, the rest next run\ntier-move: totals: 3 file(s), 60 bytes"
+        s = Stub(self, 1000, 900, results={"media/movies/M0": (6, out)})
+        res, logs = self.go(s)
+        self.assertEqual((res["moved_titles"], res["completed_titles"], res["partial_titles"], res["moved_files"], res["moved_bytes"]), (1, 0, 1, 3, 60))
+        self.assertTrue(any(l.startswith("beefy-mover: done") and "1 in progress" in l and "3 file(s)" in l and "60 B" in l for l in logs), logs)
+
+    def test_completed_titles_count_files_and_bytes(self):
+        s = Stub(self, 1000, 750)
+        res, logs = self.go(s)
+        self.assertEqual((res["moved_titles"], res["completed_titles"], res["partial_titles"], res["moved_files"], res["moved_bytes"]), (2, 2, 0, 2, 200))
+        self.assertTrue(any("2 completed" in l for l in logs), logs)
+
+    def test_a_skip_after_some_files_still_counts_them(self):
+        out = "tier-move: another media job still holds the media lock\ntier-move: totals: 4 file(s), 40 bytes"
+        s = Stub(self, 1000, 750, results={"media/movies/M0": (3, out)})
+        res, _ = self.go(s)
+        self.assertEqual((res["skipped_titles"], res["partial_titles"], res["moved_files"]), (1, 1, 6))
+        self.assertEqual(res["moved_bytes"], 40 + 200)
+
+    def test_totals_parsing(self):
+        self.assertEqual(bm.totals("x\ntier-move: totals: 12 file(s), 105310000000 bytes\n"), (12, 105310000000))
+        self.assertIsNone(bm.totals("no line"))
+        self.assertIn("tier-move: totals: 2 file(s), 5 bytes", bm.tier_move_lines(0, "  copying:\n    ok  a.mkv\ntier-move: totals: 2 file(s), 5 bytes\n"))
+
     def test_failure_is_counted_and_run_continues(self):
         s = Stub(self, 1000, 750, fail={"media/movies/M0"})
         res, _ = self.go(s)
@@ -429,12 +454,13 @@ class TwoSsds(Tree):
 
 class Prom(unittest.TestCase):
     def test_prom_text(self):
-        res = {"started": 1793000000, "success": False, "dry_run": False, "moved_titles": 2, "moved_bytes": 5, "skipped_titles": 1,
+        res = {"started": 1793000000, "success": False, "dry_run": False, "moved_titles": 2, "completed_titles": 1, "partial_titles": 1, "moved_files": 7, "moved_bytes": 5, "duration_seconds": 120, "skipped_titles": 1,
                "failed_titles": 1, "verify_failures": 1, "duplicates": 0, "staging_orphans": 2, "hdd_overflow_files": 3, "ssd_before": 0.75, "ssd_after": 0.6}
         text = bm.prom(res, {"hdd": {"Start_Stop_Count": 954}, "ssd": {"Wear_Leveling_Count": 7}})
         self.assertTrue(text.startswith("beefy_mover_last_run_timestamp_seconds 1793000000\n"))
         for line in ("beefy_mover_last_run_success 0", 'beefy_mover_ssd_used_ratio{when="after"} 0.6', "beefy_mover_verify_failures 1",
                      "beefy_mover_staging_orphans 2", "beefy_mover_hdd_overflow_files 3",
+                     "beefy_mover_completed_titles 1", "beefy_mover_partial_titles 1", "beefy_mover_moved_files 7", "beefy_mover_duration_seconds 120",
                      'beefy_disk_smart_raw{disk="hdd",attribute="Start_Stop_Count"} 954', 'beefy_disk_smart_raw{disk="ssd",attribute="Wear_Leveling_Count"} 7'):
             self.assertIn(line + "\n", text)
 
