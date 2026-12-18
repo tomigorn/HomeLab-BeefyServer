@@ -189,11 +189,14 @@ _docker: list[str] = []
 
 
 def sh(cmd, timeout: int = 600, **kw) -> subprocess.CompletedProcess:
-    if isinstance(cmd, list) and cmd[0] == "docker":
+    if isinstance(cmd, list) and (cmd[0] == "docker" or cmd[:2] == ["bash", "-c"]):
         if not _docker:
             ok = subprocess.run(["docker", "info"], capture_output=True).returncode == 0
             _docker.extend(["docker"] if ok else ["sudo", "-n", "docker"])
-        cmd = _docker + cmd[1:]
+        if cmd[0] == "docker":
+            cmd = _docker + cmd[1:]
+        elif _docker[0] == "sudo":
+            cmd = cmd[:2] + ['docker() { sudo -n docker "$@"; }\n' + cmd[2]] + cmd[3:]
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
     except subprocess.TimeoutExpired as e:

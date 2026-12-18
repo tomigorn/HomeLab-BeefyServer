@@ -264,6 +264,33 @@ def test_rebuilt_images_with_an_os_in_the_last_stage_upgrade_its_packages():
     assert not bad, f"last stage has an OS but no apk/apt upgrade: {bad}"
 
 
+def test_docker_in_shell_commands_goes_through_the_same_sudo_wrapper():
+    import rebuild_local as rl
+    seen = []
+    real = rl.subprocess.run
+    rl.subprocess.run = lambda cmd, **kw: seen.append(cmd) or rl.subprocess.CompletedProcess(cmd, 0, "", "")
+    saved = list(rl._docker)
+    try:
+        rl._docker[:] = ["sudo", "-n", "docker"]
+        rl.sh(["docker", "ps"])
+        rl.sh(["bash", "-c", "docker build -q ."])
+        rl._docker[:] = ["docker"]
+        rl.sh(["bash", "-c", "docker build -q ."])
+    finally:
+        rl.subprocess.run = real
+        rl._docker[:] = saved
+    assert seen[0] == ["sudo", "-n", "docker", "ps"]
+    assert seen[1][:2] == ["bash", "-c"] and "docker() { sudo -n docker" in seen[1][2] and seen[1][2].endswith("docker build -q .")
+    assert seen[2] == ["bash", "-c", "docker build -q ."]
+
+
+def test_no_subprocess_call_uses_bare_docker():
+    import re
+    src = (Path(__file__).parent / "rebuild_local.py").read_text()
+    bare = [m.group(0) for m in re.finditer(r"subprocess\.\w+\(\s*\[\s*[\"']docker[\"']", src)]
+    assert len(bare) == 1, bare  # only the docker info probe inside sh()
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):
