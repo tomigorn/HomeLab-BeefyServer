@@ -143,8 +143,18 @@ def reason_code(message):
     return "unknown"
 
 
+SAMPLE_FILE = re.compile(r"\bsample\b", re.I)
+
+
+def status_messages(r):
+    """The record's status messages; a sample file's group is left out when another file has messages (a sample is never imported, it must not hide the real reason)."""
+    groups = [(str(sm.get("title") or ""), [m for m in sm.get("messages") or [] if m]) for sm in r.get("statusMessages") or []]
+    real = [ms for t, ms in groups if ms and not SAMPLE_FILE.search(t)]
+    return [m for t, ms in groups for m in ms if not real or not SAMPLE_FILE.search(t)]
+
+
 def record_reason(r):
-    return next((c for c in (reason_code(m) for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m) if c != "unknown"), "unknown")
+    return next((c for c in map(reason_code, status_messages(r)) if c != "unknown"), "unknown")
 
 
 def held_back(r):
@@ -879,8 +889,8 @@ def scan(dn, deps, known, started=None, own=frozenset()):
                 print(f"manual: {key} ({t.get('title')}) imported by hand, leftover queue entry removed", flush=True)
                 imported[pid] = ts(now)
                 continue
-            msg = next((m for r in recs for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m), None) or recs[0].get("errorMessage")
-            msgs = [m for r in recs for sm in r.get("statusMessages") or [] for m in sm.get("messages") or [] if m] + [recs[0].get("errorMessage") or ""]
+            msg = next((m for r in recs for m in status_messages(r)), None) or recs[0].get("errorMessage")
+            msgs = [m for r in recs for m in status_messages(r)] + [recs[0].get("errorMessage") or ""]
             code = ptype if ptype in ("wrong-film", "failed") else next((c for c in map(reason_code, msgs) if c != "unknown"), "unknown")
             details = {"reason": code, "release": str(recs[0].get("title") or "")[:200], "message": brief(msg), "names": other_names(t), **more}
             details["nameMatch"] = name_match(details["release"], t, details["names"])
@@ -1204,7 +1214,7 @@ def import_entry(x, kind, arr_id, dl, episode_ids=None):
 
 def force_import(deps, arr, o, blocked, now):
     """A picked release held back only for not being better than the library's file: imported over it (the arr's own upgrade replaces the old file), only once the virus gates pass."""
-    msgs = [str(m) for q in blocked for sm in q.get("statusMessages") or [] for m in sm.get("messages") or [] if m]
+    msgs = [str(m) for q in blocked for m in status_messages(q)]
     if not msgs or not all(NOT_BETTER.search(m) for m in msgs):
         return "failed", "held back for another reason (" + brief(msgs[0] if msgs else "unknown") + "), see the Open tab; the current file stays"
     if now - (epoch(o.get("importAt")) or 0) < REIMPORT_GAP:
@@ -1246,7 +1256,7 @@ def force_import(deps, arr, o, blocked, now):
 
 
 def held_as_not_better(q):
-    msgs = [str(m) for sm in q.get("statusMessages") or [] for m in sm.get("messages") or [] if m]
+    msgs = [str(m) for m in status_messages(q)]
     return bool(msgs) and all(NOT_BETTER.search(m) for m in msgs)
 
 
