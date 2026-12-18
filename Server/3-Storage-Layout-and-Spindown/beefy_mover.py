@@ -5,9 +5,9 @@ Policy: only when the hot SSD is at START_USED_PCT or more, move whole titles (a
 Last use = max(last play by any Jellyfin user over the title's movie/episodes, newest Radarr movieFile / Sonarr episodeFile dateAdded). A title moves only when its last use is older than IDLE_DAYS; from FALLBACK_USED_PCT on, older than FALLBACK_DAYS is enough. atime and file dates are no use (scans, trickplay, original-audio read and touch the files). A title the arrs do not know counts as added today.
 Fails closed: Jellyfin, Radarr or Sonarr unreadable, no Jellyfin user, or under 90 % of the SSD videos known to Jellyfin -> nothing moves. The data is read once at the start (auto-update may restart the apps mid-run).
 Never moves a title with a hardlinked file (still seeding), an open file, a change in the last SETTLE_HOURS (import in progress) or a pinned path.
-The bytes are moved by tier-move -> tier-helper (staging copy, verify read back from disk, source unchanged check, atomic rename, then delete; sidecars stay hot; shared media lock taken per file, so other media jobs get in between files). Bounded per run: MAX_MOVE_GIB, DEADLINE (from FALLBACK_USED_PCT on DEADLINE_FULL; tier-move --until: no file starts that would not finish by then at 1.5 x its size over the rate measured in the run, RATE_MIB_S before the first file; it stops between files, the title's rest moves next night), HDD_RESERVE_PCT free kept on the HDD.
+The bytes are moved by tier-move -> tier-helper (staging copy, verify read back from disk, source unchanged check, atomic rename, then delete; sidecars stay hot; shared media lock taken per file, a job waiting for it gets in between files). Bounded per run: MAX_MOVE_GIB, DEADLINE (from FALLBACK_USED_PCT on DEADLINE_FULL; tier-move --until: no file starts that would not finish by then at 1.5 x its size over the rate measured in the run, RATE_MIB_S before the first file; it stops between files, the title's rest moves next night), HDD_RESERVE_PCT free kept on the HDD.
 A title moved only in part stays whole under /srv/video: each file is either on an SSD or on the HDD at the same pool path.
-Writes PROM (fastpi alerts + morning digest): run result, duplicates, staging orphans, downloads that spilled onto the HDD, SMART counters. Safe to re-run: a title already on the HDD is no candidate, a killed copy leaves the source intact.
+Writes PROM (fastpi alerts + morning digest): run result, titles moved (completed or in progress: a title stopped between files counts with the files and bytes it moved), files, bytes, duration, duplicates, staging orphans, downloads that spilled onto the HDD, SMART counters. Safe to re-run: a title already on the HDD is no candidate, a killed copy leaves the source intact.
 Usage: beefy-mover [--dry-run] [--plan] [--only REL] [--no-deadline]
 """
 import argparse
@@ -373,7 +373,7 @@ def hdd_checks(conf, units):
 
 
 def tier_env(conf, branch):
-    """tier-move environment for one branch; the media lock wait per file is short (TIER_LOCK_WAIT), a busy promoter or original-audio turns the title into a skip."""
+    """tier-move environment for one branch; with a deadline tier-move waits for the media lock as long as the next file still fits, else TIER_LOCK_WAIT."""
     return dict(os.environ, HOT=str(branch), COLD=str(conf.cold), TIER_LOCK_WAIT=str(conf.lock_wait), TIER_RATE_MIB_S=f"{conf.rate / MIB:g}")
 
 
@@ -382,7 +382,14 @@ def tier_cmd(conf, rel, end):
     return [conf.tier_move, "demote", rel, "--apply", "--any-time"] + (["--until", str(int(end.timestamp()))] if end else [])
 
 
-TIER_KEYS = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at", "time limit")
+TIER_KEYS = ("REFUS", "FAIL", "in use", "could not", "SOURCE", "media lock", "stopped at", "time limit", "totals:")
+TOTALS = re.compile(r"^tier-move: totals: (\d+) file\(s\), (\d+) bytes$", re.M)
+
+
+def totals(out):
+    """(files, bytes) tier-move moved, from its totals line; None without one."""
+    m = TOTALS.search(out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
 EXCEPTION_LINE = re.compile(r"^\w+(Error|Exception)\b")
 
 
@@ -409,8 +416,9 @@ def classify(rc, out):
 def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadline=True):
     t0 = time.monotonic()
     ssd_total, ssd_used = usage(statvfs, conf.hots)
-    res = {"started": int(now.timestamp()), "success": True, "dry_run": conf.dry_run, "moved_titles": 0, "moved_bytes": 0,
-           "skipped_titles": 0, "failed_titles": 0, "verify_failures": 0, "ssd_before": ssd_used / ssd_total, "ssd_after": ssd_used / ssd_total}
+    res = {"started": int(now.timestamp()), "success": True, "dry_run": conf.dry_run, "moved_titles": 0, "completed_titles": 0, "partial_titles": 0,
+           "moved_files": 0, "moved_bytes": 0, "duration_seconds": 0, "skipped_titles": 0, "failed_titles": 0, "verify_failures": 0,
+           "ssd_before": ssd_used / ssd_total, "ssd_after": ssd_used / ssd_total}
     log(f"beefy-mover: SSD {100 * ssd_used / ssd_total:.1f} % used (start at {100 * conf.start:g} %, target {100 * conf.target:g} %){' DRY RUN' if conf.dry_run else ''}")
     if only is None and ssd_used / ssd_total < conf.start:
         log("beefy-mover: below the start threshold - nothing to do, HDD not touched")
@@ -470,14 +478,19 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
             log(f"  WOULD move ({human(u.size)}){tag}: {u.rel}")
             ssd_used -= u.size
             hdd_used += u.size
+            count(res, "moved", len(u.videos), u.size)
         else:
-            kind, line, out, done = "moved", "", "", 0
+            kind, line, out, done, files, nbytes = "moved", "", "", 0, 0, 0
             for branch in u.branches:
                 rc, out = tier_move(u.rel, branch)
                 kind, line = classify(rc, out)
+                mine = [v for v in u.videos if v.branch == branch]
+                f, b = totals(out) or ((len(mine), sum(v.size for v in mine)) if kind == "moved" else (0, 0))
+                files, nbytes = files + f, nbytes + b
                 if kind != "moved":
                     break
                 done += 1
+            count(res, kind, files, nbytes)
             if kind == "limit":
                 log(f"  time limit {end:%H:%M}: {u.rel} stopped between files ({line}), still whole under /srv/video, the rest next night")
                 ssd_total, ssd_used = usage(statvfs, conf.hots)
@@ -496,12 +509,24 @@ def run(conf, now, statvfs, tier_move, is_open, snap, log, only=None, use_deadli
             log(f"  moved ({human(u.size)}){tag}: {u.rel}")
             ssd_total, ssd_used = usage(statvfs, conf.hots)
             hdd_total, hdd_used = usage(statvfs, conf.cold)
-        res["moved_titles"] += 1
-        res["moved_bytes"] += u.size
+    if not conf.dry_run and res["moved_files"]:
+        ssd_total, ssd_used = usage(statvfs, conf.hots)
     res["ssd_after"] = ssd_used / ssd_total
-    log(f"beefy-mover: done - {res['moved_titles']} moved ({human(res['moved_bytes'])}), {res['skipped_titles']} skipped, "
-        f"{res['failed_titles']} failed, SSD {100 * res['ssd_after']:.1f} %")
+    res["duration_seconds"] = int(time.monotonic() - t0)
+    rate = f", {res['moved_bytes'] / res['duration_seconds'] / 1e6:.0f} MB/s" if res["moved_bytes"] and res["duration_seconds"] and not conf.dry_run else ""
+    log(f"beefy-mover: done - {res['moved_titles']} title(s) moved ({res['completed_titles']} completed, {res['partial_titles']} in progress), "
+        f"{res['moved_files']} file(s), {human(res['moved_bytes'])}{rate}, {res['skipped_titles']} skipped, {res['failed_titles']} failed, SSD {100 * res['ssd_after']:.1f} %")
     return res
+
+
+def count(res, kind, files, nbytes):
+    """A title that moved at least one file: completed when tier-move finished it, else in progress (the rest next run)."""
+    if not files:
+        return
+    res["moved_titles"] += 1
+    res["completed_titles" if kind == "moved" else "partial_titles"] += 1
+    res["moved_files"] += files
+    res["moved_bytes"] += nbytes
 
 
 def day(t):
@@ -552,7 +577,7 @@ def prom(res, smart_values=None):
     lines = [f"beefy_mover_last_run_timestamp_seconds {res['started']}",
              f"beefy_mover_last_run_success {int(res['success'])}",
              f"beefy_mover_dry_run {int(res['dry_run'])}"]
-    for k in ("moved_titles", "moved_bytes", "skipped_titles", "failed_titles", "verify_failures", "duplicates", "staging_orphans", "hdd_overflow_files"):
+    for k in ("moved_titles", "completed_titles", "partial_titles", "moved_files", "moved_bytes", "duration_seconds", "skipped_titles", "failed_titles", "verify_failures", "duplicates", "staging_orphans", "hdd_overflow_files"):
         if k in res:
             lines.append(f"beefy_mover_{k} {res[k]}")
     lines.append(f'beefy_mover_ssd_used_ratio{{when="before"}} {round(res["ssd_before"], 4)}')
