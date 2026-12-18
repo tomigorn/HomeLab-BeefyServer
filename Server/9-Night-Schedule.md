@@ -16,7 +16,7 @@ beefy sleeps (S5) and its timers cannot wake it. Everything recurring runs in on
 |---|---|
 | 01:55-03:55 | chapters, first part (`Docker/Movie-Downloads/README.md` "Chapters"): chapters for films and episodes without them, SSD titles first, HDD titles only while the HDD spins, no file whose estimate ends after 03:55 (a slow file can overrun a few minutes), none while upscale runs; lowest priority, holds beefy awake while files run (ends early: beefy may sleep, the 03:55 wake wakes it again) |
 | 03:58 | window opens |
-| 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no file that would end after 04:40, from 75 % after 05:50; holds its own keep-awake; media lock per file), Seerr radarr-scan |
+| 04:00 | beefy-mover (+≤5 min; only when the SSDs are ≥ 70 %, starts no file that would end after 04:40, from 75 % after 05:50; holds its own keep-awake; media lock per file, waits for it as long as the next file still fits; best-effort I/O), Seerr radarr-scan |
 | 04:01-04:06 | apt-daily, logrotate, dpkg-db-backup, Seerr download-sync-reset 04:03, clamav-scan 04:05, Seerr sonarr-scan 04:05, Wed beefy-restore-test 04:02 (database restore test, `10-Backup.md`; the window waits for it), sysstat-rotate/summary |
 | 04:07-04:13 | clamav-hostscan 04:07 (resumable, scans until 04:40), Jellyfin IMDb 04:08, Jellyfin scan 04:10, auto-update 04:12, Jellyfin Intro Skipper analysis 04:13 |
 | 04:14-04:20 | description-scout 04:14, Recyclarr 04:15, nfo-scout 04:16, night-search 04:17 (new episodes/films + cutoff-unmet, Treasure Maps ≤ 200), language-missing 04:18, repo-drift 04:19 (repo vs live compare, seconds, `Docker/_global/install-repo-drift.sh`), original-audio sweep 04:20 (+ Sun image-cleanup) |

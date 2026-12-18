@@ -55,12 +55,14 @@ of the time.
 | Part | What |
 |---|---|
 | `beefy_mover.py` → `/usr/local/sbin/beefy-mover` | timer 04:00 (+≤5 min); below 70 % it exits without touching the HDD. Reads Jellyfin (LastPlayedDate of every user over the title's movie/episodes) and Radarr `movieFile.dateAdded` / Sonarr newest `episodeFile.dateAdded` once at the start; an API down, no user, or < 90 % of the SSD videos known to Jellyfin → nothing moves (fails closed). Unit = movie folder / whole series folder, oldest last use first. Skips hardlinked (seeding), open, changed < 24 h, `.partial~`, pinned (`/etc/beefy-mover-pins`) |
-| Bounds | `tier-move --until`: no file starts that would not finish by 04:40 (from 75 % SSD fill: 05:50, `DEADLINE_FULL`, the rest of the 04:00–06:00 mover window) at 1.5 × its size over the rate measured in the run (`RATE_MIB_S` 80 before the first file; real copy + verify 70–100 MiB/s on a quiet HDD, 25–35 MiB/s while imports keep the HDD busy); it stops between files, the title's rest moves next night; ≤ 600 GiB per run; HDD keeps 10 %; 2 h hard stop |
+| Bounds | `tier-move --until`: no file starts that would not finish by 04:40 (from 75 % SSD fill: 05:50, `DEADLINE_FULL`, the rest of the 04:00–06:00 mover window) at 1.5 × its size over the rate measured in the run (`RATE_MIB_S` 80 before the first file; measured copy + verify: see "Mover speed 2026-12-18"); it stops between files, the title's rest moves next night; ≤ 600 GiB per run; HDD keeps 10 %; 2 h hard stop |
 | Half-moved title | stays whole: each file is on an SSD or on the HDD at the same `/srv/video` path, Jellyfin/Sonarr see no change |
-| `tier-move` + `tier_helper.py` (`/usr/local/sbin/tier-helper`) | per file: rsync -aHAX (≈ 195 MB/s cap) into `<dst>/.tier-staging/`, fsync, page cache dropped, compare read back from disk, source (inode, size, ctime) unchanged, atomic rename into place, fsync of the destination dirs, then delete the source (no UPS: a power cut never leaves the only copy unnamed). Before moving, `tier-helper recover` handles staging leftovers: original still on another branch = removed, only copy = put in place, anything unclear = kept in `<dst>/.tier-recovered/` (counted in `beefy_mover_staging_orphans`). Sidecars stay on the SSD. Exit 3 = media lock busy, 4 = source changed (both skipped, tried next night), 6 = time limit (stopped between files). New dirs on the HDD get the permission bits of the SSD dir and the setgid bit from their parent (the unit's `RestrictSUIDSGID=yes` refuses a chmod with setgid) |
-| Lock | `/run/lock/beefy-media.lock`, shared by tier-move (mover, promoter, manual) and original-audio; tier-move takes it per file and pauses 2 s after each, so a waiting job gets in between files |
+| `tier-move` + `tier_helper.py` (`/usr/local/sbin/tier-helper`) | per file: rsync -aHAX (≈ 195 MB/s cap) into `<dst>/.tier-staging/`, fsync, page cache dropped, compare read back from disk, source (inode, size, ctime) unchanged, atomic rename into place, fsync of the destination dirs, then delete the source (no UPS: a power cut never leaves the only copy unnamed). Before moving, `tier-helper recover` handles staging leftovers: original still on another branch = removed, only copy = put in place, anything unclear = kept in `<dst>/.tier-recovered/` (counted in `beefy_mover_staging_orphans`). Sidecars stay on the SSD. The compare reads the SSD source and the HDD copy at the same time (the HDD sets the pace). Exit 3 = media lock busy (only without `--until`), 4 = source changed (both skipped, tried next night), 6 = time limit (stopped between files, also when the lock stayed busy until then). Every exit after the first copy prints `tier-move: totals: N file(s), B bytes`. New dirs on the HDD get the permission bits of the SSD dir and the setgid bit from their parent (the unit's `RestrictSUIDSGID=yes` refuses a chmod with setgid) |
+| Lock | `/run/lock/beefy-media.lock`, shared by tier-move (mover, promoter, manual) and the import checks (original-audio, language-block, quality-block, phone-fetch: `flock -w 1800`); tier-move takes it per file; after a file it pauses 2 s only when another job is blocked on it (`/proc/locks`), so that job gets in. With `--until` it waits for the lock as long as the next file still fits, else `TIER_LOCK_WAIT` (600 s, manual runs) |
+| I/O class | best-effort 7 (since 2026-12-18; idle before) |
 | Fixes 2026-12-17 | EPERM on every new HDD dir since 2026-10-28 (`clone_dirs` chmod 2775 under `RestrictSUIDSGID`): each title failed once per new dir, 17 failures, 0 moved the last 3 nights, 20 HDD dirs left 2755 (repaired to the SSD's 2775). 04:01–04:52 overrun: the whole-title estimate (1.5 × size / 200 MiB/s) vs 23 MB/s real (HDD 80 % busy with imports that spilled onto it, mover at idle I/O) and the lock held for the whole title |
-| Output | `journalctl -u beefy-mover`; `/var/lib/beefy-mover/mover.prom` (fastpi alerts + morning digest); `/var/lib/beefy-mover/smart-cycles.log` (HDD Start_Stop / Power_Cycle per night, to compare spin-ups per boot) |
+| Mover speed 2026-12-18 | see the table below |
+| Output | `journalctl -u beefy-mover` (summary: titles moved = completed + in progress, files, bytes, MB/s); `/var/lib/beefy-mover/mover.prom` (fastpi alerts + morning digest): `moved_titles` (any file moved), `completed_titles`, `partial_titles` (stopped between files, rest next night), `moved_files`, `moved_bytes` (real bytes, also of partly moved titles), `duration_seconds`; `/var/lib/beefy-mover/smart-cycles.log` (HDD Start_Stop / Power_Cycle per night, to compare spin-ups per boot) |
 
 ```bash
 sudo beefy-mover --plan                                    # every title in move order: size, last played, added, skip reason
@@ -70,6 +72,22 @@ sudo beefy-mover --only "media/movies/X (2020) [tmdbid-1]" # move one title now 
 ```
 
 Pause it: `DRY_RUN=1` or `MAX_MOVE_GIB=0` in `/etc/beefy-mover.conf`. Install/update: `sudo bash 3-Storage-Layout-and-Spindown/install-mover.sh`.
+
+#### Mover speed 2026-12-18
+
+Night 2026-12-18 04:04–05:48: 16 files, 121 GB in 104 min = **19 MB/s**; "The Boys" stopped at the deadline, the summary said "0 moved" (a partly moved title was not counted).
+
+| Cause (evidence) | Share | Fix |
+|---|---|---|
+| Idle I/O class: the HDD was 75–80 % busy (sar) reading 100–160 MB/s for the import wave (3690 download files had spilled onto the HDD) through `/srv/video` at best-effort; mq-deadline serves idle only when nothing else waits, the mover wrote 20–30 MB/s. Test with one best-effort reader on the HDD: idle 8.5 MB/s (14.8 GB in 29 min, the read back stalled under 1 MB/s while the reader ran), best-effort 23 MB/s (11.2 GB in 8 min) | main | `IOSchedulingClass=best-effort`, priority 7 (owner 2026-12-18); copy still capped by `TIER_BWLIMIT` |
+| Media lock: the 04:20 original-audio sweep held it 04:26–04:37; the mover gave up after 600 s and skipped the rest of "Money Heist"; one 4.5 GB file took 13 min | ~20 of 104 min | with `--until` the wait lasts as long as the next file fits; a lock busy until the deadline is a time-limit stop, not a skip |
+| 2 s pause after every file | 30 s | only when a job is blocked on the lock (`/proc/locks`) |
+| Verify reads the HDD copy back in full (doubles HDD work) | half the HDD time | kept (only a read back from disk proves the HDD copy; rsync's checksum covers the stream, not the platter); SSD source and HDD copy now read at the same time |
+| Rate estimate (1.5 × size at the run's rate) | ~1 min | none needed: it stopped 05:48 before a 7.9 GB file that would have ended after 05:50 |
+
+Quiet HDD (11.8 GB, service hardening via `systemd-run`, idle class): copy 130 MB/s, read back 133–264 MB/s, 62 MB/s per file. Catch-up run with the fixes (10:11–11:10, import wave running): 35 files, 205 GB (Money Heist completed, The Boys in progress) at **58 MB/s**, 0 failed, SSD 79.4 → 78.1 % (downloads kept landing); moved files open under `/srv/video` in Jellyfin and Sonarr.
+
+Order stays oldest last use first (LRU, like any cache eviction): sorting by size or small titles first would put newer titles on the HDD while older ones stay hot. A big title does not block the night: each file moves atomically, a stop between files leaves the title whole under `/srv/video`, the rest goes first next night; the bytes freed per night are the same.
 
 ---
 
