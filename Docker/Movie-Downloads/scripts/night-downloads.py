@@ -65,6 +65,7 @@ class Plan:
     waiting: list = field(default_factory=list)
     top_hashes: list = field(default_factory=list)
     tv_order: list = field(default_factory=list)
+    sab_moves: list = field(default_factory=list)
 
 
 @dataclass
@@ -150,8 +151,12 @@ def sab_eta(s, kbps):
     return secs
 
 
+def series(it, titles):
+    return titles.get(it.id.lower(), ("download", it.id.lower()))
+
+
 def tv_order(items, titles, positions):
-    group = lambda it: titles.get(it.id.lower(), ("download", it.id.lower()))
+    group = lambda it: series(it, titles)
     first = {}
     for it in items:
         first[group(it)] = min(first.get(group(it), it.key), it.key)
@@ -226,25 +231,45 @@ def plan(now, torrents, slots, urgent, titles=None, stalled=None, kbps=0, positi
             _resume(p, it)
         else:
             it.act = "running"
-    taken = False
+    head, batch, more = None, [], False
     for it in p.tv_order:
         if stalled_long(it):
             it.act = "stalled"
-        elif taken:
+            continue
+        # SABnzbd downloads strictly top-down: the head series' next SAB episodes queue there in order, no idle gap until the next run
+        if head is None:
+            head, more = it, not it.qbit
+        elif not (more and not it.qbit and series(it, titles) == series(head, titles)):
+            more = False
             if it.paused:
                 _count(p, it)
                 it.act = "wait"
             else:
                 _hold(p, it)
+            continue
+        if not it.qbit:
+            batch.append(it.id)
+        if it.paused:
+            _resume(p, it)
         else:
-            taken = True
-            if it.paused:
-                _resume(p, it)
-            else:
-                it.act = "running"
-            if it.qbit and (it.paused or it.raw.get("state") == "queuedDL"):
-                p.top_hashes.append(it.id)
+            it.act = "running"
+        if it.qbit and (it.paused or it.raw.get("state") == "queuedDL"):
+            p.top_hashes.append(it.id)
+    p.sab_moves = sab_moves(batch, slots)
     return p
+
+
+def sab_moves(batch, slots):
+    """SAB switch(a, b) moves a to b's index; an episode above its predecessor goes right below it."""
+    order = [s["nzo_id"] for s in sorted(slots, key=lambda s: s.get("index", 0))]
+    moves = []
+    for prev, cur in zip(batch, batch[1:]):
+        i, j = order.index(cur), order.index(prev)
+        if i < j:
+            moves.append((cur, prev))
+            del order[i]
+            order.insert(j, cur)
+    return moves
 
 
 def write_public(path, p, now):
@@ -777,6 +802,8 @@ def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr
         print(f"{verb('resume')}: {names.get(i)}")
     for i in p.pause_hashes + p.pause_nzos:
         print(f"{verb('pause')}: {names.get(i)}")
+    for a, b in p.sab_moves:
+        print(f"{verb('move')} in SABnzbd: {names.get(a)} below {names.get(b)}")
     print(f"low tariff: {low_tariff(now)}, waiting for the night: {p.pending}" + (f", seedless overrides not counted: {len(seedless)}" if seedless else ""))
     if dry_run:
         for n, it in enumerate(p.tv_order, 1):
@@ -796,6 +823,8 @@ def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr
                 print(f"TV torrent not moved to the top of the qBittorrent queue: {e}", file=sys.stderr)
         for n in p.nzos:
             sab({"mode": "queue", "name": "resume", "value": n})
+        for a, b in p.sab_moves:
+            sab({"mode": "switch", "value": a, "value2": b})
         for n in p.pause_nzos:
             sab({"mode": "queue", "name": "pause", "value": n})
     except ApiError as e:
