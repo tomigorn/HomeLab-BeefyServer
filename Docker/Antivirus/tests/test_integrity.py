@@ -347,5 +347,36 @@ class IntegrityTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+    def load_hook(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("download_integrity", HOOK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_file_removed_by_the_import_during_the_check_is_still_checked(self):
+        # qBittorrent runs the hook on finish while Radarr/Sonarr import and remove the torrent's files (no seeding)
+        a = self.write("a.mkv", media(2))
+        b = self.write("b.mkv", media(2, zero_blocks=[1]))
+        mod = self.load_hook()
+        orig = mod.header_ok
+
+        def import_removes_b(path, head):
+            if path == a and os.path.exists(b):
+                os.unlink(b)
+            return orig(path, head)
+        mod.header_ok = import_removes_b
+        corrupt, errors, checked = mod.check(self.job, use_par2=False)
+        self.assertEqual((errors, checked), (0, 2))
+        self.assertEqual([c[0] for c in corrupt], [b])
+
+    def test_file_gone_before_the_check_opens_it_is_no_error(self):
+        a = self.write("a.mkv", media(2))
+        gone = os.path.join(self.job, "gone.mkv")
+        mod = self.load_hook()
+        mod.files_under = lambda path: iter([a, gone])
+        corrupt, errors, checked = mod.check(self.job, use_par2=False)
+        self.assertEqual((corrupt, errors, checked), ([], 0, 1))
+
 if __name__ == "__main__":
     unittest.main()

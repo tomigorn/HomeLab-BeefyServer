@@ -53,25 +53,30 @@ def header_ok(path, head):
     return True
 
 
-def drop_cache(path):
+def drop_fd(fd):
     """Write back what is still dirty and drop it from the page cache, so the next read comes from the disk."""
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+def drop_cache(path):
     fd = os.open(path, os.O_RDONLY)
     try:
-        try:
-            os.fsync(fd)
-        except OSError:
-            pass
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        drop_fd(fd)
     finally:
         os.close(fd)
 
 
-def scan_video(path):
-    """Return a reason string when the file is corrupt, else None."""
-    drop_cache(path)
+def scan_video(path, f=None):
+    """Return a reason string when the file is corrupt, else None. f: the file already open (it stays readable when an import removes the path meanwhile)."""
     zero = longest = run = 0
     first = None
-    with open(path, "rb", buffering=0) as f:
+    with (f or open(path, "rb", buffering=0)) as f:
+        drop_fd(f.fileno())
+        f.seek(0)
         head = f.read(MIB)
         if not header_ok(path, head):
             return "container header missing (%s)" % (head[:8].hex() or "empty")
@@ -187,11 +192,21 @@ def check(path, use_par2=True):
                     print("par2 file not removed (%s): %s" % (e, p))
             print("par2 verify OK")
             return [], 0, videos
+    # Every video is opened before the first one is read: qBittorrent runs this on finish while Radarr/Sonarr import and remove the download, an open file stays readable.
+    opened = []
     for p in files:
         if ext(p) not in VIDEO_EXT:
             continue
         try:
-            reason = scan_video(p)
+            opened.append((p, open(p, "rb", buffering=0)))
+        except FileNotFoundError:
+            print("gone before the check (imported and removed): %s" % p)
+        except OSError as e:
+            errors += 1
+            print("ERROR: not checked: %s" % e)
+    for p, f in opened:
+        try:
+            reason = scan_video(p, f)
         except OSError as e:
             errors += 1
             print("ERROR: not checked: %s" % e)
