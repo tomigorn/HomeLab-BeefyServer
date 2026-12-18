@@ -26,8 +26,18 @@
       sorts: { az: "A–Z", year: "Release year", added: "Recently added", watched: "Recently watched by you" },
       mine: "Your reports", all: "All reports", none: "No reports yet.", back: "← New report", reportedBy: "by",
       errors: { limit: "You have used today's reports.", "already reported": "This was already reported — see its status below.", "bad request": "Please check your choice.",
-        forbidden: "Not signed in or no access.", origin: "Please reload the page.", "not in the library": "This title is not in the library.", generic: "Something went wrong. Try again later." },
-      fileCheck: "File check", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); }
+        forbidden: "Not signed in or no access.", origin: "Please reload the page.", "not in the library": "This title is not in the library.", generic: "Something went wrong. Try again later.",
+        locked: "Already being worked on, it can't be changed any more.", "not found": "This report no longer exists." },
+      fileCheck: "File check", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); },
+      choose: "What is it about?", choiceTitle: "Report a single movie/episode", choiceTitleSub: "It doesn't start, glitches, wrong language or subtitles. The server replaces it.",
+      choiceBug: "Report a bug", choiceBugSub: "Something else: the app, the TV, skipping, login…", backChoice: "← Back",
+      bugSide: "Something else broken?", bugIntro: "Not one title: the app, the TV, skipping, login…", bugOpen: "+ Report a bug", bugTitle: "Report a bug",
+      bugWhat: "What's wrong?", bugDevice: "Device / app (optional)", bugDeviceHint: "e.g. Samsung TV, Moonfin", bugSend: "Send bug report", bugSent: "Thanks, your bug report is saved.",
+      bugsMine: "Your bug reports", bugsAll: "All bug reports", bugsNone: "No bug reports yet.",
+      bugLeft: function (n) { return n === 1 ? "You can send 1 more bug report today." : "You can send " + n + " more bug reports today."; },
+      bugNoneLeft: function (n) { return "You have used your " + n + " bug reports for today. Try again tomorrow."; }, bugAdmin: "Admin: no daily limit, you see every bug report.",
+      bugStatus: { open: "Open", progress: "In progress", fixed: "Fixed", wontfix: "Won't fix" },
+      edit: "Edit", del: "Delete", save: "Save", cancel: "Cancel", confirmDelete: "Delete this bug report?", reply: "Reply", statusLabel: "Status", saved: "Saved."
     },
     de: {
       title: "Problem melden", intro: "Stimmt etwas mit einem Film oder einer Folge nicht? Hier melden, der Server ersetzt die Datei, ohne Admin.",
@@ -52,8 +62,18 @@
       sorts: { az: "A–Z", year: "Erscheinungsjahr", added: "Zuletzt hinzugefügt", watched: "Zuletzt von dir geschaut" },
       mine: "Deine Meldungen", all: "Alle Meldungen", none: "Noch keine Meldungen.", back: "← Neue Meldung", reportedBy: "von",
       errors: { limit: "Du hast die Meldungen für heute gebraucht.", "already reported": "Das wurde schon gemeldet — Status siehe unten.", "bad request": "Bitte prüfe deine Auswahl.",
-        forbidden: "Nicht angemeldet oder kein Zugriff.", origin: "Bitte lade die Seite neu.", "not in the library": "Dieser Titel ist nicht in der Bibliothek.", generic: "Etwas ging schief. Später nochmals versuchen." },
-      fileCheck: "Dateiprüfung", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); }
+        forbidden: "Nicht angemeldet oder kein Zugriff.", origin: "Bitte lade die Seite neu.", "not in the library": "Dieser Titel ist nicht in der Bibliothek.", generic: "Etwas ging schief. Später nochmals versuchen.",
+        locked: "Wird schon bearbeitet, ändern geht nicht mehr.", "not found": "Diese Meldung gibt es nicht mehr." },
+      fileCheck: "Dateiprüfung", ep: function (s, e) { return "S" + pad(s) + "E" + pad(e); },
+      choose: "Worum geht es?", choiceTitle: "Einen einzelnen Film / eine Folge melden", choiceTitleSub: "Startet nicht, Bildfehler, falsche Sprache oder Untertitel. Der Server ersetzt die Datei.",
+      choiceBug: "Einen Fehler melden", choiceBugSub: "Etwas anderes: die App, der Fernseher, Spulen, Anmeldung…", backChoice: "← Zurück",
+      bugSide: "Etwas anderes kaputt?", bugIntro: "Nicht ein einzelner Titel: die App, der Fernseher, Spulen, Anmeldung…", bugOpen: "+ Fehler melden", bugTitle: "Fehler melden",
+      bugWhat: "Was funktioniert nicht?", bugDevice: "Gerät / App (freiwillig)", bugDeviceHint: "z. B. Samsung-TV, Moonfin", bugSend: "Fehlermeldung senden", bugSent: "Danke, deine Fehlermeldung ist gespeichert.",
+      bugsMine: "Deine Fehlermeldungen", bugsAll: "Alle Fehlermeldungen", bugsNone: "Noch keine Fehlermeldungen.",
+      bugLeft: function (n) { return n === 1 ? "Du kannst heute noch 1 Fehlermeldung senden." : "Du kannst heute noch " + n + " Fehlermeldungen senden."; },
+      bugNoneLeft: function (n) { return "Du hast deine " + n + " Fehlermeldungen für heute gebraucht. Morgen wieder."; }, bugAdmin: "Admin: kein Tageslimit, du siehst alle Fehlermeldungen.",
+      bugStatus: { open: "Offen", progress: "In Arbeit", fixed: "Behoben", wontfix: "Wird nicht behoben" },
+      edit: "Bearbeiten", del: "Löschen", save: "Speichern", cancel: "Abbrechen", confirmDelete: "Diese Fehlermeldung löschen?", reply: "Antwort", statusLabel: "Status", saved: "Gespeichert."
     }
   };
   var GOOD = { imported: 1, subtitles: 1, closed: 1, "nothing-better": 1 };
@@ -109,9 +129,26 @@
   function sentText(t, n, skipped) { return t.sent(n, skipped); }
   function limitText(t, daily) { return t.noneLeft(daily); }
 
+  var BUG_STATUSES = ["open", "progress", "fixed", "wontfix"];
+  var BUG_CLS = { open: "muted", progress: "warn", fixed: "ok", wontfix: "bad" };
+  // wide screens show the title report and the bug report side by side; phones start with a choice (#title, #bug)
+  function viewOf(hash, wide) {
+    if (/^#r=[0-9a-f]{12}$/.test(hash || "")) return "status";
+    if (wide) return "both";
+    return hash === "#title" ? "title" : hash === "#bug" ? "bug" : "choice";
+  }
+  function viewParam(search) {
+    var v = new URLSearchParams(search || "").get("view");
+    return v === "bug" || v === "title" ? "#" + v : null;
+  }
+  function bugStatusInfo(t, s) { return { text: t.bugStatus[s] || String(s || ""), cls: BUG_CLS[s] || "muted" }; }
+  function bugBody(text, device) { return { text: String(text || "").trim(), device: String(device || "").trim() }; }
+  function bugLeftText(t, me) { return me.admin ? t.bugAdmin : me.bugsLeft > 0 ? t.bugLeft(me.bugsLeft) : t.bugNoneLeft(me.bugsDaily); }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = { pickLang: pickLang, statusInfo: statusInfo, linkQuery: linkQuery, itemLabel: itemLabel, browseQuery: browseQuery, rowLabel: rowLabel, TEXT: TEXT, REASONS: REASONS,
-      toggle: toggle, reportBody: reportBody, sentText: sentText, limitText: limitText };
+      toggle: toggle, reportBody: reportBody, sentText: sentText, limitText: limitText, viewOf: viewOf, bugStatusInfo: bugStatusInfo, BUG_STATUSES: BUG_STATUSES, bugBody: bugBody,
+      bugLeftText: bugLeftText, viewParam: viewParam };
     return;
   }
 
@@ -120,7 +157,8 @@
   document.documentElement.lang = lang;
   document.title = t.title;
   var app = document.getElementById("app");
-  var state = { me: null, item: null, seasons: null, reason: null, poll: null, browse: { kind: "movie", sort: "az", items: [], page: 0, pages: 0, sorts: ["az", "year", "added"], busy: false, loaded: false } };
+  var WIDE = window.matchMedia("(min-width: 960px)");
+  var state = { me: null, item: null, seasons: null, reason: null, poll: null, bug: { open: false, text: "", device: "", list: null, editing: null, editText: "", editDevice: "", notice: null }, bugEl: null, browse: { kind: "movie", sort: "az", items: [], page: 0, pages: 0, sorts: ["az", "year", "added"], busy: false, loaded: false } };
 
   function el(tag, attrs, kids) {
     var e = document.createElement(tag);
@@ -154,14 +192,172 @@
   function render() {
     clearTimeout(state.poll);
     app.textContent = "";
-    var m = /^#r=([0-9a-f]{12})$/.exec(location.hash);
-    if (m) return renderStatus(m[1]);
-    app.appendChild(header());
-    app.appendChild(findCard());
-    if (!state.item) app.appendChild(browseCard());
-    if (state.item && state.item.kind === "tv") app.appendChild(episodeCard());
-    if (state.item && (state.item.kind === "movie" || state.item.episodeIds.length)) app.appendChild(reasonCard());
-    app.appendChild(listCard());
+    var v = viewOf(location.hash, WIDE.matches);
+    app.className = v === "both" ? "wide" : "";
+    state.bugEl = null;
+    if (v === "status") return renderStatus(location.hash.slice(3));
+    if (v === "choice") return renderChoice();
+    if (v === "both") {
+      var main = el("div", { class: "col-main" });
+      var side = el("aside", { class: "col-side", "data-bug-side": true });
+      app.appendChild(main);
+      app.appendChild(side);
+      titleInto(main);
+      bugsInto(side, true);
+      return;
+    }
+    app.appendChild(el("p", {}, [el("a", { href: "#", "data-back": true, text: t.backChoice })]));
+    if (v === "title") return titleInto(app);
+    var box = el("div", {});
+    app.appendChild(box);
+    bugsInto(box, false);
+  }
+
+  function titleInto(box) {
+    box.appendChild(header());
+    box.appendChild(findCard());
+    if (!state.item) box.appendChild(browseCard());
+    if (state.item && state.item.kind === "tv") box.appendChild(episodeCard());
+    if (state.item && (state.item.kind === "movie" || state.item.episodeIds.length)) box.appendChild(reasonCard());
+    box.appendChild(listCard());
+  }
+
+  function renderChoice() {
+    app.appendChild(el("header", {}, [el("h1", { text: "⚠ " + t.title }), el("p", { class: "muted", text: t.choose })]));
+    [["#title", "🎬", t.choiceTitle, t.choiceTitleSub], ["#bug", "🐞", t.choiceBug, t.choiceBugSub]].forEach(function (c) {
+      app.appendChild(el("a", { class: "choice", href: c[0], "data-choice": c[0].slice(1) }, [el("span", { class: "icon", "aria-hidden": "true", text: c[1] }),
+        el("b", { text: c[2] }), el("span", { class: "muted", text: c[3] })]));
+    });
+  }
+
+  // ---------- bug reports ----------
+
+  function bugsInto(box, side) {
+    state.bugEl = { box: box, side: side };
+    drawBugs();
+    if (!state.bug.list && !state.bug.loading) loadBugs();
+  }
+
+  function drawBugs() {
+    if (!state.bugEl) return;
+    var box = state.bugEl.box, side = state.bugEl.side, b = state.bug, me = state.me;
+    box.textContent = "";
+    var notice = b.notice ? el("p", { class: "status ok", role: "status", "data-bug-sent": true, text: b.notice }) : null;
+    b.notice = null;
+    box.appendChild(el("header", {}, [side ? el("h2", { class: "side-title", text: t.bugSide }) : el("h1", { text: "🐞 " + t.bugTitle }),
+      el("p", { class: "muted", text: t.bugIntro }), el("p", { class: "muted", "data-bug-left": true, text: me ? bugLeftText(t, me) : "" }), notice]));
+    var form = el("section", { class: "card", "data-bug-form": true });
+    if (side && !b.open) {
+      form.appendChild(el("button", { type: "button", "data-bug-open": true, class: "wide-btn", text: t.bugOpen, on: { click: function () { b.open = true; drawBugs(); } } }));
+    } else {
+      form.appendChild(bugForm());
+    }
+    box.appendChild(form);
+    box.appendChild(bugList());
+  }
+
+  function bugFields(text, device, onText, onDevice) {
+    var area = el("textarea", { maxlength: "2000", rows: "4", "aria-label": t.bugWhat, "data-bug-text": true, on: { input: function () { onText(area.value); } } });
+    area.value = text;
+    var dev = el("input", { type: "text", maxlength: "100", placeholder: t.bugDeviceHint, "aria-label": t.bugDevice, "data-bug-device": true, on: { input: function () { onDevice(dev.value); } } });
+    dev.value = device;
+    return { area: area, dev: dev, nodes: [el("label", { class: "field", text: t.bugWhat }, []), area, el("label", { class: "field", text: t.bugDevice }), dev] };
+  }
+
+  function bugForm() {
+    var b = state.bug;
+    var send = el("button", { type: "submit", text: t.bugSend });
+    var msg = el("p", { class: "err", role: "alert" });
+    function update() {
+      var over = state.me && !state.me.admin && state.me.bugsLeft <= 0;
+      send.disabled = over || !b.text.trim();
+    }
+    var f = bugFields(b.text, b.device, function (v) { b.text = v; update(); }, function (v) { b.device = v; });
+    var form = el("form", {}, f.nodes.concat([el("div", { class: "row" }, [send]), msg]));
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      send.disabled = true;
+      send.textContent = t.sending;
+      api("/api/bugs", bugBody(b.text, b.device)).then(function () {
+        b.text = ""; b.device = ""; b.open = false; b.notice = t.bugSent;
+        return Promise.all([api("/api/me").then(function (me) { state.me = me; }), loadBugs(true)]);
+      }).then(drawBugs).catch(function (e) {
+        msg.textContent = errText(e);
+        send.textContent = t.bugSend;
+        update();
+      });
+    });
+    update();
+    return form;
+  }
+
+  function loadBugs(quiet) {
+    state.bug.loading = true;
+    return api("/api/bugs").then(function (j) { state.bug.loading = false; state.bug.listErr = null; state.bug.list = j.bugs; if (!quiet) drawBugs(); })
+      .catch(function (e) { state.bug.loading = false; state.bug.list = state.bug.list || []; state.bug.listErr = errText(e); if (!quiet) drawBugs(); });
+  }
+
+  function bugList() {
+    var b = state.bug, admin = state.me && state.me.admin;
+    var c = el("section", { class: "card", "data-bug-list": true }, [el("h2", { text: admin ? t.bugsAll : t.bugsMine })]);
+    if (!b.list) { c.appendChild(el("p", { class: "muted", text: b.listErr || "…" })); return c; }
+    if (!b.list.length) c.appendChild(el("p", { class: "muted", text: b.listErr || t.bugsNone }));
+    b.list.forEach(function (r) { c.appendChild(bugItem(r, admin)); });
+    return c;
+  }
+
+  function bugItem(r, admin) {
+    var b = state.bug, s = bugStatusInfo(t, r.status);
+    var item = el("div", { class: "item", "data-bug": r.id });
+    var msg = el("p", { class: "err", role: "alert" });
+    if (b.editing === r.id) {
+      var save = el("button", { type: "submit", text: t.save });
+      var f = bugFields(b.editText, b.editDevice, function (v) { b.editText = v; save.disabled = !v.trim(); }, function (v) { b.editDevice = v; });
+      var form = el("form", {}, f.nodes.concat([el("div", { class: "row" }, [save,
+        el("button", { type: "button", class: "plain", text: t.cancel, on: { click: function () { b.editing = null; drawBugs(); } } })]), msg]));
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        save.disabled = true;
+        var body = bugBody(b.editText, b.editDevice);
+        body.id = r.id;
+        api("/api/bugs/edit", body).then(function () { b.editing = null; return loadBugs(true); }).then(drawBugs).catch(function (e) { msg.textContent = errText(e); save.disabled = false; });
+      });
+      item.appendChild(form);
+      return item;
+    }
+    item.appendChild(el("div", { class: "hdr" }, [el("p", { class: "bugtext", text: r.text }), el("span", { class: "chip " + s.cls, "data-bug-status": r.status, text: s.text })]));
+    var meta = [new Date(r.at).toLocaleDateString(lang)];
+    if (r.device) meta.push(r.device);
+    if (admin) meta.push(t.reportedBy + " " + r.user);
+    item.appendChild(el("p", { class: "muted break", text: meta.join(" · ") }));
+    if (r.reply) item.appendChild(el("p", { class: "reply", "data-bug-reply": true, text: r.reply }));
+    if (r.editable) {
+      item.appendChild(el("div", { class: "row acts" }, [
+        el("button", { type: "button", class: "plain small", "data-bug-edit": true, text: t.edit, on: { click: function () { b.editing = r.id; b.editText = r.text; b.editDevice = r.device || ""; drawBugs(); } } }),
+        el("button", { type: "button", class: "plain small", "data-bug-delete": true, text: t.del, on: { click: function () {
+          if (!window.confirm(t.confirmDelete)) return;
+          api("/api/bugs/delete", { id: r.id }).then(function () { return loadBugs(true); }).then(drawBugs).catch(function (e) { msg.textContent = errText(e); });
+        } } })]));
+    }
+    if (admin) item.appendChild(adminRow(r, msg));
+    item.appendChild(msg);
+    return item;
+  }
+
+  function adminRow(r, msg) {
+    var sel = el("select", { "aria-label": t.statusLabel, "data-bug-set": true });
+    BUG_STATUSES.forEach(function (s) { sel.appendChild(el("option", { value: s, selected: s === r.status, text: t.bugStatus[s] })); });
+    var reply = el("input", { type: "text", maxlength: "500", placeholder: t.reply, "aria-label": t.reply, "data-bug-reply-input": true });
+    reply.value = r.reply || "";
+    var save = el("button", { type: "submit", class: "small", text: t.save });
+    var form = el("form", { class: "admin-row" }, [sel, reply, save]);
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      save.disabled = true;
+      api("/api/bugs/status", { id: r.id, status: sel.value, reply: reply.value.trim() }).then(function () { return loadBugs(true); }).then(drawBugs)
+        .catch(function (e) { msg.textContent = errText(e); save.disabled = false; });
+    });
+    return form;
   }
 
   function findCard() {
@@ -333,7 +529,7 @@
   }
 
   function renderStatus(id) {
-    app.appendChild(el("p", {}, [el("a", { href: "#", text: t.back })]));
+    app.appendChild(el("p", {}, [el("a", { href: WIDE.matches ? "#" : "#title", text: t.back })]));
     var c = el("section", { class: "card", "data-status": true }, [el("p", { class: "muted", text: "…" })]);
     app.appendChild(c);
     api("/api/report?id=" + id).then(function (r) {
@@ -355,11 +551,14 @@
   }
 
   window.addEventListener("hashchange", render);
+  if (WIDE.addEventListener) WIDE.addEventListener("change", render);
   api("/api/me").then(function (me) {
     state.me = me;
     var q = linkQuery(location.search);
+    var v = viewParam(location.search);
+    if (!q && v) history.replaceState(null, "", location.pathname + v);
     if (!q) return render();
-    history.replaceState(null, "", location.pathname + location.hash);
+    history.replaceState(null, "", location.pathname + (WIDE.matches ? location.hash : "#title"));
     return api("/api/resolve?" + q).then(function (r) { choose(r, r.episodeId); }).catch(function () { render(); });
   }).catch(function (e) { app.textContent = errText(e); });
 })();

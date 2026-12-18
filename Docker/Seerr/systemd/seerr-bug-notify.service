@@ -1,0 +1,27 @@
+[Unit]
+Description=Telegram for every new bug report on report.holy-grail.ch (README "Bug reports")
+Documentation=file:///home/buntu/Projects/Docker/Seerr/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root (65127 has no user entry) to read bugs.json in download-now's 0700 folder; root-owned copy (README "Bug reports"), never the buntu-writable repo file.
+ExecStart=/usr/local/lib/seerr-bug-notify/bug-notify.sh
+Environment=BUGS_FILE=/srv/appdata/seerr-download-now/bugs.json
+EnvironmentFile=/home/buntu/Projects/Docker/_global/secrets/oob-alert.env
+LoadCredential=telegram:/home/buntu/Projects/Docker/_global/secrets/telegram_bot_token
+StateDirectory=seerr-bug-notify
+TimeoutStartSec=2min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+UMask=0077

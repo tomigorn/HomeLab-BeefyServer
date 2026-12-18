@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.parse
 
+import bugs
 import manual
 
 NOW = time.time
@@ -659,7 +660,8 @@ def handle(dn, method, path, headers, body, deps):
 
 
 def route(dn, deps, user, admin, method, path, q, headers, body):
-    if method == "POST" and path == "/api/report":
+    req = None
+    if method == "POST":
         h = {k.lower(): v for k, v in headers.items()}
         if h.get("origin") != getattr(deps, "report_origin", None):
             raise Refused(403, "origin")
@@ -671,11 +673,18 @@ def route(dn, deps, user, admin, method, path, q, headers, body):
             raise Refused(400, "bad request") from None
         if not isinstance(req, dict):
             raise Refused(400, "bad request")
+    if path == "/api/bugs" or path.startswith("/api/bugs/"):
+        try:
+            return bugs.route(deps.manual_file, user, admin, method, path, req)
+        except bugs.Refused as e:
+            raise Refused(e.status, e.error) from None
+    if method == "POST" and path == "/api/report":
         return create(dn, deps, user, admin, req)
     if method != "GET":
         raise Refused(404, "not found")
     if path == "/api/me":
-        return {"user": user, "admin": admin, "left": None if admin else max(0, DAILY - used_today(deps, user)), "daily": DAILY}
+        return {"user": user, "admin": admin, "left": None if admin else max(0, DAILY - used_today(deps, user)), "daily": DAILY,
+                "bugsLeft": bugs.left(deps.manual_file, user, admin), "bugsDaily": bugs.DAILY}
     if path == "/api/search":
         return {"results": search(deps, (q.get("q") or [""])[0])}
     if path == "/api/browse":
