@@ -595,14 +595,17 @@ class Accounts(unittest.TestCase):
         self.assertNotIn("subdl", a)
         self.assertIn("opensubtitlescom", a)
 
-    def test_failure_falls_back_and_waits_for_the_ttl(self):
+    def test_failure_falls_back_and_retries_after_a_short_wait(self):
         calls = []
         with tempfile.TemporaryDirectory() as d:
             st = pathlib.Path(d) / "acc.json"
             a = iu.accounts(self.fetchers(calls, fail=("subdl",)), st, self.NOW)
-            iu.accounts(self.fetchers(calls, fail=("subdl",)), st, self.NOW + dt.timedelta(minutes=1))
+            iu.accounts(self.fetchers(calls, fail=("subdl",)), st, self.NOW + dt.timedelta(seconds=30))
+            self.assertEqual(calls.count("subdl"), 1)
+            b = iu.accounts(self.fetchers(calls), st, self.NOW + dt.timedelta(minutes=3))
         self.assertNotIn("subdl", a)
-        self.assertEqual(calls.count("subdl"), 1)
+        self.assertEqual(calls.count("subdl"), 2)
+        self.assertEqual(b["subdl"]["searches"]["used"], 989)
 
 
 class OpenSubtitlesLogin(unittest.TestCase):
