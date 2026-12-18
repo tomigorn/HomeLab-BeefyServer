@@ -103,13 +103,15 @@ Quiet HDD (11.8 GB, service hardening via `systemd-run`, idle class): copy 130 M
 
 Result: during a backfill the inflow (≈ 1.2 TB/day) is larger than any mover window, so downloads spill onto the HDD until the queue is through (≈ 5 nights). The night slot roughly matches that rate; normal weeks (≈ 60 GB/day) need the 04:00 run only.
 
-Options not applied (need the owner, storage rules: pool changes need a yes):
+Applied 2026-12-18 (owner yes): SABnzbd `incomplete` on the NVMe, details in `Docker/Movie-Downloads/README.md` "SABnzbd scratch on the NVMe". Options not applied (need the owner, storage rules: pool changes need a yes):
 
 | Option | Effect | Cost / risk |
 |---|---|---|
-| SABnzbd `incomplete` on the NVMe (`/`, 683 G free) | articles and RARs (≈ 2 × each download) no longer written to the pool SSDs; unpack still writes the final file into `usenet/complete` on the pool | NVMe space during a backfill (one job at a time: ≤ 2 × the largest job); SABnzbd folder change + a bind mount; no pool change |
+| **Applied 2026-12-18:** SABnzbd `incomplete` on the NVMe (`/srv/scratch/sabnzbd`, `/`, 683 G free) | articles and RARs (≈ 2 × each download) no longer written to the pool SSDs; unpack still writes the final file into `usenet/complete` on the pool | NVMe space during a backfill (one job at a time: ≤ 2 × the largest job); SABnzbd folder change + a bind mount; no pool change |
 | Lower `minfreespace` on the SSDs (20 % → 15 %) | ~0.7 TB more SSD before the spill | a pool change (needs a yes); QVO write speed drops when nearly full |
 | Mover thresholds 70/60 → lower | none during a backfill (the mover is time-bound, not threshold-bound) | more HDD wakes in normal weeks |
+
+Alert: `BeefyNvmeLow` (fastpi `Docker/grafana/prometheus/rules/beefy-storage.yml`) warns below 250 GB free on the NVMe; the figures `beefy_nvme_size_bytes` / `beefy_nvme_avail_bytes` come from `Docker/Seerr/scripts/indexer-usage.py` (`storage.prom`, statvfs of `/srv/scratch/sabnzbd`). SABnzbd itself pauses below 150 GB (`download_free`).
 
 Order stays oldest last use first (LRU, like any cache eviction): sorting by size or small titles first would put newer titles on the HDD while older ones stay hot. A big title does not block the night: each file moves atomically, a stop between files leaves the title whole under `/srv/video`, the rest goes first next night; the bytes freed per night are the same.
 
@@ -737,9 +739,8 @@ Mount **`/srv/video`** (not its subfolders separately) into the video apps. Same
   the usenet copy is cleaned up, only the single library link remains and the mover can demote it
   the moment it goes cold.
 - Heavy unpack writes hit the QVO SLC cliff (§2). Keeping `incomplete/` on SSD (default via
-  `category.create=ff`) is fine; an NVMe scratch dir is an optional optimization, **not**
-  required, and would be the one place a usenet client uses a non-pool path (still not tier
-  knowledge — just a faster scratch).
+  `category.create=ff`) is fine; an NVMe scratch dir (done 2026-12-18, `/srv/scratch/sabnzbd`) is the one place a usenet
+  client uses a non-pool path (still not tier knowledge — just a faster scratch).
 
 ### 13.5 Prowlarr (the Servarr indexer manager)
 

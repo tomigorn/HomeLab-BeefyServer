@@ -131,7 +131,7 @@ paths, so don't improvise alternatives:
 ├── torrents/movies/            qBittorrent save path (radarr category)
 ├── torrents/tv/                qBittorrent save path (sonarr category)
 ├── usenet/
-│   ├── incomplete/             SABnzbd scratch + unpack
+│   ├── incomplete/             unused since 2026-12-18 (SABnzbd scratch is on the NVMe, see below)
 │   └── complete/{movies,tv}/   SABnzbd finished, pre-import (categories movies, tv)
 ├── media/movies/               <- Radarr root folder; Jellyfin reads this :ro
 ├── media/tv/                   <- Sonarr root folder; Jellyfin reads this :ro
@@ -149,7 +149,7 @@ than an instant hardlink. Configure the apps with these **container** paths:
 | qBittorrent | seed limits | **no seeding: ratio 0 / 0 min, then stop; upload 5 MiB/s while downloading (1 KiB/s in playback alt mode)** ([No seeding](#no-seeding)) |
 | movie-downloads bridge | `ip_range` | subnet `172.28.10.0/24`, dynamic addresses only in `.0/25` (2026-10-28, review S-13): the pinned `.201`-`.205` can never go to another container. Changing it recreates the network: `docker compose down` Seerr, Antivirus, Movie-Downloads, then `up -d` in reverse |
 | qBittorrent | no-password bypass | only vpn-status .203, ClamAV queue worker .204 (stops/tags an infected torrent; pinned in compose, added by `scripts/clamav-hooks.sh`), Seerr download-now .205 (moves/starts night torrents; added by `../Seerr/scripts/download-now-setup.sh`), and 192.168.1.2 (Traefik; accepted 2026-11-01, review S-14: fastpi is trusted and DOCKER-USER limits :8080 to it, a second qBittorrent login behind Authentik is not wanted); localhost has no bypass since 2026-10-31 (B-02: `qbit-port.sh` and the ClamAV autorun log in with `/run/secrets/qbit-webui.password`); everything else needs the password, including Radarr/Sonarr (their qBittorrent clients log in as `admin`; credentials written by `scripts/night-downloads-setup.sh` from the secret file), the host scripts and every other bridge (they arrive as the gateway .1, removed 2026-10-28, review S-01). Change: `app/setPreferences` key `bypass_auth_subnet_whitelist`; rollback: `backups/pre-qbit-password-2026-10-28/rollback.sh` (not in git, puts .1 back), `backups/pre-qbit-arr-creds-2026-10-28/rollback.sh` (puts .201/.202 back) |
-| SABnzbd | incomplete / complete | `/data/usenet/incomplete` / `/data/usenet/complete/movies` |
+| SABnzbd | incomplete / complete | `/incomplete` (NVMe, [scratch](#sabnzbd-scratch-on-the-nvme)) / `/data/usenet/complete/movies` |
 | Radarr | root folder | `/data/media/movies` |
 | Radarr | **Use Hardlinks instead of Copy** | **on** (§13.6) |
 | Radarr | Recycle Bin | `/data/.recyclebin`, own cleanup ([Recycle bin](#recycle-bin)) |
@@ -194,10 +194,26 @@ sudo ~/Projects/Server/3-Storage-Layout-and-Spindown/tier-move demote media/movi
 | App | Setting | Value |
 |---|---|---|
 | Radarr, Sonarr | Media Management → Minimum Free Space | 5896192 MB (= 5758 GiB): imports refused below |
-| SABnzbd | Folders → Minimum free space (temporary + completed), auto-resume | `5758G`, `fulldisk_autoresume = 1` |
+| SABnzbd | Folders → Minimum free space: temporary (NVMe) / completed (pool), auto-resume | `150G` / `5758G`, `fulldisk_autoresume = 1` |
 | qBittorrent | no own setting: `scripts/night-downloads.py` (every 2 min) stops every downloading torrent below 5758 GiB pool free and restarts the ones it stopped from 5858 GiB (night torrents follow the night rules again). State `disk_held` in `night-downloads.json`; env `ND_MIN_FREE_GIB` | 5758 GiB |
 
 Hardlinks still work when a download lands on ssd-hot2 or the HDD: mergerfs creates the library folder on the download's branch (tested 2026-10-28).
+
+### SABnzbd scratch on the NVMe
+
+Since 2026-12-18 (owner yes) SABnzbd's temporary download folder is on the NVMe, so articles, RARs and par2 files no longer load the pool disks and unpack reads from the NVMe.
+
+| What | Value |
+|---|---|
+| Host path | `/srv/scratch/sabnzbd` on the root filesystem (NVMe, ext4), `2775` `65106:media` |
+| Container | `/srv/scratch/sabnzbd:/incomplete` in `docker-compose.yaml`; `sabnzbd.ini` `download_dir = /incomplete` |
+| Unchanged | `complete_dir = /data/usenet/complete` on the pool, so Sonarr/Radarr paths, remote path mappings and hardlinks stay as they were |
+| Why no cross-disk copy of the film | SABnzbd unpacks (also Direct Unpack) from the temporary folder into `_UNPACK_<job>` inside the completed folder and then renames it there: the film is written once, on the pool, and only the RARs live on the NVMe |
+| Space | one job at a time: its RARs + par2 (≤ the largest job); SABnzbd pauses below `download_free = 150G` on the NVMe (auto-resume); `BeefyNvmeLow` (fastpi) warns below 250 GB free, figures from `Docker/Seerr/scripts/indexer-usage.py`; storage doc "Capacity 2026-12-18" |
+| Old folder | `/srv/video/usenet/incomplete` stays empty; the 77 job folders of the paused queue were moved with SABnzbd stopped (queue ids identical after the restart) |
+| Check | `md.sab-incomplete-nvme`, `md.sab-low-space` (post-update check) |
+| Proof on the next night job | while it downloads: `ls /srv/scratch/sabnzbd/<job>` fills with `.rar`/`.par2` and grows, `/srv/video/usenet/incomplete` stays empty, a `_UNPACK_<job>` folder grows under `usenet/complete/<category>` (Direct Unpack), `iostat` shows the NVMe writing and the SSDs only the unpack |
+| Roll back | stop `movie-sabnzbd`, restore `backups/pre-sab-nvme-2026-12-18/sabnzbd.ini` and the compose line, move the job folders back from `/srv/scratch/sabnzbd`, `docker compose up -d --no-deps sabnzbd` (backup folder not in git) |
 
 original-audio (mkvpropedit edits in place) takes the shared media lock `/run/lock/beefy-media.lock` (`flock -w 1800` in both units), so it never edits a file the mover is copying.
 
