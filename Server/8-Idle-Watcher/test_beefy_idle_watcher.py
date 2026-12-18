@@ -33,6 +33,14 @@ class TestConnections(unittest.TestCase):
                "ESTAB 0 0 192.168.1.102:51118 160.79.104.10:443\n")
         self.assertEqual(count_inbound(txt, {22, 9001}, {22}), 1)
 
+    def test_count_inbound_ignores_loopback_clients(self):
+        # beefy's own jobs call Radarr/Sonarr on 127.0.0.1 (docker-proxy) every few minutes: that is no one using a service
+        txt = ("ESTAB 0 0 127.0.0.1:7878 127.0.0.1:44806\n"
+               "ESTAB 0 0 [::1]:8989 [::1]:51346\n"
+               "ESTAB 0 0 [::ffff:127.0.0.1]:8096 [::ffff:127.0.0.1]:40000\n"
+               "ESTAB 0 0 192.168.1.102:9001 192.168.1.2:55512\n")
+        self.assertEqual(count_inbound(txt, {7878, 8989, 8096, 9001}, {22}), 1)
+
     def test_count_inbound_none(self):
         self.assertEqual(count_inbound("", {22, 9001}, {22}), 0)
 

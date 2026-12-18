@@ -104,6 +104,8 @@ Each is small and independent; a probe answers exactly "is *this* signal busy?"
 | Sessions, batches (shared file) | `beefy-keep-awake on` → `/run/beefy-keep-awake` | `beefy-keep-awake off` |
 | mover / ssd-rebalance / apt | own file `mover`, `ssd-rebalance`, `apt` in the dir | at the end |
 
+**Loopback is no user** (v1.13.0, 2026-12-18): an inbound connection from 127.0.0.0/8 or ::1 never counts as `conns`: it is beefy's own job calling an app (Radarr/Sonarr through docker-proxy on 127.0.0.1). Found 2026-12-18 (23 h awake): from 11:10 the idle count reached 13-14 min again and again and was reset by such calls and by the Radarr/Sonarr CPU of `quality-block`/`burnin-check` every 15 min (now every 20 min, `Docker/Movie-Downloads/README.md` "Quality check"). Rule: a job that runs while beefy is awake and costs CPU must not repeat every 15 min or faster (`IDLE_MINUTES`).
+
 **Search = busy** (v1.12.0, 2026-12-17): a Radarr/Sonarr `*Search` command queued or running (`/api/v3/command`, keys from `ARR_CONFIGS`) holds beefy, each at most `SEARCH_MAX_HOURS` (4) from its start; an unreachable app holds nothing. Why: indexer traffic runs through the VPN, which the net probe ignores, so a long anime search read as idle; a poweroff orphans the command and Sonarr never resumes it. Found 2026-12-16: two poweroffs orphaned six `SeriesSearch` commands; whole requested seasons were never searched (Kaguya-sama S03, Mob Psycho 100 S03, Code Geass S02, Black Clover S01E52+). Log `search=1`, metric `beefy_idle_busy{reason="search"}`.
 
 **Failed probe = busy** (since v1.11.1): a probe command (`ss`, `conntrack`, `ip`, `docker ps`, `ps`) that exits non-zero, times out or is missing counts as busy (`probe_error`), never as idle.

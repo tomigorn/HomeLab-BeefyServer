@@ -42,12 +42,19 @@ def parse_listen_ports(ss_ltn_text):
     return ports
 
 
+def _loopback(addr_port):
+    """127.0.0.0/8, ::1 or ::ffff:127.x as ss prints them (brackets for IPv6)."""
+    a = addr_port.rpartition(":")[0].strip("[]")
+    return a.startswith("127.") or a == "::1" or a.startswith("::ffff:127.")
+
+
 def count_inbound(ss_estab_text, listen_ports, exclude_ports):
     """Count established conns whose LOCAL port is a service port we host.
 
     `ss -tnH state established` lines carry two addr:port tokens (local, peer) in
     that order. Inbound to one of our listening ports (minus excluded, e.g. 22)
-    means someone is using a service.
+    means someone is using a service. A loopback peer is beefy's own job calling
+    an app (Radarr/Sonarr on 127.0.0.1), not a user: it never counts.
     """
     n = 0
     for line in ss_estab_text.splitlines():
@@ -56,7 +63,7 @@ def count_inbound(ss_estab_text, listen_ports, exclude_ports):
         if not toks:
             continue
         lport = int(toks[0].rpartition(":")[2])
-        if lport in listen_ports and lport not in exclude_ports:
+        if lport in listen_ports and lport not in exclude_ports and not (len(toks) > 1 and _loopback(toks[1])):
             n += 1
     return n
 
@@ -279,7 +286,7 @@ def first_inbound_peer(ss_estab_text, listen_ports, exclude_ports, ct_text,
         if len(toks) < 2:
             continue
         lport = int(toks[0].rpartition(":")[2])
-        if lport in listen_ports and lport not in exclude_ports:
+        if lport in listen_ports and lport not in exclude_ports and not _loopback(toks[1]):
             return toks[1]
     for line in ct_text.splitlines():
         if "ESTABLISHED" not in line:
@@ -943,7 +950,7 @@ def log(msg):
     print(msg, flush=True)
 
 
-VERSION = "1.12.0"   # bump on each release; logged at startup so journald records it
+VERSION = "1.13.0"   # bump on each release; logged at startup so journald records it
 
 
 # Elapsed time uses the MONOTONIC clock, never the wall clock: an NTP correction or
