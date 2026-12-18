@@ -205,7 +205,7 @@ original-audio (mkvpropedit edits in place) takes the shared media lock `/run/lo
 
 ### Disk priority
 
-Goal (owner 2026-11-17): a stream always wins the disk over downloads, imports, scans and the mover. Measured 2026-11-17, test notes below.
+Goal (owner 2026-11-17): a stream always wins the disk over downloads, imports, scans and the mover. Measured 2026-11-17, test notes below. Exception since 2026-12-18 (owner): the nightly mover runs at best-effort 7, on equal footing with streams, so it is not starved by the night imports; the copy stays capped.
 
 **Result (2026-11-17, download view `/srv/dlpool` live):** under full download load a stream reads as if nothing else ran.
 
@@ -219,16 +219,16 @@ Goal (owner 2026-11-17): a stream always wins the disk over downloads, imports, 
 |---|---|
 | Data disks run `mq-deadline` (kernel default), NVMe `none`; kernel has `io.prio.class` and `io.cost`, no `io.latency` | `io.weight` / systemd `IOWeight` / Docker `blkio_weight` do nothing (they need BFQ or io.cost); I/O classes (`ionice`, `IOSchedulingClass`, cgroup `io.prio.class`) do work |
 | A container sees the pool through a mergerfs process (`system.slice/srv-video.mount`, 2.40.2, no passthrough) | the disk sees all its reads and writes as that mergerfs's: a class or weight on a container cannot reach the disk, only one on the mount's cgroup |
-| The nightly ClamAV scan and the mover read and write the branches (`/srv/.disks/*`) directly | their own cgroup counts: idle class works |
+| The nightly ClamAV scan and the mover read and write the branches (`/srv/.disks/*`) directly | their own cgroup counts: the class works |
 
 Live:
 
 | What | How |
 |---|---|
-| Mover at idle class, its writeback too | `beefy-mover.service`: `IOSchedulingClass=idle` + `ExecStartPre=+` writes `idle` to its `io.prio.class` |
+| Mover at best-effort 7 (2026-12-18; at idle it got 19 MB/s while the night imports read the HDD, storage doc §5 "Mover speed") | `beefy-mover.service`: `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`; the copy stays capped by `TIER_BWLIMIT` |
 | Nightly scan at idle class | `clamav-scan.service`: `ExecStartPre=+` writes `idle` to the clamav container's `io.prio.class` before each run |
 | Downloads behind streams | SABnzbd, qBittorrent, clamav-queue on the download view `/srv/dlpool` (below) |
-| Checks | `host.io-sched`, `host.mover-io-idle`, `av.scan-io-idle` (CUSTOMIZATIONS.md) |
+| Checks | `host.io-sched`, `host.mover-io`, `av.scan-io-idle` (CUSTOMIZATIONS.md) |
 
 Test: 12 GiB "stream" file and an 8 GiB read + 8 GiB write load on `ssd-hot2` (scratch folder, deleted), 3-7 rounds each, nobody playing. Stream = 2 MiB reads at 40 MB/s (latency) then an unthrottled read (MB/s); load = 150 MB/s buffered writes + an unthrottled read.
 
