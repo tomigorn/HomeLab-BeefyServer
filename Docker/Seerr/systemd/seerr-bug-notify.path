@@ -1,0 +1,9 @@
+[Unit]
+Description=Telegram for every new bug report on report.holy-grail.ch, on every change of bugs.json
+Documentation=file:///home/buntu/Projects/Docker/Seerr/README.md
+
+[Path]
+PathChanged=/srv/appdata/seerr-download-now/bugs.json
+
+[Install]
+WantedBy=multi-user.target

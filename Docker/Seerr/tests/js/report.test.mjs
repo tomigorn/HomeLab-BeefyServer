@@ -72,3 +72,56 @@ test("sent note and daily limit in both languages, with the server's number", ()
   assert.equal(limitText(TEXT.en, 5), "You have used your 5 reports for today. Try again tomorrow.");
   assert.equal(limitText(TEXT.de, 5), "Du hast deine 5 Meldungen für heute gebraucht. Morgen wieder.");
 });
+
+const page = createRequire(import.meta.url)("../../download-now/report-www/report.js");
+
+test("which view: wide screens show both columns, phones start with the choice", () => {
+  const { viewOf } = page;
+  assert.equal(viewOf("", true), "both");
+  assert.equal(viewOf("#bug", true), "both");
+  assert.equal(viewOf("#title", true), "both");
+  assert.equal(viewOf("", false), "choice");
+  assert.equal(viewOf("#", false), "choice");
+  assert.equal(viewOf("#title", false), "title");
+  assert.equal(viewOf("#bug", false), "bug");
+  assert.equal(viewOf("#r=0123456789ab", false), "status");
+  assert.equal(viewOf("#r=0123456789ab", true), "status");
+  assert.equal(viewOf("#nonsense", false), "choice");
+});
+
+test("bug status text and colour in both languages", () => {
+  const { bugStatusInfo, TEXT, BUG_STATUSES } = page;
+  assert.deepEqual(BUG_STATUSES, ["open", "progress", "fixed", "wontfix"]);
+  for (const l of ["en", "de"]) for (const s of BUG_STATUSES) assert.ok(TEXT[l].bugStatus[s], `${l} ${s}`);
+  assert.deepEqual(bugStatusInfo(TEXT.en, "fixed"), { text: "Fixed", cls: "ok" });
+  assert.deepEqual(bugStatusInfo(TEXT.de, "progress"), { text: "In Arbeit", cls: "warn" });
+  assert.equal(bugStatusInfo(TEXT.en, "wontfix").cls, "bad");
+  assert.equal(bugStatusInfo(TEXT.en, "open").cls, "muted");
+});
+
+test("every text exists in both languages", () => {
+  const { TEXT } = page;
+  assert.deepEqual(Object.keys(TEXT.de).sort(), Object.keys(TEXT.en).sort());
+  assert.deepEqual(Object.keys(TEXT.de.errors).sort(), Object.keys(TEXT.en.errors).sort());
+});
+
+test("bug body is trimmed, device optional", () => {
+  const { bugBody } = page;
+  assert.deepEqual(bugBody("  Skipping fails \n", "  Samsung TV "), { text: "Skipping fails", device: "Samsung TV" });
+  assert.deepEqual(bugBody("x", ""), { text: "x", device: "" });
+});
+
+test("bug limit line", () => {
+  const { bugLeftText, TEXT } = page;
+  assert.equal(bugLeftText(TEXT.en, { admin: false, bugsLeft: 3, bugsDaily: 5 }), "You can send 3 more bug reports today.");
+  assert.equal(bugLeftText(TEXT.en, { admin: false, bugsLeft: 0, bugsDaily: 5 }), "You have used your 5 bug reports for today. Try again tomorrow.");
+  assert.equal(bugLeftText(TEXT.de, { admin: true, bugsLeft: null, bugsDaily: 5 }), "Admin: kein Tageslimit, du siehst alle Fehlermeldungen.");
+});
+
+test("?view= survives the login redirect (a #fragment does not)", () => {
+  const { viewParam } = page;
+  assert.equal(viewParam("?view=bug"), "#bug");
+  assert.equal(viewParam("?view=title"), "#title");
+  assert.equal(viewParam("?view=other"), null);
+  assert.equal(viewParam(""), null);
+});

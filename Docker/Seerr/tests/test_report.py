@@ -316,7 +316,7 @@ class Limits(unittest.TestCase):
         report.LIB.clear()
         for ref in ("radarr:15", "radarr:16", "radarr:17"):
             self.assertEqual(send(self.w, ref, "other", note="x")[0], 200, ref)
-        self.assertEqual(call(self.w, "GET", "/api/me")[1], {"user": "jane", "admin": False, "left": 0, "daily": 5})
+        self.assertEqual(call(self.w, "GET", "/api/me")[1], {"user": "jane", "admin": False, "left": 0, "daily": 5, "bugsLeft": 5, "bugsDaily": 5})
         status, out = send(self.w, "sonarr:5", "other", episode=502, note="x")
         self.assertEqual((status, out["error"]), (429, "limit"))
         report.NOW = lambda: T + DAY

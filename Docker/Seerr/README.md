@@ -667,10 +667,29 @@ A Done entry whose title's current file came from a known release (owner 2026-11
 |---|---|
 | Set up (secret, Bazarr key) | `scripts/report-setup.sh && scripts/download-now-setup.sh && sudo docker compose up -d download-now` |
 | Secret for fastpi's Traefik | `scripts/report-setup.sh --print-for-traefik` piped into fastpi `Traefik/traefik/dynamic/report-secret.yml` (mode 640, group 65026) |
-| Tests | `python3 tests/test_report.py`; JS `node --test tests/js/report.test.mjs tests/js/manual.test.mjs` |
+| Tests | `python3 tests/test_report.py`, `python3 tests/test_bugs.py`, `tests/test_bug_notify.sh`; JS `node --test tests/js/report.test.mjs tests/js/manual.test.mjs` (node on fastpi); browser `tests/test_report_layout.py` (1280 / 390 px, command in its docstring) |
 | Log | `sudo docker logs seerr-download-now 2>&1 \| grep report` |
 | Reports | `sudo jq '.problems[] \| select(.type=="report") \| {title, details, report, replace: .replace.state}' /srv/appdata/seerr-download-now/manual.json` |
 | Check | `../_global/scripts/post-update-check.sh Seerr` (`seerr.report-*`) |
+
+### Bug reports
+
+Problems that are not one title ("skipping doesn't work on our Samsung TV"), same site and login (spec `docs/specs/bug-reports.md`, 2026-12-18).
+
+- Page: ≥ 960 px the title report stays the wide main column, the bug report is a side column ("Something else broken?", form behind **+ Report a bug**, **Your bug reports** below). Phones: choice screen first (`#title` / `#bug`, **← Back**); Jellyfin links (`?type=…`) open `#title` directly. Links from outside use `?view=bug` / `?view=title` (a `#…` is lost on the way through the login); the Telegram message links `?view=bug`.
+- Report: text (required, ≤ 2000) + device / app (optional, ≤ 100). **5 per user per day** (own counter, deleting gives none back), admins unlimited.
+- Status: open → in progress → fixed / won't fix, with a reply (≤ 500) the reporter sees. The reporter edits or deletes while open; any other status locks it (back to open unlocks). Users see their own, admins (`streaming-admins`) all, with status + reply + **Save** on each.
+- API (report.py → `download-now/bugs.py`): `GET /api/bugs`, `POST /api/bugs`, `/api/bugs/edit`, `/api/bugs/delete`, `/api/bugs/status` (admins); same secret, Origin and JSON rules as the title report.
+- Store: `/srv/appdata/seerr-download-now/bugs.json` (+ `.bak`, `bugs.json.lock`), not `manual.json`; nothing on the Manual page.
+- Telegram: one per new report (user, device, first line), through `seerr-bug-notify.path` (on every change of bugs.json) → `seerr-bug-notify.service` (root, sandboxed, root-owned copy `/usr/local/lib/seerr-bug-notify/bug-notify.sh`; token as systemd credential, `CHAT_ID` from `_global/secrets/oob-alert.env`). Sent ids in `/var/lib/seerr-bug-notify/seen`; a failed send is retried on the next change.
+
+| Task | Command (in `Docker/Seerr/`) |
+|---|---|
+| List / show | `sudo docker exec seerr-download-now python3 /app/bugs.py list [--open]` (open + in progress) · `… show <id>` |
+| Set status | `sudo docker exec seerr-download-now python3 /app/bugs.py set <id> <open\|progress\|fixed\|wontfix> "<reply>"` |
+| Install notifier | `sudo install -d -m 0755 /usr/local/lib/seerr-bug-notify && sudo install -m 0755 scripts/bug-notify.sh /usr/local/lib/seerr-bug-notify/ && sudo install -m 0644 systemd/seerr-bug-notify.path systemd/seerr-bug-notify.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now seerr-bug-notify.path` (again after every change of `scripts/bug-notify.sh`) |
+| Log | `journalctl -u seerr-bug-notify.service`; `sudo docker logs seerr-download-now 2>&1 \| grep "bug report"` |
+| Check | `../_global/scripts/post-update-check.sh Seerr` (`seerr.report-bugs`) |
 
 ## Collections
 
