@@ -18,7 +18,7 @@ Status: 🔨 built 2026-12-18 (done-list 1–4 ✅); one owner question open (su
 | matched by ID, everything agrees | ManualImport (as before) | refused: Telegram line names the reason |
 | partial season pack | import + search missing (as before) | refused: Telegram line names the reason |
 | no title, folder gone (pool mounted) | **new** client entry removed, no blocklist, no search; digest `orphan_removed` | never |
-| not an upgrade, library has it, a later download imported after this grab | **new** Delete download (same flags as the page), digest `superseded_removed`; **only with `QW_DELETE_SUPERSEDED=1`** (off: owner 2026-12-01 "no auto-delete") | off: Telegram after 24 h, page button |
+| not an upgrade, library has it, a later download imported after this grab | **new** Delete download (same flags as the page), digest `superseded_removed`; **with `QW_DELETE_SUPERSEDED=1`** (on since 2026-12-18; off: owner 2026-12-01 "no auto-delete") | off: Telegram after 24 h, page button |
 | not an upgrade + a sample file beside it | **fixed** counted as not an upgrade (watchdog 24 h, page button) | Telegram after 24 h |
 | anything else blocked | none | Telegram after 30 min: up to 10 titles per app, each with a one-line reason |
 
@@ -31,12 +31,13 @@ Status: 🔨 built 2026-12-18 (done-list 1–4 ✅); one owner question open (su
 2. ✅ Live: inventory 15 → 0; watchdog `--dry-run` clean; real history shape checked (import events carry `downloadId`, Sonarr `/history?episodeId=` works).
 3. ✅ Post-update checks `md.superseded-history`, `seerr.manual-sample`; `seerr-download-now` restarted.
 4. ✅ Docs: Movie-Downloads README "Queue watchdog", Seerr README "Not an upgrade", CUSTOMIZATIONS.
-5. Owner answers the question below; on yes: `Environment=QW_DELETE_SUPERSEDED=1` in `systemd/queue-watchdog.service`, install, first digest line checked.
+5. ✅ Owner answered yes 2026-12-18; done: `Environment=QW_DELETE_SUPERSEDED=1` in `systemd/queue-watchdog.service`, install, first digest line checked.
 
 ## Open question
-- Superseded downloads: delete them automatically? The 2026-12-01 decision says no auto-delete; 12 of today's 15 items were this case, each proven by the title's history (another download imported after this one was grabbed), the library file is never touched. ⭐ yes, turn on `QW_DELETE_SUPERSEDED=1` (fewer Telegrams, no tap, disk space (SSD) freed at once) · no, keep the 24 h Telegram + Delete download on the page.
+- None (superseded question answered 2026-12-18, see Decisions).
 
 ## Decisions
 - 2026-12-01 owner: Delete download on the page, no auto-delete, watchdog alert after 24 h (spec `delete-download.md`).
 - 2026-12-17 owner: ID-match title also without its subtitle; numbering guard unchanged.
 - 2026-12-18 (owner's "as recommended"): sample files never decide a download's reason; orphans with no title and no folder are removed without blocklist; blocked Telegram lists reasons; superseded auto-delete built but off until the owner answers.
+- 2026-12-18 owner: yes, auto-delete superseded downloads; replaces the 2026-12-01 no-auto-delete decision for this proven case only.
