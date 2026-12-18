@@ -57,6 +57,7 @@ SUBDL_ME = "https://api.subdl.com/api/v1/me"
 OPENSUBS_API = "https://api.opensubtitles.com/api/v1"
 USER_AGENT = "indexer-bar v1"
 SUBDL_TTL, OPENSUBS_TTL = 300, 600
+ACCOUNT_RETRY = 90
 MDBLIST_USER = "https://api.mdblist.com/user"
 MDBLIST_TTL = 300
 API_TEXT = {"mdblist": {"kind": {"en": "Ratings for the Jellyfin suggestion lists (IMDb rating and votes)", "de": "Bewertungen für die Jellyfin-Vorschlagslisten (IMDb-Bewertung und Stimmen)"},
@@ -324,7 +325,7 @@ def opensubs_fetcher(creds, http=http_json):
 
 
 def accounts(fetchers, state_path, now):
-    """Provider account usage per subtitle id, each refreshed once per ttl (a failure waits too); only today's (UTC) numbers count."""
+    """Provider account usage per subtitle id, each refreshed once per ttl (a failure retries after ACCOUNT_RETRY seconds); only today's (UTC) numbers count."""
     state = {}
     try:
         state = json.loads(pathlib.Path(state_path).read_text())
@@ -334,7 +335,8 @@ def accounts(fetchers, state_path, now):
     for pid, (ttl, fetch) in fetchers.items():
         entry = state.setdefault(pid, {})
         tried = entry.get("tried")
-        if not tried or now - parse_time(tried) >= dt.timedelta(seconds=ttl) or tried[:10] != day:
+        wait = ttl if entry.get("data") and entry.get("day") == day else ACCOUNT_RETRY
+        if not tried or now - parse_time(tried) >= dt.timedelta(seconds=wait) or tried[:10] != day:
             entry["tried"] = iso(now)
             try:
                 entry.update(data=fetch(entry, now), day=day)
