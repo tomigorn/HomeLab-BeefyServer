@@ -199,7 +199,8 @@ fi
 if want sabnzbd; then
   check md.sab-host-whitelist '^sabnzbd,gluetun,sabnzbd\.holy-grail\.ch,192\.168\.1\.102$' "$(md_sab mode=get_config | jq -r '.config.misc.host_whitelist | join(",")' 2>&1)"
   check md.sab-unwanted-ext '^22 2 775$' "$(md_sab mode=get_config | jq -r '.config.misc | "\(.unwanted_extensions | length) \(.action_on_unwanted_extensions) \(.permissions)"' 2>&1)"
-  check md.sab-low-space '^5758G 5758G (true|1)$' "$(md_sab mode=get_config | jq -r '.config.misc | "\(.download_free) \(.complete_free) \(.fulldisk_autoresume)"' 2>&1)"
+  check md.sab-low-space '^150G 5758G (true|1)$' "$(md_sab mode=get_config | jq -r '.config.misc | "\(.download_free) \(.complete_free) \(.fulldisk_autoresume)"' 2>&1)"
+  check md.sab-incomplete-nvme '^/incomplete /srv/scratch/sabnzbd /dev/nvme[0-9a-z]+:ext4$' "$(md_sab mode=get_config | jq -r .config.misc.download_dir 2>&1) $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/incomplete"}}{{.Source}}{{end}}{{end}}' movie-sabnzbd 2>&1) $(findmnt -no SOURCE,FSTYPE -T /srv/scratch/sabnzbd 2>&1 | tr ' ' :)"
   check md.sab-integrity-script '^/clamav-hook \*=download-integrity\.py ok$' "$(md_sab mode=get_config | jq -r '"\(.config.misc.script_dir) *=\(.config.categories[] | select(.name == "*") | .script)"' 2>&1) $(docker exec movie-sabnzbd sh -c 'test -x /clamav-hook/download-integrity.py && test -x /clamav-hook/clamav-hook.py && command -v par2 >/dev/null && echo ok' 2>&1)"
   check md.sab-no-direct-write '^(0|false) (0|false)$' "$(md_sab mode=get_config | jq -r '.config.misc | "\(.direct_write) \(.enable_par_cleanup)"' 2>&1)"
   check md.sab-categories '^movies=movies movies-night=movies tv=tv tv-night=tv$' "$(md_sab mode=get_config | jq -r '[.config.categories | sort_by(.name)[] | select(.name | test("^(movies|tv)(-night)?$")) | "\(.name)=\(.dir)"] | join(" ")' 2>&1)"

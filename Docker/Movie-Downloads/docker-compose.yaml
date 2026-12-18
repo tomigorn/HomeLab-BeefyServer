@@ -256,6 +256,8 @@ services:
     volumes:
       - ${APPDATA_ROOT}/sabnzbd:/config
       - ${DL_ROOT}:/data   # the pool through the download view (README "Disk priority")
+      # Temporary download folder on the NVMe (README "SABnzbd scratch on the NVMe"): articles and RARs stay off the pool; unpacked files still go to /data/usenet/complete.
+      - /srv/scratch/sabnzbd:/incomplete
       # Completion scan (README "Completion scan"): the hook script and its metrics file.
       - ../Antivirus/hook:/clamav-hook:ro
       - /var/lib/clamav-scan/textfile:/clamav
