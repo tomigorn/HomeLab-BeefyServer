@@ -18,9 +18,9 @@ ExecStart=/usr/local/sbin/beefy-mover
 # here. It would have silently done nothing.
 TimeoutStartSec=7200
 Nice=10
-IOSchedulingClass=idle
-# IOSchedulingClass misses buffered writeback; the cgroup class puts the copy's writeback behind streams too (mq-deadline honours both).
-ExecStartPre=+/bin/sh -c 'echo idle > /sys/fs/cgroup/system.slice/beefy-mover.service/io.prio.class'
+# Best-effort, not idle: in the night window the imports and checks read the HDD at best-effort through /srv/video, and mq-deadline serves idle only when nothing else waits (2026-12-18: 19 MB/s at idle). Streams keep equal footing, the copy stays capped by TIER_BWLIMIT. Storage doc §5 "Mover speed 2026-12-18".
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 
 # Hardening. Needs real write access to /srv, so ProtectSystem=full rather than
 # strict, and ReadWritePaths for the pool and its metrics file.
