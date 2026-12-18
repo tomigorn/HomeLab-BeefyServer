@@ -16,6 +16,8 @@ A copy of prod Jellyfin (`../Jellyfin`) to try plugins, home rows and settings b
 
 Paused 2026-12-18 (owner: no beta now, nothing to test). `docker compose down` (data in `/srv/appdata/jellyfin-beta` kept, 3.9 GB SSD disk space), `jellyfin-beta-rows.timer` disabled. On fastpi the beta routes are in `Traefik/traefik/paused/jellyfin-beta.yml`; `dynamic/jellyfin-beta-off.yml` sends every beta address to the wiki notice https://wiki.holy-grail.ch/apps/beta/ (never wakes beefy). Authentik app and dashboard tile stay.
 
+While paused the `jfb.*` post-update checks are skipped (no container and the rows timer off).
+
 Re-enable: `sudo docker compose up -d` here, `systemctl --user enable --now jellyfin-beta-rows.timer`, then `Refresh from prod` (below); on fastpi (`~/Projects`) `git rm Docker/Traefik/traefik/dynamic/jellyfin-beta-off.yml && git mv Docker/Traefik/traefik/paused/jellyfin-beta.yml Docker/Traefik/traefik/dynamic/`, `docker logs --since 1m traefik`, and set the wiki notice `Wiki/site/docs/apps/beta.md` to what there is to test.
 
 ## Sign in

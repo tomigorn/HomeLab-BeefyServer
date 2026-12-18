@@ -1,7 +1,11 @@
 # Jellyfin-Beta customizations (Docker/CUSTOMIZATIONS.md "Jellyfin-Beta"). Sourced by post-update-check.sh.
 JFB_DIR="$DIR/../../Jellyfin-Beta"
 jfb_conf() { docker exec jellyfin-beta sh -c "$1" 2>&1; }
-if want jellyfin-beta; then
+# Paused (README "Paused", 2026-12-18): no container and the rows timer off = nothing to check
+jfb_paused() { ! docker inspect jellyfin-beta >/dev/null 2>&1 && ! systemctl --user is-enabled -q jellyfin-beta-rows.timer 2>/dev/null; }
+if want jellyfin-beta && jfb_paused; then
+  echo "  skip Jellyfin-Beta: paused (no container, rows timer off)"
+elif want jellyfin-beta; then
   check jfb.image-follows-prod '^same$' "$([ "$(docker inspect -f '{{.Config.Image}}' jellyfin-beta 2>&1)" = "$(docker inspect -f '{{.Config.Image}}' jellyfin 2>&1)" ] && echo same || echo differs)"
   check jfb.limits '^4294967296 ro 172\.28\.20\.0/24$' "$(docker inspect -f '{{.HostConfig.Memory}}' jellyfin-beta) $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/media"}}{{if .RW}}rw{{else}}ro{{end}}{{end}}{{end}}' jellyfin-beta) $(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' jellyfin-beta 2>&1)"
   check jfb.no-webhooks '^0 hooks$' "$(jfb_conf 'grep -c "<HookConfig>" /config/data/plugins/configurations/Jellyfin.Webhooks.xml || true') hooks"
