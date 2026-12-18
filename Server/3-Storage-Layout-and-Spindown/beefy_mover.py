@@ -60,6 +60,8 @@ class Conf:
     jf_key_file: str
     jf_prefix: str
     lock_wait: int
+    night_start: float = 0.75
+    night_deadline: str = "03:45"
 
     @classmethod
     def from_env(cls, env):
@@ -79,7 +81,8 @@ class Conf:
                    keep_awake=pathlib.Path(g("KEEP_AWAKE_FILE", "/run/beefy-keep-awake.d/mover")),
                    prom=pathlib.Path(g("PROM", "/var/lib/beefy-mover/mover.prom")), jf_url=g("JF_URL", "http://127.0.0.1:8096"),
                    jf_key_file=g("JF_KEY_FILE", "/home/buntu/Projects/Docker/Jellyfin/secrets/api-key"), jf_prefix=g("JF_PREFIX", "/media/"),
-                   lock_wait=int(g("TIER_LOCK_WAIT", "60")))
+                   lock_wait=int(g("TIER_LOCK_WAIT", "60")),
+                   night_start=float(g("NIGHT_SLOT_START_PCT", "75")) / 100, night_deadline=g("NIGHT_SLOT_DEADLINE", "03:45"))
 
 
 @dataclasses.dataclass
@@ -337,6 +340,17 @@ def deadline_at(conf, now, ratio=0):
         return None
     h, m = map(int, when.split(":"))
     return now.astimezone(TZ).replace(hour=h, minute=m, second=0, microsecond=0)
+
+
+def night_slot(conf):
+    """The extra run while beefy is awake for the night downloads (beefy-mover-night.timer): its own start fill and one deadline."""
+    return dataclasses.replace(conf, start=conf.night_start, deadline=conf.night_deadline, deadline_full=conf.night_deadline)
+
+
+def quiet_skip(conf, statvfs, now):
+    """Night slot under its start fill or at/after its deadline: exit before the API reads and without rewriting mover.prom (it keeps the last real run)."""
+    total, used = usage(statvfs, conf.hots)
+    return used / total < conf.start or now >= deadline_at(conf, now)
 
 
 @contextlib.contextmanager
@@ -613,8 +627,14 @@ def main(argv=None):
     ap.add_argument("--plan", action="store_true", help="list every title on the SSD in move order with size, last played, added and skip reason, whatever the fill level")
     ap.add_argument("--only", metavar="REL", help="move just this title (pool-relative), ignoring thresholds and play/add dates; all file guards stay")
     ap.add_argument("--no-deadline", action="store_true", help="ignore DEADLINE (manual daytime runs)")
+    ap.add_argument("--night-slot", action="store_true", help="extra run while beefy is up for the night downloads: only from NIGHT_SLOT_START_PCT, until NIGHT_SLOT_DEADLINE")
     a = ap.parse_args(argv)
     conf = Conf.from_env(os.environ)
+    if a.night_slot:
+        conf = night_slot(conf)
+        if quiet_skip(conf, os.statvfs, dt.datetime.now(TZ)):
+            print(f"beefy-mover: night slot - SSD under {100 * conf.start:g} % or past {conf.deadline}, nothing to do, HDD not touched")
+            return 0
     if a.dry_run:
         conf.dry_run = True
     now = dt.datetime.now(TZ).replace(microsecond=0)

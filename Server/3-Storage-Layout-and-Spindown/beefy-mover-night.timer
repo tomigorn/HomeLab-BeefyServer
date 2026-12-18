@@ -1,0 +1,11 @@
+[Unit]
+Description=Beefy mover night slot 00:35 (only while beefy is up for the night downloads, only from 75 % SSD)
+Documentation=file:///home/buntu/Projects/Server/3-Storage-Layout-and-Spindown.md
+
+[Timer]
+# A timer never wakes beefy from poweroff: the slot runs only when the night downloads (22:05 wake) or a stream keep it up. Persistent=false: a missed slot is not run later. Storage doc §5 "Night slot".
+OnCalendar=*-*-* 00:35:00 Europe/Zurich
+Persistent=false
+
+[Install]
+WantedBy=timers.target

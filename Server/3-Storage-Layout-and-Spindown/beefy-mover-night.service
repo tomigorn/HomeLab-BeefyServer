@@ -1,0 +1,45 @@
+[Unit]
+Description=Beefy tiering mover, night slot while beefy is up for the night downloads (only from NIGHT_SLOT_START_PCT)
+Documentation=file:///home/buntu/Projects/Server/3-Storage-Layout-and-Spindown.md
+# The pool must be up, or the mover would walk an empty directory and conclude
+# there is nothing to demote.
+RequiresMountsFor=/srv/video
+After=srv-video.mount
+Requires=srv-video.mount
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/beefy-mover.conf
+ExecStart=/usr/local/sbin/beefy-mover --night-slot
+# Stops between files at NIGHT_SLOT_DEADLINE (03:45, /etc/beefy-mover.conf), before the 03:55 wake and the 04:00 run; this hard stop at 4 h only catches a pathological run. Being killed is SAFE (copy to .tier-staging, verify, rename, then delete the source).
+#
+# TimeoutStartSec, not RuntimeMaxSec: for Type=oneshot the whole ExecStart is the
+# "start" phase, and systemd-analyze verify flags RuntimeMaxSec as having no effect
+# here. It would have silently done nothing.
+TimeoutStartSec=14400
+Nice=10
+# Best-effort, not idle: in the night window the imports and checks read the HDD at best-effort through /srv/video, and mq-deadline serves idle only when nothing else waits (2026-12-18: 19 MB/s at idle). Streams keep equal footing, the copy stays capped by TIER_BWLIMIT. Storage doc §5 "Mover speed 2026-12-18".
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# Hardening. Needs real write access to /srv, so ProtectSystem=full rather than
+# strict, and ReadWritePaths for the pool and its metrics file.
+NoNewPrivileges=true
+ProtectSystem=full
+# read-only: the Jellyfin API key lives in the Jellyfin project under /home/buntu
+ProtectHome=read-only
+ReadWritePaths=/srv/video /srv/.disks /run /var/lib/beefy-mover
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+# chmod with a setgid bit fails here (EPERM): tier-helper lets new library dirs inherit it from their parent (2775)
+RestrictSUIDSGID=true
+LockPersonality=true
+
+# Deliberately NO [Install] section. This is a oneshot activated by
+# beefy-mover-night.timer, and the timer does not need the service to be enabled. Having
+# WantedBy=multi-user.target here would invite someone to `systemctl enable
+# beefy-mover.service`, which makes it run on EVERY boot - outside the mover window
+# and without the timer's randomised delay. Enable the TIMER, never the service.

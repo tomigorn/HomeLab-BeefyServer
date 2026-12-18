@@ -62,6 +62,7 @@ of the time.
 | I/O class | best-effort 7 (since 2026-12-18; idle before) |
 | Fixes 2026-12-17 | EPERM on every new HDD dir since 2026-10-28 (`clone_dirs` chmod 2775 under `RestrictSUIDSGID`): each title failed once per new dir, 17 failures, 0 moved the last 3 nights, 20 HDD dirs left 2755 (repaired to the SSD's 2775). 04:01–04:52 overrun: the whole-title estimate (1.5 × size / 200 MiB/s) vs 23 MB/s real (HDD 80 % busy with imports that spilled onto it, mover at idle I/O) and the lock held for the whole title |
 | Mover speed 2026-12-18 | see the table below |
+| Night slot (2026-12-18) | `beefy-mover-night.timer` 00:35 → `beefy-mover --night-slot`: only while beefy is up anyway (night downloads, a stream; a timer never wakes it from S5), only from 75 % SSD (`NIGHT_SLOT_START_PCT`, else it exits before the API reads, HDD untouched, `mover.prom` kept), no file that would end after 03:45 (`NIGHT_SLOT_DEADLINE`). Same rules and guards as the 04:00 run. Why: see "Capacity 2026-12-18". Off: `sudo systemctl disable --now beefy-mover-night.timer` |
 | Duplicates | `beefy_mover_duplicates` = videos at the same path on an SSD and the HDD, counted again after the moves (a move overwrites the HDD copy with the verified one and deletes the SSD copy); the log names up to 10 (`on both an SSD and the HDD: …`). Before 2026-12-18 it was counted before the moves only: the catch-up run resolved the one duplicate but the metric kept saying 1 until the next run |
 | Output | `journalctl -u beefy-mover` (summary: titles moved = completed + in progress, files, bytes, MB/s); `/var/lib/beefy-mover/mover.prom` (fastpi alerts + morning digest): `moved_titles` (any file moved), `completed_titles`, `partial_titles` (stopped between files, rest next night), `moved_files`, `moved_bytes` (real bytes, also of partly moved titles), `duration_seconds`; `/var/lib/beefy-mover/smart-cycles.log` (HDD Start_Stop / Power_Cycle per night, to compare spin-ups per boot) |
 
@@ -87,6 +88,28 @@ Night 2026-12-18 04:04–05:48: 16 files, 121 GB in 104 min = **19 MB/s**; "The 
 | Rate estimate (1.5 × size at the run's rate) | ~1 min | none needed: it stopped 05:48 before a 7.9 GB file that would have ended after 05:50 |
 
 Quiet HDD (11.8 GB, service hardening via `systemd-run`, idle class): copy 130 MB/s, read back 133–264 MB/s, 62 MB/s per file. Catch-up run with the fixes (10:11–11:10, import wave running): 35 files, 205 GB (Money Heist completed, The Boys in progress) at **58 MB/s**, 0 failed, SSD 79.4 → 78.1 % (downloads kept landing); moved files open under `/srv/video` in Jellyfin and Sonarr.
+
+#### Capacity 2026-12-18
+
+| Figure | Value |
+|---|---|
+| SSD tier | 2 × 7.3 TB, 78.1 % used; mergerfs limit 80 % = ~0.3 TB left; target 60 % = 2.8 TB to move |
+| Imports (Radarr + Sonarr history) | 2026-12-08 to 12-14: 12-147 GB/day (≈ 60); 12-15 to 12-17: 505, 1191, 1179 GB/day (Sonarr backfill: Black Clover, Diplomatische Beziehungen S01-04, …) |
+| Still queued | Sonarr 202 items, 5.5 TB (night categories) |
+| Mover per night | 04:00-05:50 at 58 MB/s (HDD busy) ≈ 380 GB; ≤ 600 GiB cap |
+| Night slot | 00:35-03:45 ≈ 190 min ≈ 650 GB more at the same rate: ≈ 1 TB/night together |
+| Movable | 258 titles, 6.4 TiB eligible (`--plan`); 76 titles, 4.1 TiB held back (played or added in the last 7 days, changed < 24 h) |
+| On the HDD from the downloads | `hdd_overflow_files` 2120 = SABnzbd job folders in `usenet/incomplete` (1.7 GB, made at grab time while the SSDs sat at their limit); their articles land on the SSD again once it has room (`ff`) |
+
+Result: during a backfill the inflow (≈ 1.2 TB/day) is larger than any mover window, so downloads spill onto the HDD until the queue is through (≈ 5 nights). The night slot roughly matches that rate; normal weeks (≈ 60 GB/day) need the 04:00 run only.
+
+Options not applied (need the owner, storage rules: pool changes need a yes):
+
+| Option | Effect | Cost / risk |
+|---|---|---|
+| SABnzbd `incomplete` on the NVMe (`/`, 683 G free) | articles and RARs (≈ 2 × each download) no longer written to the pool SSDs; unpack still writes the final file into `usenet/complete` on the pool | NVMe space during a backfill (one job at a time: ≤ 2 × the largest job); SABnzbd folder change + a bind mount; no pool change |
+| Lower `minfreespace` on the SSDs (20 % → 15 %) | ~0.7 TB more SSD before the spill | a pool change (needs a yes); QVO write speed drops when nearly full |
+| Mover thresholds 70/60 → lower | none during a backfill (the mover is time-bound, not threshold-bound) | more HDD wakes in normal weeks |
 
 Order stays oldest last use first (LRU, like any cache eviction): sorting by size or small titles first would put newer titles on the HDD while older ones stay hot. A big title does not block the night: each file moves atomically, a stop between files leaves the title whole under `/srv/video`, the rest goes first next night; the bytes freed per night are the same.
 
