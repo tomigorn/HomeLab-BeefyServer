@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Adds or updates the FlareSolverr indexer proxy and the torrent indexers (1337x, The Pirate Bay, EZTV, Knaben) in Prowlarr; Prowlarr syncs them to Radarr and Sonarr. Idempotent.
 #   ~/Projects/Docker/Movie-Downloads/scripts/torrent-indexers.sh
-# Priority 40 (usenet 25-30, README "Indexers"). Each indexer twice: "<name>" with minimum seeders 5 for every title, "<name> (old-rare)" with 1, tagged old-rare in Radarr/Sonarr so only titles with that tag (Any quality profiles) use it.
+# Priority 40 (usenet 25-30, README "Indexers"). Each indexer twice: "<name>" with minimum seeders 5 for every title, "<name> (old-rare)" with 1, tagged old-rare in Radarr/Sonarr so only titles with that tag (Any quality profiles) use it; the twins of 1337x and EZTV are search only (no RSS).
 # Prowlarr's sync overwrites minimumSeeders in the apps but keeps their tags, so seeders live in Prowlarr (appMinimumSeeders) and the tag is set app-side after the sync. 1337x and EZTV (both Cloudflare-protected) go through the proxy via the Prowlarr tag "flaresolverr".
 set -euo pipefail
 
@@ -38,6 +38,8 @@ if [ -n "$proxy_id" ]; then p "/indexerProxy/$proxy_id" -X PUT -d @- <<<"$proxy"
 echo "FlareSolverr proxy ready, tag $TAG ($tag_id)"
 
 profile_id=$(p /appprofile | j 'import json,sys; print(next(a["id"] for a in json.load(sys.stdin) if a["name"]=="Standard"))')
+# The old-rare twin of a FlareSolverr (Cloudflare) site gets no RSS: the main copy's feed has the same releases, and both copies polled at once from Radarr and Sonarr hit 1337x's request limit (429/1015, 2026-12-18).
+search_profile_id=$(p /appprofile | j 'import json,sys; print(next(a["id"] for a in json.load(sys.stdin) if a["name"]=="Search only"))')
 
 # 1337x.to bans Proton exit addresses (Cloudflare error 1006, 2026-11-03); its official mirror only shows the solvable challenge.
 BASE_1337X=${BASE_1337X:-https://1337x.st/}
@@ -46,7 +48,8 @@ BASE_1337X=${BASE_1337X:-https://1337x.st/}
 for spec in "1337x|1" "The Pirate Bay|0" "EZTV|1" "Knaben|0"; do
   for variant in "$spec|${spec%|*}|$MINSEEDERS" "$spec|${spec%|*}$RARE_SUFFIX|$RARE_MINSEEDERS"; do
   IFS='|' read -r def tagged name minseeders <<<"$variant"
-  body=$( { p /indexer/schema; echo; p /indexer; } | DEF=$def NAME=$name TAGGED=$tagged TAG_ID=$tag_id PROFILE_ID=$profile_id PRIORITY=$PRIORITY MINSEEDERS=$minseeders BASE_1337X=$BASE_1337X j '
+  pid=$profile_id; [ "$tagged" = 1 ] && [ "$name" != "$def" ] && pid=$search_profile_id
+  body=$( { p /indexer/schema; echo; p /indexer; } | DEF=$def NAME=$name TAGGED=$tagged TAG_ID=$tag_id PROFILE_ID=$pid PRIORITY=$PRIORITY MINSEEDERS=$minseeders BASE_1337X=$BASE_1337X j '
 import json, os, sys
 raw, dec = sys.stdin.read(), json.JSONDecoder()
 schema, end = dec.raw_decode(raw)
@@ -68,7 +71,7 @@ print(json.dumps(ix))
   else
     id=$(p /indexer -X POST -d @- <<<"$body" | j 'import json,sys; print(json.load(sys.stdin)["id"])') || { echo "$name: Prowlarr rejected the indexer (connection test failed), nothing added" >&2; continue; }
   fi
-  echo "$name: Prowlarr indexer $id, priority $PRIORITY, min seeders $minseeders"
+  echo "$name: Prowlarr indexer $id, priority $PRIORITY, min seeders $minseeders$([ "$pid" = "$search_profile_id" ] && echo ", search only")"
   done
 done
 
