@@ -7,5 +7,6 @@ After=docker.service
 Type=oneshot
 User=buntu
 ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/queue-watchdog.py
+Environment=QW_DELETE_SUPERSEDED=1
 NoNewPrivileges=true
 PrivateTmp=true

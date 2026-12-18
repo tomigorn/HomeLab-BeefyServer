@@ -107,6 +107,7 @@ for app, key in (("radarr", "movieId"), ("sonarr", "episodeId")):
     ev = ((api("GET", "/history", {"eventType": 3, "pageSize": 1}) or {}).get("records") or [{}])[0]
     out += [app, str(bool(ev.get("downloadId")) and any(h.get("eventType") == "downloadFolderImported" and h.get("downloadId") == ev["downloadId"] for h in m.history_of(app, api, {key: ev.get(key)})))]
 print(*out)' "$MD_DIR/scripts/queue-watchdog.py" 2>&1)"
+  check md.watchdog-delete-superseded '^on$' "$(cmp -s "$MD_DIR/systemd/queue-watchdog.service" /etc/systemd/system/queue-watchdog.service && systemctl show -p Environment --value queue-watchdog.service | grep -q 'QW_DELETE_SUPERSEDED=1' && echo on || echo off)"
 fi
 if want radarr sonarr recyclarr; then
   check md.scoring 'all checks passed' "$(python3 "$MD_DIR/scripts/scoring-check.py" 2>&1 | tail -1)"
