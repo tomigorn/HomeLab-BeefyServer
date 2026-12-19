@@ -63,7 +63,13 @@ LIBRARY_LOCK = "/run/lock/burnin-library.lock"
 PENDING_HOURS, REPLACE_HOURS, MAX_TRIES, KEEP_DAYS = 24, 24, 3, 180
 QUIET = (22, 7)
 SKIP_NAMES = (" - 2160p upscale.",)
-SAMPLE = re.compile(r"(^|[\W_])sample([\W_]|$)", re.I)  # a release's sample clip: the apps never import it
+SAMPLE_STEM = re.compile(r"(^|[-. ])sample$", re.I)
+
+
+def is_sample(path):
+    """A release's sample clip (the apps never import it): stem `sample` or ending in -sample/.sample/ sample, or directly in a Sample(s) folder."""
+    folder, _, name = path.rpartition("/")
+    return bool(SAMPLE_STEM.search(name.rsplit(".", 1)[0])) or folder.rpartition("/")[2].lower() in ("sample", "samples")
 
 
 def live_frames(frames):
@@ -358,7 +364,7 @@ def host_path(path):
 def handle(apis, x, state, check, now, dry=False, action=ACTION, exists=os.path.exists):
     """One result line: ('done', entry or None) or ('pending', None)."""
     path = x["path"]
-    if x.get("verdict") not in ("ok", "note") or path.startswith(qb.PHONE_DIR) or any(s in path for s in SKIP_NAMES) or SAMPLE.search(path.rsplit("/", 2)[-2] + "/" + path.rsplit("/", 1)[-1].rsplit(".", 1)[0]):
+    if x.get("verdict") not in ("ok", "note") or path.startswith(qb.PHONE_DIR) or any(s in path for s in SKIP_NAMES) or is_sample(path):
         return "done", None
     try:
         where = locate(apis, path)
