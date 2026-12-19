@@ -226,6 +226,16 @@ class Run(unittest.TestCase):
         self.assertEqual([(i["path"], i["fileId"], i["upgrade"], i["deleted"]) for i in items], [(IMPORTED, "77", True, ["/a.mkv"])])
         self.assertNotIn("/old.mkv", log.read_text())
 
+    def test_pruning_keeps_the_hook_owned_file(self):
+        # Radarr/Sonarr append from their own uid; a replaced file belonged to buntu 644 and every import hit "Permission denied" (2026-12-16 to 12-19)
+        log = self.root / "quality-block.imports"
+        log.write_text(f"{int(NOW) - 20 * 86400}\t12\t/old.mkv\t1\tX\tFalse\t\t\n{int(NOW) - 60}\t12\t{IMPORTED}\t77\tDL1\tTrue\t\t\n")
+        log.chmod(0o664)
+        inode = log.stat().st_ino
+        qb.read_imports(log, now=NOW, prune=True)
+        self.assertEqual((log.stat().st_ino, log.stat().st_mode & 0o777), (inode, 0o664))
+        self.assertNotIn("/old.mkv", log.read_text())
+
     def test_state_round_trip(self):
         state = qb.load_state(self.root / "s.json")
         state["seen"]["k"] = "2027-01-15T08:00:00Z"
