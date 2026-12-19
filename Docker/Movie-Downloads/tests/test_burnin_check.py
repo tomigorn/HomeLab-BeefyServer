@@ -240,6 +240,14 @@ class Downloads(unittest.TestCase):
         self.assertEqual(self.checked, [])
 
 
+    def test_sample_files_are_skipped(self):
+        # Psycho-Pass 2026-12-17: the 1-minute sample of ANiHLS S01E02 was a hit (6 of 36 frames), the release blocklisted although its episode file was clean
+        api = FakeArr("radarr", imports=[imported()])
+        for name in ("anihls-psy.s01e02.1080p.bluray-sample.mkv", "Sample/a.mkv", "a.sample.mkv"):
+            self.assertEqual(bc.handle({"radarr": api}, dict(LINE, path="/data/usenet/complete/tv/X/" + name), self.state, self.check(HIT), NOW), ("done", None))
+        self.assertEqual(self.checked, [])
+
+
 class FollowUp(unittest.TestCase):
     def entry(self, **kw):
         e = {"at": bc.lb.ts(NOON - 3600), "app": "radarr", "arrId": 7, "title": "Annie Hall", "found": "logo top right", "downloadId": "SABnzbd_1", "episodes": [],
