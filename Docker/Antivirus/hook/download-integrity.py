@@ -4,7 +4,7 @@
 SABnzbd post-processing script:  download-integrity.py <final dir> [SAB's other args]
 qBittorrent on torrent finished:  download-integrity.py --qbit "%I" "%F"
 By hand (report only):            download-integrity.py --check <file or dir>...
-Checks: par2 verify of the set when par2 files are there and at least one of its target files is on disk (then removed), else every video file: container header and no
+Checks: par2 verify of the set when par2 files are there and at least one of its target files is on disk (then removed, with the damaged copies a repair left beside the files), else every video file: container header and no
 aligned 1 MiB block of zeros. Data is flushed and dropped from the page cache first, so the disk is read, not memory.
 exit: clean -> whatever clamav-hook.py returns; 1 corrupt (SABnzbd job failed, torrent rechecked and tagged); 2 usage
 """
@@ -167,6 +167,21 @@ def par2_verify(par2s, others):
     return True
 
 
+def repair_leftovers(files, targets):
+    """Damaged originals a par2 repair kept beside the verified files (SABnzbd par cleanup is off): "<name>.1", or "<stem>.<n>.<ext>" after the deobfuscation, same size as the target."""
+    out = []
+    for p in files:
+        d, n = os.path.split(p)
+        if n in targets or ext(p) == "par2":
+            continue
+        m = re.fullmatch(r"(.+)\.\d+", n) or re.fullmatch(r"(.+)\.\d+(\.[^.]+)", n)
+        target = m and m.group(1) + (m.group(2) if m.lastindex == 2 else "")
+        t = target and os.path.join(d, target)
+        if t and target in targets and os.path.isfile(t) and os.path.getsize(t) == os.path.getsize(p):
+            out.append(p)
+    return out
+
+
 def check(path, use_par2=True):
     """Return (corrupt [(file, reason)], errors, checked files)."""
     corrupt, errors, checked = [], 0, 0
@@ -185,9 +200,11 @@ def check(path, use_par2=True):
             base = os.path.dirname(par2_main(par2s))
             return [(os.path.join(base, n), "par2 verify: damaged on disk") for n in verified], 0, videos
         if verified:
-            for p in par2s:
+            for p in par2s + repair_leftovers(files, par2_targets(par2s)):
                 try:
                     os.unlink(p)
+                    if ext(p) != "par2":
+                        print("damaged copy left by the par2 repair removed: %s" % p)
                 except OSError as e:
                     print("par2 file not removed (%s): %s" % (e, p))
             print("par2 verify OK")
