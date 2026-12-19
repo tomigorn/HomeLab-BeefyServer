@@ -11,7 +11,7 @@ Every enabled timer of beefy (system and `buntu` user scope) gets a last-success
 
 | Metric (`host="beefy"`, `scope`, `unit`) | Meaning |
 |---|---|
-| `systemd_job_last_success_timestamp_seconds`, `systemd_job_last_result` | last successful finish of the timer's service, 1 if the last run failed |
+| `systemd_job_last_success_timestamp_seconds`, `systemd_job_last_result` | last successful finish of the timer's service (a run systemd skipped on the unit's own `Condition…` counts as success), 1 if the last run failed |
 | `systemd_job_max_age_seconds` | allowed age from the timer's schedule (longest gap + grace) |
 | `systemd_unit_failed` | one series per failed unit |
 
