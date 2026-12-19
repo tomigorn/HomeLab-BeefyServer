@@ -310,6 +310,16 @@ class RemuxArgs(unittest.TestCase):
         self.assertIn("3:1200", a)
         self.assertEqual(a[-1], MP4)
 
+    def test_source_track_order_is_kept(self):
+        # Children of Heaven 2026-12-18: audio, subtitles, then video; mkvmerge sorts by type without --track-order, verify (and restore) expect the source order
+        mi = info(audio(1, "per", default=True), sub(2, "eng"), sub(3, "vie"))
+        mi["tracks"] = mi["tracks"][1:] + mi["tracks"][:1]
+        tracks = tc.parse_tracks(mi)
+        p = tc.plan(MKV, tracks, want("Persian"), 1)
+        a = tc.remux_args(MKV, "/tmp/o.mkv", p, tracks, [x["id"] for x in mi["tracks"]])
+        self.assertEqual(p["drop"], [3])
+        self.assertEqual(values(a, "--track-order"), ["0:1,0:2,0:0"])
+
     def test_no_subtitles_left(self):
         mi = info(audio(1, "eng", default=True), sub(2, "fre"))
         tracks = tc.parse_tracks(mi)

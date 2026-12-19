@@ -352,7 +352,7 @@ def external_files(path):
     return stem, out
 
 
-def remux_args(src, out, p, tracks):
+def remux_args(src, out, p, tracks, order=None):
     a = ["mkvmerge", "-q", "-o", str(out)]
     kept = [t for t in tracks if t["id"] not in p["drop"]]
     for kind, opt, none in (("audio", "--audio-tracks", "--no-audio"), ("subtitles", "--subtitle-tracks", "--no-subtitles")):
@@ -371,6 +371,9 @@ def remux_args(src, out, p, tracks):
             a += ["--commentary-flag", f"{t['id']}:yes"]
         if t["id"] in p["sync"]:
             a += ["--sync", f"{t['id']}:{p['sync'][t['id']]}"]
+    if order:
+        # mkvmerge sorts by type without it (video first); verify and restore_args count on the source order
+        a += ["--track-order", ",".join(f"0:{i}" for i in order if i not in p["drop"])]
     return a + [str(src)]
 
 
@@ -887,7 +890,7 @@ def change(path, real, st, info, p, tracks):
         if p["convert"] and (os.path.exists(p["target"]) or target_real.exists()):
             raise ToolError(f"{p['target']} exists, MP4 not converted")
         tmp = real.with_name(f".{real.stem}.tc-tmp.mkv")
-        r = subprocess.run(remux_args(real, tmp, p, tracks), capture_output=True, text=True)
+        r = subprocess.run(remux_args(real, tmp, p, tracks, [t["id"] for t in info.get("tracks", [])]), capture_output=True, text=True)
         if r.returncode > 1:
             tmp.unlink(missing_ok=True)
             raise RemuxError(f"mkvmerge remux {path}: {r.stdout.strip()[-300:]} {r.stderr.strip()}")
