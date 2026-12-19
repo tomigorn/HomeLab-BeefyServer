@@ -247,6 +247,20 @@ class Downloads(unittest.TestCase):
             self.assertEqual(bc.handle({"radarr": api}, dict(LINE, path="/data/usenet/complete/tv/X/" + name), self.state, self.check(HIT), NOW), ("done", None))
         self.assertEqual(self.checked, [])
 
+    def test_sample_only_by_the_usual_clip_names(self):
+        base = "/data/usenet/complete/movies/X/"
+        for name in ("a-sample.mkv", "a.Sample.mkv", "a sample.mkv", "sample.mkv", "Sample/a.mkv", "Samples/a.mkv"):
+            self.assertTrue(bc.is_sample(base + name), name)
+        for name in ("The Sample Man (2020).mkv", "The Sample Man (2020)/The Sample Man (2020).mkv", "Sample Man/a.mkv", "Sample/Extras/a.mkv", "sampler.mkv", "a-samples.mkv"):
+            self.assertFalse(bc.is_sample(base + name), name)
+
+    def test_a_title_with_sample_in_its_name_is_checked(self):
+        path = "/data/usenet/complete/movies/The Sample Man (2020)/The Sample Man (2020).mkv"
+        rec = imported()
+        rec["data"] = dict(rec["data"], droppedPath=path)
+        bc.handle({"radarr": FakeArr("radarr", imports=[rec])}, dict(LINE, path=path), self.state, self.check(HIT), NOW)
+        self.assertEqual(len(self.checked), 1)
+
 
 class FollowUp(unittest.TestCase):
     def entry(self, **kw):
