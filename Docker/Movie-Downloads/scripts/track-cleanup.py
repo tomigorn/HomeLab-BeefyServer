@@ -456,9 +456,10 @@ def verify_backup(before, drop, backup, size):
     for a, b in zip(want, got):
         if a["type"] != b["type"] or norm(_p(a).get("language")) != norm(_p(b).get("language")):
             problems.append(f"backup track for {a['id']} differs")
-        ba, bb = _p(a).get("tag_number_of_bytes"), _p(b).get("tag_number_of_bytes")
+        key = "num_index_entries" if _p(a).get("content_encoding_algorithms") else "tag_number_of_bytes"   # compressed source: its byte tag counts stored bytes, the backup is uncompressed
+        ba, bb = _p(a).get(key), _p(b).get(key)
         if ba and bb and int(ba) != int(bb):
-            problems.append(f"backup track for {a['id']}: {bb} bytes, expected {ba}")
+            problems.append(f"backup track for {a['id']}: {bb} {key}, expected {ba}")
     return problems
 
 

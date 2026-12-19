@@ -399,6 +399,16 @@ class Verify(unittest.TestCase):
         self.assertTrue(tc.verify_backup(mi, [2, 3], {"tracks": [audio(0, "spa")]}, 5000))
         self.assertTrue(tc.verify_backup(mi, [2, 3], ok, 0))
 
+    def test_verify_backup_compressed_source_track(self):
+        src = sub(3, "dan", codec="S_HDMV/PGS")
+        src["properties"].update({"content_encoding_algorithms": "0", "tag_number_of_bytes": 13_148_423, "num_index_entries": 1608})
+        out = sub(0, "dan", codec="S_HDMV/PGS")
+        out["properties"].update({"tag_number_of_bytes": 23_517_705, "num_index_entries": 1608})
+        mi = info(audio(1, "eng", default=True), src)
+        self.assertEqual(tc.verify_backup(mi, [3], {"tracks": [out]}, 5000), [])
+        out["properties"]["num_index_entries"] = 1000
+        self.assertTrue(tc.verify_backup(mi, [3], {"tracks": [out]}, 5000))
+
 
 class LanguageCheck(unittest.TestCase):
     keep = {"eng", "deu", "gsw", "jpn"}
