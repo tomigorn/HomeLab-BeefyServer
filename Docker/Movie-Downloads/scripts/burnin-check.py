@@ -63,6 +63,7 @@ LIBRARY_LOCK = "/run/lock/burnin-library.lock"
 PENDING_HOURS, REPLACE_HOURS, MAX_TRIES, KEEP_DAYS = 24, 24, 3, 180
 QUIET = (22, 7)
 SKIP_NAMES = (" - 2160p upscale.",)
+SAMPLE = re.compile(r"(^|[\W_])sample([\W_]|$)", re.I)  # a release's sample clip: the apps never import it
 
 
 def live_frames(frames):
@@ -357,7 +358,7 @@ def host_path(path):
 def handle(apis, x, state, check, now, dry=False, action=ACTION, exists=os.path.exists):
     """One result line: ('done', entry or None) or ('pending', None)."""
     path = x["path"]
-    if x.get("verdict") not in ("ok", "note") or path.startswith(qb.PHONE_DIR) or any(s in path for s in SKIP_NAMES):
+    if x.get("verdict") not in ("ok", "note") or path.startswith(qb.PHONE_DIR) or any(s in path for s in SKIP_NAMES) or SAMPLE.search(path.rsplit("/", 2)[-2] + "/" + path.rsplit("/", 1)[-1].rsplit(".", 1)[0]):
         return "done", None
     try:
         where = locate(apis, path)
