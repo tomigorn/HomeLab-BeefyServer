@@ -1909,6 +1909,7 @@ configured via the API the same way; what differs:
 | Prowlarr | application `Sonarr` (`http://sonarr:8989`), fullSync, TV categories 5000-5090 |
 | Auth | `External` (Authentik forward auth on `sonarr.holy-grail.ch`, group `streaming-admins`) |
 | Media management | hardlinks, recycle bin `/data/.recyclebin` cleanup off ([Recycle bin](#recycle-bin)), extra files `srt,ass,ssa,sub,idx`, rescan after manual refresh, delete empty folders, no metadata writers |
+| Episode Title Required | Only for Bulk Season Releases (Servarr's recommendation): a single new episode imports at once, even while its title is still TBA (the file name then says `TBA` until a series Rename; Jellyfin takes the title from its metadata); season packs still wait up to 48 h. Was Always: Black Clover S02E12 sat import-blocked, 2026-12-19 |
 | Connect | `Jellyfin` (Emby/Jellyfin), `/data/media/` -> `/media/`, on import/upgrade/rename/delete |
 | Bazarr | Sonarr `sonarr:8989`, SignalR feed (no webhook, same race as Radarr), profile **English + German** by default, `English + German + <Language>` via the `lang-xx` tag ([Languages](#languages)) |
 
