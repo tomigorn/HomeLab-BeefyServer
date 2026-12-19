@@ -9,10 +9,10 @@ User=buntu
 ExecStart=/home/buntu/Projects/Docker/Movie-Downloads/scripts/night-downloads.py
 NoNewPrivileges=true
 PrivateTmp=true
-# Sandboxed like subtitle-check, but with localhost APIs: writes only its state dir and the Seerr night label dir.
+# Sandboxed like subtitle-check, but with localhost APIs: writes only its state dir, the Seerr night label dir and the old incomplete links (README "SABnzbd scratch on the NVMe"); Telegram through _global/scripts/oob-alert.sh.
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/buntu/.local/state/movie-downloads /srv/appdata/indexer-bar
+ReadWritePaths=/home/buntu/.local/state/movie-downloads /srv/appdata/indexer-bar /srv/dlpool/usenet/incomplete
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

@@ -855,8 +855,9 @@ class Revert(unittest.TestCase):
 
 
 class Fake:
-    def __init__(self, torrents=(), slots=(), fail=(), kbps="1000", rqueue=()):
+    def __init__(self, torrents=(), slots=(), fail=(), kbps="1000", rqueue=(), paused=False, warnings=()):
         self.torrents, self.slots, self.fail, self.kbps, self.calls = list(torrents), list(slots), set(fail), kbps, []
+        self.paused, self.warnings = paused, list(warnings)
         self.rqueue = list(rqueue)
 
     def qbit(self, path, data=None):
@@ -874,7 +875,9 @@ class Fake:
         if "sab" in self.fail:
             raise nd.ApiError("sab down")
         if params.get("mode") == "queue" and "name" not in params:
-            return {"queue": {"slots": self.slots, "kbpersec": self.kbps}}
+            return {"queue": {"slots": self.slots, "kbpersec": self.kbps, "paused": self.paused}}
+        if params.get("mode") == "warnings":
+            return {"warnings": self.warnings}
         return {"status": True}
 
     def arr(self, app):
@@ -1214,6 +1217,174 @@ class DiskHold(unittest.TestCase):
 
     def test_threshold_defaults(self):
         self.assertEqual((nd.MIN_FREE_GIB, nd.RESUME_MARGIN_GIB), (5758, 100))
+
+
+DISK_ERR = {"type": "ERROR", "text": "Disk error on creating file /data/usenet/incomplete/Job/x.par2", "time": int(MON_2205.timestamp()) - 60, "origin": "assembler.py289"}
+
+
+class SabPause(unittest.TestCase):
+    setUp, tearDown = Run.setUp, Run.tearDown
+
+    def go(self, f, now, sent=None, ok=True):
+        def alert(text):
+            if sent is not None:
+                sent.append(text)
+            if not ok:
+                raise OSError("telegram down")
+        self.prom = self.state.with_suffix(".prom")
+        return nd.run(now, f.qbit, f.sab, {"radarr": f.arr("radarr"), "sonarr": f.arr("sonarr")}, self.state, public_path=self.public, alert=alert, prom_path=self.prom)
+
+    def st(self):
+        return json.loads(self.state.read_text())
+
+    def test_paused_in_the_low_tariff_sends_one_telegram_with_the_warning_text(self):
+        sent = []
+        f = Fake([], [J_NIGHT], paused=True, warnings=[DISK_ERR])
+        self.go(f, MON_2205, sent)
+        self.go(f, MON_2205 + datetime.timedelta(minutes=2), sent)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("paused", sent[0])
+        self.assertIn("Disk error on creating file /data/usenet/incomplete/Job/x.par2", sent[0])
+
+    def test_pause_since_is_kept_and_exported_while_paused(self):
+        f = Fake([], [J_NIGHT], paused=True)
+        self.go(f, MON_2205)
+        self.go(f, MON_2205 + datetime.timedelta(minutes=20))
+        since = int(MON_2205.timestamp())
+        self.assertEqual(self.st()["sab_paused_since"], since)
+        prom = self.prom.read_text()
+        self.assertIn(f"beefy_night_downloads_sab_paused_since_timestamp_seconds {since}\n", prom)
+        self.assertIn("beefy_night_downloads_updated_timestamp_seconds ", prom)
+
+    def test_not_paused_sends_nothing_and_exports_no_pause(self):
+        sent = []
+        self.go(Fake([], [J_NIGHT]), MON_2205, sent)
+        self.assertEqual(sent, [])
+        self.assertNotIn("sab_paused", self.prom.read_text())
+        self.assertNotIn("sab_paused_since", self.st())
+
+    def test_paused_by_day_is_not_our_business(self):
+        sent = []
+        self.go(Fake([], [J_NIGHT], paused=True), MON_DAY, sent)
+        self.assertEqual(sent, [])
+        self.assertNotIn("sab_paused", self.prom.read_text())
+
+    def test_resumed_clears_the_pause_and_the_next_pause_alerts_again(self):
+        sent = []
+        t = MON_2205
+        self.go(Fake([], [J_NIGHT], paused=True), t, sent)
+        self.go(Fake([], [J_NIGHT]), t + datetime.timedelta(minutes=2), sent)
+        self.assertNotIn("sab_paused", self.prom.read_text())
+        self.go(Fake([], [J_NIGHT], paused=True), t + datetime.timedelta(minutes=4), sent)
+        self.assertEqual(len(sent), 2)
+
+    def test_a_new_disk_error_alerts_even_when_not_paused_but_only_once(self):
+        sent = []
+        f = Fake([], [J_NIGHT], warnings=[DISK_ERR])
+        self.go(f, MON_2205, sent)
+        self.go(f, MON_2205 + datetime.timedelta(minutes=2), sent)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Disk error", sent[0])
+
+    def test_an_old_or_unrelated_error_is_ignored(self):
+        sent = []
+        old = dict(DISK_ERR, time=int(MON_2205.timestamp()) - 7 * 3600)
+        other = {"type": "ERROR", "text": "Failed to unpack Job", "time": int(MON_2205.timestamp()) - 60}
+        info = {"type": "INFO", "text": "Disk error is fine", "time": int(MON_2205.timestamp()) - 60}
+        self.go(Fake([], [J_NIGHT], warnings=[old, other, info]), MON_2205, sent)
+        self.assertEqual(sent, [])
+
+    def test_a_failed_telegram_is_retried_on_the_next_run(self):
+        sent = []
+        f = Fake([], [J_NIGHT], paused=True)
+        self.go(f, MON_2205, sent, ok=False)
+        self.go(f, MON_2205 + datetime.timedelta(minutes=2), sent)
+        self.assertEqual(len(sent), 2)
+        self.go(f, MON_2205 + datetime.timedelta(minutes=4), sent)
+        self.assertEqual(len(sent), 2)
+
+    def test_the_pause_is_logged_every_run(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.go(Fake([], [J_NIGHT], paused=True, warnings=[DISK_ERR]), MON_2205)
+        self.assertIn("SABnzbd is paused in the low tariff", out.getvalue())
+
+    def test_warnings_unreadable_still_alerts_on_the_pause(self):
+        sent = []
+        f = Fake([], [J_NIGHT], paused=True)
+        orig = f.sab
+        def sab(params):
+            if params.get("mode") == "warnings":
+                raise nd.ApiError("no warnings")
+            return orig(params)
+        f.sab = sab
+        self.go(f, MON_2205, sent)
+        self.assertEqual(len(sent), 1)
+
+
+class IncompleteLinks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        self.links, self.scratch = root / "dlpool-incomplete", root / "scratch"
+        self.links.mkdir()
+        self.scratch.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def clean(self, dry=False):
+        return nd.clean_links(self.links, "/incomplete", self.scratch, dry_run=dry)
+
+    def link(self, name, target=None):
+        (self.links / name).symlink_to(target or f"/incomplete/{name}")
+
+    def test_link_of_a_finished_job_is_removed(self):
+        (self.scratch / "live").mkdir()
+        self.link("live")
+        self.link("done")
+        self.assertEqual(self.clean(), ["done"])
+        self.assertTrue((self.links / "live").is_symlink())
+        self.assertFalse((self.links / "done").is_symlink())
+
+    def test_second_run_removes_nothing(self):
+        self.link("done")
+        self.clean()
+        self.assertEqual(self.clean(), [])
+
+    def test_only_links_into_the_container_scratch_are_touched(self):
+        self.link("elsewhere", "/somewhere/else")
+        (self.links / "realdir").mkdir()
+        (self.links / "file.txt").write_text("x")
+        self.assertEqual(self.clean(), [])
+        self.assertEqual(sorted(p.name for p in self.links.iterdir()), ["elsewhere", "file.txt", "realdir"])
+
+    def test_dry_run_removes_nothing(self):
+        self.link("done")
+        self.assertEqual(self.clean(dry=True), ["done"])
+        self.assertTrue((self.links / "done").is_symlink())
+
+    def test_missing_scratch_root_removes_nothing(self):
+        self.link("done")
+        self.assertEqual(nd.clean_links(self.links, "/incomplete", self.scratch / "gone"), [])
+        self.assertTrue((self.links / "done").is_symlink())
+
+    def test_run_cleans_once_an_hour(self):
+        t = Run()
+        t.setUp()
+        self.link("done")
+        f = Fake([T_NIGHT], [J_NIGHT])
+        go = lambda now: nd.run(now, f.qbit, f.sab, {"radarr": f.arr("radarr"), "sonarr": f.arr("sonarr")}, t.state, public_path=t.public, links=(self.links, "/incomplete", self.scratch))
+        go(MON_2205)
+        self.assertFalse((self.links / "done").is_symlink())
+        self.link("done2")
+        go(MON_2205 + datetime.timedelta(minutes=30))
+        self.assertTrue((self.links / "done2").is_symlink())
+        go(MON_2205 + datetime.timedelta(minutes=61))
+        self.assertFalse((self.links / "done2").is_symlink())
+        t.tearDown()
 
 
 if __name__ == "__main__":
