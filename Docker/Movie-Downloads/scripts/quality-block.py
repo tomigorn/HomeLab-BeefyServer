@@ -84,9 +84,12 @@ def read_imports(path, now, prune=False):
         if it:
             items.append(dict(it, at=at))
     if prune and len(keep) < len(text.splitlines()):
-        tmp = p.with_name(p.name + ".tmp")
-        tmp.write_text("".join(k + "\n" for k in keep))
-        os.replace(tmp, p)
+        # rewritten in place: the file belongs to the app that appends to it, a replacement would be ours and read-only for it
+        with open(p, "r+") as f:
+            if f.read() == text:
+                f.seek(0)
+                f.write("".join(k + "\n" for k in keep))
+                f.truncate()
     return items
 
 
