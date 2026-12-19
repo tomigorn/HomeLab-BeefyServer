@@ -15,7 +15,9 @@ import datetime
 import json
 import os
 import pathlib
+import html
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -25,6 +27,12 @@ from dataclasses import dataclass, field
 HERE = pathlib.Path(__file__).resolve().parent
 STATE = pathlib.Path(os.environ.get("XDG_STATE_HOME", pathlib.Path.home() / ".local" / "state")) / "movie-downloads" / "night-downloads.json"
 PUBLIC = "/srv/appdata/indexer-bar/night-waiting.json"
+PROM = STATE.with_suffix(".prom")
+ALERT = HERE.parent.parent / "_global" / "scripts" / "oob-alert.sh"
+LINK_DIR, LINK_ROOT, LINK_HOST = "/srv/dlpool/usenet/incomplete", "/incomplete", "/srv/scratch/sabnzbd"
+LINKS_EVERY_S = 3600
+SAB_ERROR_AGE_H = 6
+DISK_ERROR = re.compile(r"disk error|no space left|permission denied|read-only file system", re.I)
 NIGHT_QBIT = {"radarr-night", "sonarr-night"}
 NIGHT_SAB = {"movies-night", "tv-night"}
 NIGHT_TV = {"sonarr-night", "tv-night"}
@@ -759,7 +767,79 @@ def disk_hold(p, torrents, free, held):
     return []
 
 
-def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr=None, free=None):
+def sab_errors(sab, now):
+    """ERROR warnings of the last SAB_ERROR_AGE_H hours as (time, text), oldest first."""
+    try:
+        warnings = sab({"mode": "warnings"}).get("warnings") or []
+    except (ApiError, AttributeError):
+        return []
+    out = [(float(w.get("time") or 0), str(w.get("text", ""))) for w in warnings if isinstance(w, dict) and str(w.get("type", "")).upper() == "ERROR"]
+    return sorted(e for e in out if e[0] >= now.timestamp() - SAB_ERROR_AGE_H * 3600)
+
+
+def sab_watch(now, queue, sab, old, alert):
+    """Low tariff, SABnzbd paused as a whole (the night script only pauses single jobs) or a new disk error: log it, one Telegram per pause and per new error. Returns the state keys."""
+    ts = int(now.timestamp())
+    paused = low_tariff(now) and str(queue.get("paused")).lower() in ("true", "1")
+    errors = sab_errors(sab, now)
+    seen = old.get("sab_error_alerted") or 0
+    fresh = [e for e in errors if DISK_ERROR.search(e[1]) and e[0] > seen]
+    since = (old.get("sab_paused_since") or ts) if paused else None
+    alerted = bool(old.get("sab_alerted")) and paused
+    detail = "\n".join(html.escape(t) for _, t in errors[-3:])
+    if paused:
+        print(f"SABnzbd is paused in the low tariff since {datetime.datetime.fromtimestamp(since).strftime('%H:%M')}, nothing downloads" + (f": {errors[-1][1]}" if errors else ""))
+    elif fresh:
+        print(f"SABnzbd error in the low tariff: {fresh[-1][1]}")
+    text = None
+    if paused and not alerted:
+        text = f"SABnzbd is paused in the night window since {datetime.datetime.fromtimestamp(since).strftime('%H:%M')}, nothing downloads." + (f"\n{detail}" if detail else "")
+    elif fresh:
+        text = "SABnzbd error in the night window:\n" + "\n".join(html.escape(t) for _, t in fresh[-3:])
+    if text and alert:
+        try:
+            alert(text)
+            alerted = alerted or paused
+            seen = max([seen] + [e[0] for e in fresh])
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"SABnzbd alert not sent, retrying next run: {e}", file=sys.stderr)
+    state = {"sab_alerted": alerted, "sab_error_alerted": seen}
+    if since:
+        state["sab_paused_since"] = since
+    return state
+
+
+def write_prom(path, now, since):
+    lines = [f"beefy_night_downloads_updated_timestamp_seconds {int(now.timestamp())}"]
+    if since:
+        lines.append(f"beefy_night_downloads_sab_paused_since_timestamp_seconds {since}")
+    path = pathlib.Path(path)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    tmp.chmod(0o644)
+    tmp.replace(path)
+
+
+def clean_links(link_dir, container_root, host_root, dry_run=False):
+    """Removes the per-job symlinks <link_dir>/<job> -> <container_root>/<job> (made when SABnzbd's download_dir moved, README "SABnzbd scratch on the NVMe") whose job folder under host_root is gone."""
+    host_root = pathlib.Path(host_root)
+    if not host_root.is_dir():
+        return []
+    gone = []
+    for e in sorted(os.scandir(link_dir), key=lambda e: e.name):
+        if not e.is_symlink():
+            continue
+        target = os.readlink(e.path)
+        rel = target[len(container_root) + 1:] if target.startswith(container_root + "/") else ""
+        if not rel or ".." in pathlib.PurePath(rel).parts or (host_root / rel).exists():
+            continue
+        if not dry_run:
+            os.unlink(e.path)
+        gone.append(e.name)
+    return gone
+
+
+def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr=None, free=None, alert=None, prom_path=None, links=None):
     rc, urgent, override, titles, positions, searching, commands, qstates, queues = 0, set(), set(), {}, {}, {}, {}, {}, {}
     for app, api in apps.items():
         try:
@@ -789,7 +869,7 @@ def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr
         old = json.loads(state_path.read_text())
         stalled, held, seen = old.get("stalled") or {}, old.get("disk_held") or [], old.get("seeded") or {}
     except (OSError, ValueError, AttributeError):
-        stalled, held, seen = {}, [], {}
+        old, stalled, held, seen = {}, {}, [], {}
     seedless = seedless_ids(override, torrents, seen, now.timestamp())
     seen = {h: v for h, v in seen.items() if h in {t["hash"] for t in torrents}}
     p = plan(now, torrents, slots, urgent, titles, stalled, kbps, positions, seedless)
@@ -805,6 +885,7 @@ def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr
     for a, b in p.sab_moves:
         print(f"{verb('move')} in SABnzbd: {names.get(a)} below {names.get(b)}")
     print(f"low tariff: {low_tariff(now)}, waiting for the night: {p.pending}" + (f", seedless overrides not counted: {len(seedless)}" if seedless else ""))
+    watch = sab_watch(now, queue, sab, old, None if dry_run else alert)
     if dry_run:
         for n, it in enumerate(p.tv_order, 1):
             pos = positions.get(it.id.lower()) or name_position(it.name)
@@ -830,10 +911,24 @@ def run(now, qbit, sab, apps, state_path, dry_run=False, public_path=None, seerr
     except ApiError as e:
         print(f"resume/pause failed: {e}", file=sys.stderr)
         rc = 1
+    cleaned = old.get("links_cleaned") or 0
+    if links and now.timestamp() - cleaned >= LINKS_EVERY_S:
+        try:
+            for name in clean_links(*links):
+                print(f"removed the old incomplete link: {name}")
+            cleaned = int(now.timestamp())
+        except OSError as e:
+            print(f"old incomplete links not cleaned: {e}", file=sys.stderr)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = state_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"pending": p.pending, "low_tariff": low_tariff(now), "updated": now.isoformat(timespec="seconds"), "stalled": p.stalled, "disk_held": held, "seeded": seen}) + "\n")
+    tmp.write_text(json.dumps({"pending": p.pending, "low_tariff": low_tariff(now), "updated": now.isoformat(timespec="seconds"), "stalled": p.stalled, "disk_held": held, "seeded": seen, "links_cleaned": cleaned, **watch}) + "\n")
     tmp.replace(state_path)
+    if prom_path:
+        try:
+            write_prom(prom_path, now, watch.get("sab_paused_since"))
+        except OSError as e:
+            print(f"night-downloads.prom not written: {e}", file=sys.stderr)
+            rc = 1
     queued = set(titles.values())
     try:
         for line in revert_unfound(apps, queued, searching, now=now):
@@ -973,7 +1068,11 @@ def main():
         free = st.f_bavail * st.f_frsize
     except OSError:
         free = None
-    return run(now_from(os.environ), qbit, sab, apps, os.environ.get("ND_STATE", STATE), dry_run=dry, public_path=os.environ.get("ND_PUBLIC", PUBLIC), seerr=seerr, free=free)
+    script = os.environ.get("ND_ALERT", ALERT)
+    alert = lambda text: subprocess.run([str(script), text], check=True, timeout=60, capture_output=True)
+    links = (os.environ.get("ND_LINK_DIR", LINK_DIR), LINK_ROOT, os.environ.get("ND_LINK_HOST", LINK_HOST))
+    return run(now_from(os.environ), qbit, sab, apps, os.environ.get("ND_STATE", STATE), dry_run=dry, public_path=os.environ.get("ND_PUBLIC", PUBLIC), seerr=seerr, free=free,
+               alert=alert, prom_path=os.environ.get("ND_PROM", PROM), links=links)
 
 
 if __name__ == "__main__":
