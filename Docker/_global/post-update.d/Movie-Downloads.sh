@@ -187,6 +187,8 @@ if want qbittorrent; then
   # B-02: no localhost bypass, a process in gluetun's namespace (here Prowlarr) gets 403 without a login
   check md.qbit-localhost-auth '^false 403$' "$(md_qb /app/preferences | jq -r .bypass_local_auth 2>&1) $(docker exec movie-prowlarr curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1:8080/api/v2/app/version 2>&1)"
   check md.qbit-categories '^radarr=/data/torrents/movies radarr-night=/data/torrents/movies sonarr=/data/torrents/tv sonarr-night=/data/torrents/tv$' "$(md_qb /torrents/categories | jq -r '[to_entries | sort_by(.key)[] | "\(.key)=\(.value.savePath)"] | join(" ")' 2>&1)"
+  # Category save paths apply only in Automatic Torrent Management; with Manual every torrent landed in the default /data/torrents/movies, Sonarr's too (2026-12-19)
+  check md.qbit-auto-tmm '^true /data/torrents/movies$' "$(md_qb /app/preferences | jq -r '"\(.auto_tmm_enabled) \(.save_path)"' 2>&1)"
   check md.qbit-integrity-autorun '^true /clamav-hook/download-integrity\.py --qbit "%I" "%F" true ok$' "$(md_qb /app/preferences | jq -r '"\(.autorun_enabled) \(.autorun_program) \(.recheck_completed_torrents)"' 2>&1) $(docker exec movie-qbittorrent sh -c 'test -x /clamav-hook/download-integrity.py && test -x /clamav-hook/clamav-hook.py && echo ok' 2>&1)"
   # Owner 2026-11-09: beefy never seeds; stop at completion (ratio 0, 0 min, action stop), upload 1 KiB/s also in alt mode
   check md.qbit-tun0-no-seeding '^tun0 0 0 0 5242880 1024$' "$(md_qb /app/preferences | jq -r '"\(.current_network_interface) \(.max_ratio) \(.max_seeding_time) \(.max_ratio_act) \(.up_limit) \(.alt_up_limit)"' 2>&1)"
