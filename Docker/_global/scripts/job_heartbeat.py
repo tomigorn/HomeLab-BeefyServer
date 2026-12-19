@@ -15,7 +15,7 @@ import tempfile
 import time
 
 PROPS_TIMER = "Id,Unit,ActiveState,TimersCalendar,TimersMonotonic,RandomizedDelayUSec"
-PROPS_SERVICE = "Id,Result,ActiveState,ExecMainCode,ExecMainStatus,ExecMainExitTimestampMonotonic"
+PROPS_SERVICE = "Id,Result,ActiveState,ExecMainCode,ExecMainStatus,ExecMainExitTimestampMonotonic,ConditionResult,ConditionTimestampMonotonic"
 MULTI = {"TimersCalendar", "TimersMonotonic"}
 UNITS = {"us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3, "s": 1, "sec": 1, "min": 60, "m": 60, "h": 3600, "hr": 3600, "d": 86400, "w": 604800, "month": 2629800, "y": 31557600}
 ITERATIONS = 10
@@ -157,6 +157,10 @@ def build(host, scopes, run, state, now, now_mono, boot_time, meta=True, self_un
             elif ok:
                 finished = min(now, now - (now_mono - mono / 1e6))
                 rec["last_success"] = max(finished, rec.get("last_success", 0))
+            cond = int(b.get("ConditionTimestampMonotonic", "0") or 0)
+            if b.get("ConditionResult") == "no" and cond > 0 and not running:
+                # The timer fired and systemd skipped the job on its own condition (nothing to do): that is a healthy run.
+                rec["last_success"] = max(min(now, now - (now_mono - cond / 1e6)), rec.get("last_success", 0))
             mine[unit] = rec
             lbl = f'host="{host}",scope="{scope}",unit="{esc(unit)}"'
             series["result"].append(f"systemd_job_last_result{{{lbl}}} {1 if failed_run else 0}")

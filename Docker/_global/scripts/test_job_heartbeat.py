@@ -213,6 +213,25 @@ class Collect(unittest.TestCase):
         self.assertNotIn(self.key("systemd_job_last_success_timestamp_seconds", "broken.service"), m)
         self.assertEqual(m[self.key("systemd_job_last_result", "broken.service")], 1)
 
+    def test_run_skipped_by_its_condition_counts_as_success(self):
+        old = SERVICES["neverran.service"]
+        SERVICES["neverran.service"] = dict(old, ConditionResult="no", ConditionTimestampMonotonic=str(int((NOW_MONO - 600) * 1e6)))
+        try:
+            m, _, _, _ = self.build()
+        finally:
+            SERVICES["neverran.service"] = old
+        self.assertAlmostEqual(m[self.key("systemd_job_last_success_timestamp_seconds", "neverran.service")], NOW - 600, delta=1)
+        self.assertEqual(m[self.key("systemd_job_last_result", "neverran.service")], 0)
+
+    def test_condition_met_without_a_finished_run_is_no_success(self):
+        old = SERVICES["neverran.service"]
+        SERVICES["neverran.service"] = dict(old, ConditionResult="yes", ConditionTimestampMonotonic=str(int((NOW_MONO - 600) * 1e6)))
+        try:
+            m, _, _, _ = self.build()
+        finally:
+            SERVICES["neverran.service"] = old
+        self.assertNotIn(self.key("systemd_job_last_success_timestamp_seconds", "neverran.service"), m)
+
     def test_failed_units_listed_with_scope(self):
         m, _, _, _ = self.build()
         self.assertEqual(m[self.key("systemd_unit_failed", "broken.service")], 1)
