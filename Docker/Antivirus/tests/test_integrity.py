@@ -252,6 +252,37 @@ class IntegrityTest(unittest.TestCase):
         self.assertEqual(self.par2_calls()[0], "verify")
         self.assertFalse(os.path.exists(os.path.join(self.job, "ep.par2")))
 
+    def test_par2_verify_ok_removes_the_damaged_copies_left_by_the_repair(self):
+        # Mob Psycho 100 S03 2026-12-19: par cleanup off, so the repair's damaged originals stayed beside the repaired files as "<name>.2.mkv" and Sonarr saw two files per episode
+        good = media(2)
+        self.write("ep.mkv", good)
+        self.write("ep.2.mkv", good[:-1] + b"x")
+        self.write("ep.mkv.1", good[:-1] + b"y")
+        self.write("ep.par2", par2_set("ep.mkv"))
+        r = self.sab()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(os.listdir(self.job)), ["ep.mkv"])
+        self.assertIn("ep.2.mkv", r.stdout)
+
+    def test_par2_leftover_lookalikes_of_another_size_or_name_are_kept(self):
+        good = media(2)
+        self.write("ep.mkv", good)
+        self.write("ep.2.mkv", good + b"more")
+        self.write("other.2.mkv", good)
+        self.write("ep.par2", par2_set("ep.mkv"))
+        r = self.sab()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(os.listdir(self.job)), ["ep.2.mkv", "ep.mkv", "other.2.mkv"])
+
+    def test_par2_damaged_keeps_every_copy(self):
+        self.fake_par2(2, 'Target: "ep.mkv" - damaged. Found 95 of 100 data blocks.')
+        good = media(2)
+        self.write("ep.mkv", good)
+        self.write("ep.2.mkv", good)
+        self.write("ep.par2", par2_set("ep.mkv"))
+        self.assertEqual(self.sab().returncode, 1)
+        self.assertIn("ep.2.mkv", os.listdir(self.job))
+
     def test_par2_targets_mixed_are_verified(self):
         self.write("ep.mkv", media(3))
         self.write("ep.par2", par2_set("ep.mkv", "ep.part01.rar"))
