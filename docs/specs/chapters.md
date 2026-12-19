@@ -1,6 +1,6 @@
 # Chapters for series and films
 
-Status: 🔨 done-list 1–3 done 2026-12-03 (gap fix rerun, owner OK); 4, 5 and the docs of 8 built 2026-12-03; library run armed 2026-12-03 (first run 2026-12-04 01:55); 6 is the owner's, 7 after the run, wiki when 6 is done
+Status: 🔨 done-list 1–3 done 2026-12-03 (gap fix rerun, owner OK); 4, 5 and the docs of 8 built 2026-12-03; library run armed 2026-12-03 (first run 2026-12-04 01:55); 7 measured 2026-12-19 (9 of 2,214 without chapters); 6 is the owner's, wiki when 6 is done
 
 ## Goal
 Films and episodes without chapters get coarse, disc-like chapters at real breaks in the video: the Intro Skipper markers (recap, intro, credits) plus a few fade-to-black breaks. They are written into the mkv header, so every Jellyfin app shows them.
@@ -21,7 +21,7 @@ Films and episodes without chapters get coarse, disc-like chapters at real break
 4. 🔨 (built and armed 2026-12-03, first run 2026-12-04 01:55) Library run (after OK of item 1): only in the night window, SSD titles first, the pool not woken outside it; a per-night cap; log line per file; a `--dry-run` that lists what would change.
 5. ✅ (2026-12-03, Curb S01E04: restore → file and Jellyfin 0 chapters, mtime kept → written again → same 6 chapters as the gap fix rerun) Restore: one command puts a file's old chapters back (or removes added ones); tried on a test file.
 6. Jellyfin shows the new chapters after the refresh: checked in the web player and the Android TV app for one episode and one film (screenshots).
-7. Measure after: count of real files without chapters (before 614 of 1,346; `chapters.py --count` 2026-12-03 before the library run: 607 of 1,339, films 45 of 189, episodes 562 of 1,150).
+7. ✅ (2026-12-19: `chapters.py --count` 9 of 2,214, films 1 of 304, episodes 8 of 1,910; the run keeps adding new files) Measure after: count of real files without chapters (before 614 of 1,346; `chapters.py --count` 2026-12-03 before the library run: 607 of 1,339, films 45 of 189, episodes 562 of 1,150).
 8. 🔨 (README, night table, roadmap done 2026-12-03; wiki prepared) README (Movie-Downloads), night table (`Server/9-Night-Schedule.md`), roadmap, wiki what's new + the "Watching" page (how to jump between chapters per app).
 
 ## Untouched
