@@ -1758,6 +1758,37 @@ class PartialPack(Harness):
         self.go({"sonarr": api}, T0, finished=lambda rec: "qBittorrent: moving")
         self.assertEqual((api.deletes, api.posts), ([], []))
 
+    def moved_partial(self, folder_there=False, pool=True):
+        root = self.dir / "video"
+        if pool:
+            (root / "media").mkdir(parents=True)
+        if folder_there:
+            (root / OUT[len("/data/"):]).mkdir(parents=True)
+        gone = [{"title": PACK, "messages": [f"No files found are eligible for import in {OUT}"]}]
+        q = own_partial_queue()
+        for r in q:
+            r["statusMessages"] = gone
+        hist = pack_history(ALL10) + pack_history(range(1, 9), event="downloadFolderImported")
+        api = FakePartial(queue=q, history=hist)
+        api.has_file = set(range(1001, 1009))
+        self.go({"sonarr": api}, T0, data_root=str(root))
+        return api
+
+    def test_pack_sonarr_imported_in_part_and_moved_away_gets_the_missing_episodes_searched(self):
+        # The Apothecary Diaries 2026-12-19: torrent stopped at its seed limit, so Sonarr moved E01-E12 and removed the folder; E13-E24 were queued too
+        api = self.moved_partial()
+        self.assertEqual(api.deletes, [("/queue/101", KEEP_QUERY)])
+        self.assertEqual(api.posts, [{"name": "EpisodeSearch", "episodeIds": [1009, 1010]}])
+        self.assertEqual([e["title"] for e in digest(self.dir)], [PARTIAL_TITLE])
+
+    def test_no_eligible_files_with_the_folder_still_there_stays_blocked(self):
+        api = self.moved_partial(folder_there=True)
+        self.assertEqual((api.deletes, api.posts), ([], []))
+
+    def test_no_eligible_files_with_the_pool_not_mounted_stays_blocked(self):
+        api = self.moved_partial(pool=False)
+        self.assertEqual((api.deletes, api.posts), ([], []))
+
     def test_dry_run_names_the_partial_import(self):
         lines = qw.dry_run({"sonarr": FakePartial()}, qw.Config(), finished=DONE)
         self.assertIn(f"would import 8 of 10, then search E09, E10: The Boys (2019) S04: {PACK} (8 files)", lines)

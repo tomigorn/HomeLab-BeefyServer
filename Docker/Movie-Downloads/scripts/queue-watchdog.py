@@ -46,6 +46,7 @@ SUBTITLE_DIGEST = {"subtitle_repaired", "subtitle_suspect", "subtitle_forced_syn
 DEFAULT_EVENTS = "/srv/appdata/radarr/guard-events:/srv/appdata/sonarr/guard-events:/srv/appdata/bazarr/subtitle-check/events:/home/buntu/.local/state/movie-downloads/burnin-events"
 ID_MATCH = re.compile(r"matched to (movie|series) by ID")
 PARTIAL_MSG = "One or more episodes expected in this release were not imported or missing"
+NO_FILES_MSG = "No files found are eligible for import"
 QBIT_DONE = {"uploading", "stalledUP", "queuedUP", "pausedUP", "stoppedUP", "forcedUP"}
 KEEP = {"removeFromClient": "true", "blocklist": "false", "skipRedownload": "true"}
 PARTIAL_WAIT = 2 * 3600
@@ -666,12 +667,25 @@ def partial_entry(recs, missing, cmd, now):
             "title": f"{label('sonarr', dict(recs[0], episode=None))} S{season:02d}", "of": len(eps)}
 
 
-def own_partial_groups(records):
-    """{downloadId: records} of downloads Sonarr imported in part and holds only with its "episodes missing" message."""
+def folder_gone(rec, cfg):
+    """The download's output folder is gone while the pool is mounted (Sonarr moved the files of a torrent at its seed limit, then removed the folder)."""
+    out = str(rec.get("outputPath") or "").rstrip("/")
+    root = pathlib.Path(cfg.data_root) if cfg else None
+    if not root or not out.startswith("/data/") or not (root / "media").is_dir():
+        return False
+    return not (root / out[len("/data/"):]).exists()
+
+
+def own_partial_groups(records, cfg=None):
+    """{downloadId: records} of downloads Sonarr imported in part and holds only with its "episodes missing" message, or with "no eligible files" in a folder that is gone."""
     def only_partial(rec):
         sms = rec.get("statusMessages") or []
-        return (rec.get("status") == "completed" and rec.get("trackedDownloadState") in ("importBlocked", "importPending") and bool(sms)
-                and all(PARTIAL_MSG in str(sm.get("title")) and not sm.get("messages") for sm in sms))
+        if rec.get("status") != "completed" or rec.get("trackedDownloadState") not in ("importBlocked", "importPending") or not sms:
+            return False
+        if all(PARTIAL_MSG in str(sm.get("title")) and not sm.get("messages") for sm in sms):
+            return True
+        msgs = [m for sm in sms for m in sm.get("messages") or []]
+        return bool(msgs) and all(m.startswith(NO_FILES_MSG) for m in msgs) and folder_gone(rec, cfg)
     return {d: recs for d, recs in groups_of(records).items() if all(only_partial(r) for r in recs)}
 
 
@@ -701,7 +715,7 @@ def own_partials(app, api, records, state, now, cfg, finished=None):
     rc = 0
     if app != "sonarr" or not cfg.auto_import:
         return rc
-    for dl, recs in own_partial_groups(records).items():
+    for dl, recs in own_partial_groups(records, cfg).items():
         if f"partial:{app}:{dl}" in state or f"partialdone:{app}:{dl}" in state:
             continue
         name = group_label(app, recs)
@@ -984,7 +998,7 @@ def dry_run(apps, cfg, finished=None):
             else:
                 lines.append(f"would import: {name} ({len(files)} files)")
         if app == "sonarr":
-            for dl, recs in own_partial_groups(records).items():
+            for dl, recs in own_partial_groups(records, cfg).items():
                 try:
                     p = partial_entry(recs, own_partial_missing(api, dl, recs, finished), None, 0)
                     lines.append(f"would search {p['labels']} ({len(p['imported'])} of {p['of']} imported by Sonarr): {group_label(app, recs)}")

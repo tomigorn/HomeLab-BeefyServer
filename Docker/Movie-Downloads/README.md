@@ -648,6 +648,7 @@ Owner rule 2026-11-10. A season pack that holds fewer episodes than Sonarr grabb
 |---|---|
 | ID-matched pack ([above](#id-matched-imports)), Sonarr proposes fewer files than queued episodes | all ID-match checks, then `ManualImport` of the files it has |
 | normal pack Sonarr imported in part itself: only status `One or more episodes expected in this release were not imported or missing`, no per-file message | nothing to import; history `downloadFolderImported` of the download id = distinct queued episodes, some missing |
+| same, but the torrent had stopped at its seed limit: Sonarr moved the files and removed the folder, only `No files found are eligible for import in <folder>` and the folder gone (pool mounted) (*The Apothecary Diaries* `(E01-E12)` grabbed for all 24 of S01, 2026-12-19) | as above |
 | next run: import landed (`/command/<id>` completed, every imported episode `hasFile`) | `DELETE /queue/<id>` with `removeFromClient=true`, `blocklist=false`, `skipRedownload=true` (the queue item would block the new grab; the download copy goes, as after a full import: [No seeding](#no-seeding)), then `EpisodeSearch` for the missing episodes; one digest line, no Telegram |
 
 | Check | Rule (any fails = stays blocked, the blocked Telegram names the reason) |
