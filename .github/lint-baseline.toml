@@ -162,3 +162,8 @@ code = "DL3018"
 count = 1
 reason = "apk packages are not version-pinned (Alpine drops old versions, a pin breaks the next rebuild)"
 
+[[hadolint]]
+file = "Docker/Movie-Downloads/scripts/pgs-ocr/Dockerfile"
+code = "DL3008"
+count = 1
+reason = "apt packages are not version-pinned (Debian drops superseded versions from the mirror, a pin breaks the next rebuild)"
