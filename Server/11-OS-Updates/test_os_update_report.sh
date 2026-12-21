@@ -97,7 +97,7 @@ has "nothing pending" 'os_updates_restart_pending{host="fastpi",services=""} 0'
 touch "$T/reboot-required"
 OSR_SINCE="2026-12-01 00:00:00" OSR_KERNEL="6.18.70+rpt-rpi-2712" run
 has "reboot-required file counts (firmware, libc)" 'os_updates_reboot_required{host="fastpi",kernel=""} 1'
-ls "$T" | grep -q 'out.prom.' && bad "no temp file left" || ok "no temp file left"
+compgen -G "$T/out.prom.*" >/dev/null && bad "no temp file left" || ok "no temp file left"
 
 echo "== no HELP/TYPE (node-exporter merges fastpi's and beefy's file)"
 grep -q '^#' "$T/out.prom" && bad "no comment lines" || ok "no comment lines"
