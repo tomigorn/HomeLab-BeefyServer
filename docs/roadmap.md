@@ -32,6 +32,7 @@
 - ✋ Floppy coming-soon covers: on the Tracker open Discover → Books → Coming soon: real covers on most books, no entries without ISBN, the few without a cover show the grey placeholder; Series → Upcoming: 1-2 grey boxes stay (`journalctl -u floppy-discover-refresh -n 5 -o cat` shows `hidden=` and `sources amazon=`) → [spec](specs/floppy-coming-soon-covers.md)
 
 ## Done
+- ✅ Server: CI green: shellcheck, hadolint 0 to fix (`ls | grep` → `compgen -G`, pgs-ocr without `cd`, its unpinned apt baselined), tests 169 passed, no flaky test (24 green runs since 2026-12-04) → [fastpi spec](https://github.com/tomigorn/HomeLab-FastPi/blob/main/docs/specs/archive/ci-green.md) (2026-12-21)
 - ✅ Media: Keep forever only suggested by the rules (unticked box with the reason, no weekly mark used; 232 earlier keeps stay) → [spec](specs/keep-forever-suggestion.md)
 - ✅ Jellyfin: transcode limits measured monthly → [README](../Docker/Jellyfin/transcode-limits/README.md), fastpi spec activity-transcode-marks (measured 2026-12-04: 4K 5, HDR 4, subtitles 9, audio ≥ 24)
 - 🗑️ Media: Suggestion lists (Intriguing shows, Horror & thriller series), replaced by the Popular tabs 2026-11-30 → [spec](specs/archive/suggestion-lists.md)
