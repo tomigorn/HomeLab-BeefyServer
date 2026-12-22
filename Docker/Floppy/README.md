@@ -5,7 +5,7 @@ Per-user tracker for films, series, books and games (ratings, history, want-list
 | | |
 |---|---|
 | URL | https://tracker.holy-grail.ch (Holy Grail, group `streaming-users`); wakes beefy |
-| Image | `ghcr.io/dannyvfilms/floppy:26.10.29@sha256:5e88307d…`, `redis:8.10.3-alpine@sha256:71885d8c…` (`.env`) |
+| Image | `ghcr.io/dannyvfilms/floppy:26.11.19@sha256:1eb6cfc2b79a…`, `redis:8.10.3-alpine@sha256:71885d8c…` (`.env`) |
 | Containers | `floppy` (host port `8012` → 8000), `floppy-redis` (no port) |
 | Networks | `floppy` `172.28.16.0/24` (egress: internet, tcp 80/443 only), `floppy-redis` `172.28.17.0/24` (`internal`) |
 | Data | `/srv/appdata/floppy/db` (SQLite), `/srv/appdata/floppy/backups` (snapshots, CSV exports), `/srv/appdata/floppy-redis` (AOF) |
@@ -36,7 +36,7 @@ Stays public on purpose: friends use it from anywhere, and nothing left is admin
 
 ### Edge allow-list
 
-The catch-all router matches only `/`, `/serviceworker.js`, `/api/cache-status/` and these first path segments (Floppy 26.10.29; `covers` and `youtube-player` opened 2026-10-31): everything else is 404 at Traefik, so new upstream features stay closed until added on purpose. After every update compare:
+The catch-all router matches only `/`, `/serviceworker.js`, `/api/cache-status/` and these first path segments (Floppy 26.11.19; `covers` and `youtube-player` opened 2026-10-31): everything else is 404 at Traefik, so new upstream features stay closed until added on purpose. After every update compare:
 
 ```bash
 sudo docker exec -i -u abc -w /floppy floppy python manage.py shell < scripts/url-prefixes.py   # PREFIXES …
@@ -133,7 +133,7 @@ sudo chown 65125:65125 /srv/appdata/floppy/db/db.sqlite3 && sudo docker compose 
 
 ## Update
 
-> **Update caution: the ABS push uses Floppy internals.** `scripts/abs-push-apply.py` calls Floppy's own code, not a public API: `integrations.imports.audiobookshelf.AudiobookshelfImporter` (`import_data`, `.client.get_me()` / `.client.get_library_item(id, expanded=)`), `decrypt_or_raise`, `AudiobookshelfAccount`, `app.image_cache.store_cover` / `MAX_IMAGE_BYTES` (cover key `abs-cover:<account>:<item>`), `helpers.periodic_task_user_kwargs`. A Floppy release that renames or changes any of them breaks the sync. The Discover refresh (README "Discover refresh") uses `app.discover.tab_cache`, `app.discover.artwork`, `app.providers.services`, `app.image_cache`, `app.local_covers.store_bytes`, `integrations.safe_fetch.safe_fetch`, `app.models.DiscoverFeedback` / `Item` (the hide list), `app.discover.filters` / `service._prepare_row_from_candidates` and `manage_discover_cache` too; its selftest `floppy.discover-refresh-selftest` fails the update the same way. Guard: auto-update tier `notify` (no unattended Floppy update); `update-project.sh` runs the post-update check, `floppy.abs-push-selftest` (`ok dry-run`) fails → automatic rollback. After an update also: `sudo systemctl start floppy-abs-push && journalctl -u floppy-abs-push -n 10 -o cat` → `ok <user> …` lines.
+> **Update caution: the ABS push uses Floppy internals.** `scripts/abs-push-apply.py` calls Floppy's own code, not a public API: `integrations.imports.audiobookshelf.AudiobookshelfImporter` (`import_data`, `.client.get_me()` / `.client.get_library_item(id, expanded=)` / `.client.get_listening_sessions(page, items_per_page)`, answered with none: no dated listening sessions in Floppy), `decrypt_or_raise`, `AudiobookshelfAccount`, `app.image_cache.store_cover` / `MAX_IMAGE_BYTES` (cover key `abs-cover:<account>:<item>`), `helpers.periodic_task_user_kwargs`. A Floppy release that renames or changes any of them breaks the sync. The Discover refresh (README "Discover refresh") uses `app.discover.tab_cache`, `app.discover.artwork`, `app.providers.services`, `app.image_cache`, `app.local_covers.store_bytes`, `integrations.safe_fetch.safe_fetch`, `app.models.DiscoverFeedback` / `Item` (the hide list), `app.discover.filters` / `service._prepare_row_from_candidates` and `manage_discover_cache` too; its selftest `floppy.discover-refresh-selftest` fails the update the same way. Guard: auto-update tier `notify` (no unattended Floppy update); `update-project.sh` runs the post-update check, `floppy.abs-push-selftest` (`ok dry-run`) fails → automatic rollback. After an update also: `sudo systemctl start floppy-abs-push && journalctl -u floppy-abs-push -n 10 -o cat` → `ok <user> …` lines.
 
 Monthly at most, by hand: read the release notes (migrations are one-way), then bump `FLOPPY_TAG` (tag + digest) in `.env` and `.env.example`:
 
