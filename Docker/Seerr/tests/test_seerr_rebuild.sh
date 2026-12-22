@@ -44,6 +44,9 @@ case "$*" in
   "image inspect -f"*seerr-local:current) echo "${FAKE_TREE:-}" ;;
   "image inspect -f"*tree*seerr-local:candidate) echo "${FAKE_CAND_TREE:-}" ;;
   "image inspect"*) echo "sha256:img-${*##*:}" ;;
+  *"--lockfile-only"*)
+    n=$(cat "$FAKE_LOG.lockfails" 2>/dev/null || echo 0)
+    if [ "$n" -lt "${FAKE_LOCK_FAILS:-0}" ]; then echo $((n+1)) > "$FAKE_LOG.lockfails"; echo "getaddrinfo EAI_AGAIN registry.npmjs.org" >&2; exit 1; fi ;;
   "build "*"--target build"*) [ -z "$FAKE_BUILD_FAIL" ] || exit 1 ;;
   "build "*) [ -z "$FAKE_BUILD_FAIL" ] || exit 1 ;;
   "run --rm --network none seerr-local:test"*) [ -z "$FAKE_TEST_FAIL" ] || exit 1 ;;
@@ -54,16 +57,18 @@ esac
 exit 0
 SH
 chmod +x "$T/bin/docker"
+printf '#!/bin/sh\necho "sleep $*" >> "$FAKE_LOG"\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"
 printf '#!/bin/sh\necho "$1" >> "%s/alerts"\n' "$T" > "$T/alert"; chmod +x "$T/alert"
 
 run() { # run <verify cmd> [args]
-  : > "$T/log"; : > "$T/alerts"
+  : > "$T/log"; : > "$T/alerts"; rm -f "$T/log.lockfails"
   local v=$1; shift
   PATH="$T/bin:$PATH" FAKE_LOG="$T/log" SR_WORK="$T/work" SR_STATE="$T/state" SR_BACKUPS="$T/backups" \
     SR_GIT="$T/up" SR_API="file://$T/api" SR_IMAGE_DIR="$T/repo/image" SR_SEERR_DIR="$T/repo" SR_APPDATA=/srv/appdata/seerr \
-    SR_VERIFY="$v" SR_DBCHECK=true SR_ALERT="$T/alert" bash "$SCRIPT" "$@" > "$T/out" 2>&1
+    SR_VERIFY="$v" SR_DBCHECK=true SR_ALERT="$T/alert" SR_LOCK_RETRY_DELAY=0 bash "$SCRIPT" "$@" > "$T/out" 2>&1
 }
 calls() { grep -E "^($1)" "$T/log" | tr '\n' ';'; }
+lockcalls() { calls 'run --rm --network host|sleep' | sed 's/run --rm --network host[^;]*/lockfile/g'; }
 SHA7=${PR:0:7}
 
 echo "seerr-rebuild.sh"
@@ -106,6 +111,19 @@ assert_has "alert sent" "rolled back" "$(cat "$T/alerts")"
 run 'echo "  FAIL seerr.example got: x" > "$STATE/check.log"; false' >/dev/null; rc=$?
 assert_has "failed check log kept for after the rollback" "FAIL seerr.example" "$(cat "$T/state/check-failed.log" 2>&1)"
 assert_has "alert names the kept log" "check-failed.log" "$(cat "$T/alerts")"
+
+# the lockfile step (pnpm download) fails on a short DNS outage: one retry after the delay
+FAKE_LOCK_FAILS=1 run true; rc=$?
+assert_eq "lockfile fails once: exit 0" 0 "$rc"
+assert_eq "lockfile fails once: retried once after the delay" "lockfile;sleep 0;lockfile;" "$(lockcalls)"
+assert_has "lockfile fails once: build goes on" "-t seerr-local:v1.0.0-oidc$SHA7 -t seerr-local:candidate" "$(calls build)"
+assert_eq "lockfile fails once: no alert" "" "$(cat "$T/alerts")"
+FAKE_LOCK_FAILS=2 run true; rc=$?
+assert_eq "lockfile fails twice: exit 1, one retry" "1 lockfile;sleep 0;lockfile;" "$rc $(lockcalls)"
+assert_eq "lockfile fails twice: one alert" 1 "$(grep -c 'lockfile with the dependency overrides failed' "$T/alerts")"
+assert_has "lockfile fails twice: alert says the image stays" "current image kept" "$(cat "$T/alerts")"
+assert_eq "lockfile fails twice: nothing built or swapped" "" "$(calls 'build|tag|compose')"
+assert_has "lockfile fails twice: log keeps the DNS error" "EAI_AGAIN" "$(cat "$T/state/lockfile.log" 2>&1)"
 
 # a new upstream release (running image built from v0.9.0): built and tested, never deployed by itself
 FAKE_UPSTREAM=v0.9.0 run true; rc=$?

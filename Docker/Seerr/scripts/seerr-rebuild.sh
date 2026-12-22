@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild of our own Seerr image (README "Own image"): newest stable release + OIDC PR #2715 + image/patches + image/dependency-overrides.json; upstream typecheck and tests, backup, deploy, roll back on failure, Telegram alert.
 #   seerr-rebuild.sh [--force] [--no-deploy] [--deploy-release]   buntu with the docker group; timer seerr-rebuild, Tue 04:27
+#   SR_LOCK_RETRY_DELAY: seconds before the one lockfile retry (default 120)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -97,9 +98,14 @@ if [ -f "$IMG_DIR/dependency-overrides.json" ]; then
   jq --slurpfile o "$IMG_DIR/dependency-overrides.json" '.pnpm.overrides = ((.pnpm.overrides // {}) + ($o[0].overrides // {})) | .scripts += ($o[0].scripts // {})' "$src/package.json" > "$STATE/package.json"
   cat "$STATE/package.json" > "$src/package.json"
   node=$(sed -n '1s/^FROM \([^ ]*\).*/\1/p' "$src/Dockerfile")
-  $DOCKER run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -v "$src:/src" -w /src \
-    "$node" corepack pnpm install --lockfile-only --ignore-scripts > "$STATE/lockfile.log" 2>&1 \
-    || { alert "lockfile with the dependency overrides failed for $version (see $STATE/lockfile.log), current image kept"; exit 1; }
+  lockfile() {
+    $DOCKER run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -v "$src:/src" -w /src \
+      "$node" corepack pnpm install --lockfile-only --ignore-scripts >> "$STATE/lockfile.log" 2>&1
+  }
+  # one retry rides out a short DNS or registry outage (EAI_AGAIN, 2026-12-22)
+  : > "$STATE/lockfile.log"
+  lockfile || { log "lockfile failed, retry in ${SR_LOCK_RETRY_DELAY:-120} s"; sleep "${SR_LOCK_RETRY_DELAY:-120}"; lockfile; } \
+    || { alert "lockfile with the dependency overrides failed twice for $version (see $STATE/lockfile.log), current image kept"; exit 1; }
 fi
 gs add -A
 tree=$(gs write-tree)
