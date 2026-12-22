@@ -18,7 +18,7 @@ Review `floppy-security-review.md` (2026-10-26), mitigated without code changes:
 | # | Sev | Finding | Needs | Status | Mitigation |
 |---|---|---|---|---|---|
 | 1 | High | SSRF: integration URLs may point anywhere | signed-in friend | mitigated | Egress of the `floppy` subnet: tcp 80/443 to the internet only, LAN/Docker/host/CGNAT/link-local dropped, rest dropped + logged `FLOPPY-EGRESS drop`. Every integration that takes a server URL is 403 at the edge: `/import/{audiobookshelf,kavita,komga,radarr,sonarr,mylar,kapowarr,storyteller,koreader,plex,koito,gpodder}`, `/jellyfin/`, `/seerr/`, `/settings/integrations/jellyseerr/`; open: only GET `/import/audiobookshelf/cover/<signed>` (ABS covers, served from the copies abs-push stores). Integrations are wired on beefy (Integrations), none needs Floppy LAN egress |
-| 2 | High | `User.token` in webhook/ICS/Stremio/RSS URLs = full API key | leaked URL | mitigated | 403 for `/webhook/`, `/calendar/download/`, `/stremio-addon/`, `/apis/`, `/rss/` and all of `/api/` (UI needs only `/api/cache-status/`); that router writes no access log. Port 8012 answers fastpi and the `jellyfin` subnet only (Jellyfin and Seerr webhooks, beefy-local; other containers `FLOPPY-INGRESS drop`) |
+| 2 | High | `User.token` in webhook/ICS/Stremio/RSS URLs = full API key | leaked URL | mitigated | 403 for `/webhook/`, `/calendar/download/`, `/stremio-addon/`, `/apis/`, `/rss/` and `/api/` except what the UI needs (`/api/cache-status/`, and for Home GET `/api/v1/home/`, `row/<id>/`, `artwork/`, POST `row/<id>/sort/`: behind the login, API keys dropped); that router writes no access log. Port 8012 answers fastpi and the `jellyfin` subnet only (Jellyfin and Seerr webhooks, beefy-local; other containers `FLOPPY-INGRESS drop`) |
 | 3 | Medium | Custom metadata / image override edit the shared item | signed-in friend | mitigated | `/details/metadata/`, `/details/image/` 403 (API blocked too); CSP `img-src` = Floppy + its approved artwork hosts, so a foreign image URL cannot track viewers |
 | 4 | Medium | One user's TMDB proxy applies instance-wide | signed-in friend | mitigated | `/update_tmdb_proxy` 403; check in "Checks" stays `0` |
 | 5 | Medium | Comic-issue synopsis rendered `\|safe` (XSS) | third-party data | mitigated | `COMICVINE_API=""` (no bundled ComicVine key), GCD has no login, credential pages and every comic URL 403 (`/…/(comic\|comicissue\|comicvine\|gcd)/`); CSP: `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'` |
@@ -42,7 +42,7 @@ The catch-all router matches only `/`, `/serviceworker.js`, `/api/cache-status/`
 sudo docker exec -i -u abc -w /floppy floppy python manage.py shell < scripts/url-prefixes.py   # PREFIXES …
 ```
 
-Left out on purpose: `api` (except cache-status), `apis`, `health`, `ping`, `oauth`, `.well-known`, `webhook`, `stremio-addon`, `rss`, `jellyfin`, `seerr`, `update_tmdb_proxy`, the Plex webhook toggles (`*plex*`), `update_jellyfin_webhook_events`.
+Left out on purpose: `api` (except cache-status and the Home paths; so the quick status change on a card and the now-playing card on Home, `/api/active-playback/`, do nothing), `apis`, `health`, `ping`, `oauth`, `.well-known`, `webhook`, `stremio-addon`, `rss`, `jellyfin`, `seerr`, `update_tmdb_proxy`, the Plex webhook toggles (`*plex*`), `update_jellyfin_webhook_events`.
 
 New integrations: prefer a webhook into beefy:8012 (DOCKER-USER exception for the sender's subnet) or a public HTTPS URL; configure per user from a script here, not by opening the settings path at the edge.
 
@@ -141,7 +141,7 @@ Monthly at most, by hand: read the release notes (migrations are one-way), then 
 ../_global/scripts/update-project.sh ~/Projects/Docker/Floppy pull /srv/appdata/floppy
 ```
 
-After the update: run `scripts/url-prefixes.py` (Security, "Edge allow-list") and decide on every new prefix before adding it to `tracker.yml`.
+After the update: run the signed-in test on fastpi, `~/Projects/Docker/Authentik/scripts/tracker-browser-test.sh` (new API calls of the UI show up as 403), and `scripts/url-prefixes.py` (Security, "Edge allow-list") and decide on every new prefix before adding it to `tracker.yml`.
 
 Digest of a tag: `docker buildx imagetools inspect ghcr.io/dannyvfilms/floppy:<tag> --format '{{json .Manifest.Digest}}'`.
 
