@@ -1,3 +1,4 @@
+import ast
 import importlib.util
 import io
 import json
@@ -415,6 +416,15 @@ class SelftestTest(unittest.TestCase):
         self.assertTrue(ap.selftest(lambda stdin: (0, "RESULT ok dry-run\n")))
         self.assertFalse(ap.selftest(lambda stdin: (0, "RESULT ok x\n")))
         self.assertFalse(ap.selftest(lambda stdin: (1, "Traceback\n")))
+
+
+class PushedClientTest(unittest.TestCase):
+    def test_reports_no_listening_sessions(self):
+        tree = ast.parse(ap.APPLY_SNIPPET.read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PushedClient")
+        scope = {}
+        exec(compile(ast.Module([cls], []), "abs-push-apply.py", "exec"), scope)
+        self.assertEqual(scope["PushedClient"]({}, {}).get_listening_sessions(0, 100), {"sessions": [], "numPages": 0})
 
 
 if __name__ == "__main__":

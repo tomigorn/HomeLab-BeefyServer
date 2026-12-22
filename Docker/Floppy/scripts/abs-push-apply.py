@@ -7,7 +7,7 @@ import sys
 from django.db import transaction
 from django_celery_beat.models import PeriodicTask
 
-from app import image_cache
+from app import image_cache, models
 from app.models import Book
 from integrations.imports import audiobookshelf as abs_import
 from integrations.imports import helpers
@@ -32,6 +32,9 @@ class PushedClient:
             raise abs_import.AudiobookshelfClientError(f"{library_item_id} not pushed")
         return self.items[key]
 
+    def get_listening_sessions(self, page, items_per_page):
+        return {"sessions": [], "numPages": 0}
+
 
 class DryRun(Exception):
     pass
@@ -50,6 +53,9 @@ def push(payload, user):
         book = Book.objects.get(user=user, item__source="audiobookshelf", item__title="Selftest Book")
         if (book.progress, book.item.format) != (10, "audiobook"):
             return f"failed dry-run progress={book.progress} format={book.item.format}"
+        sessions = models.BookListeningSession.objects.filter(book=book).count() if hasattr(models, "BookListeningSession") else 0
+        if sessions or warnings:
+            return f"failed dry-run sessions={sessions} warnings={warnings!r}"
         return "ok dry-run"
     stored = 0
     for item_id, cover in payload.get("covers", {}).items():
