@@ -52,7 +52,7 @@ services:
 # #########################################################
 # Translation queue in front of LibreTranslate. Gets text lines only, never paths or the library: scripts/subtitle-translate.py picks the source, names and places the result.
   lingarr:
-    image: lingarr/lingarr:1.4.1
+    image: lingarr/lingarr:1.5.0
     container_name: subtitle-lingarr
     restart: unless-stopped
     user: "65129:65129"
