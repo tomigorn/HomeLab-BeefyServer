@@ -1,0 +1,19 @@
+[Unit]
+Description=beefy retention of ~/backups: delete ad-hoc copies older than 30 days, keep the newest per kind
+Documentation=file:///home/buntu/Projects/Server/13-Backup-Retention.md
+
+[Service]
+Type=oneshot
+# one run per area: top level (flat kinds), the date-folder tree and the folders other scripts fill; fastpi-restic and decommissioned are never pruned
+ExecStart=/usr/local/sbin/beefy-prune-backups /home/buntu/backups pre-update jellyfin seerr movie-downloads fastpi-restic decommissioned
+ExecStart=/usr/local/sbin/beefy-prune-backups /home/buntu/backups/pre-update
+ExecStart=/usr/local/sbin/beefy-prune-backups /home/buntu/backups/jellyfin
+ExecStart=/usr/local/sbin/beefy-prune-backups /home/buntu/backups/seerr
+ExecStart=/usr/local/sbin/beefy-prune-backups /home/buntu/backups/movie-downloads
+TimeoutStartSec=900
+Nice=19
+IOSchedulingClass=idle
+ProtectSystem=strict
+ReadWritePaths=/home/buntu/backups
+PrivateTmp=true
+NoNewPrivileges=true

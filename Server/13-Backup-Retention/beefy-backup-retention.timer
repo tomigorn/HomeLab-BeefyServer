@@ -1,0 +1,11 @@
+[Unit]
+Description=beefy backup retention, daily 04:42 inside the maintenance window
+Documentation=file:///home/buntu/Projects/Server/13-Backup-Retention.md
+
+[Timer]
+# free slot 04:42 before the 04:45 window end; never wakes beefy
+OnCalendar=*-*-* 04:42:00 Europe/Zurich
+Persistent=false
+
+[Install]
+WantedBy=timers.target
