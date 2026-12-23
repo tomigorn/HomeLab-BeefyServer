@@ -121,8 +121,17 @@ def rotate(client, me, record, key_file, state_dir, base, now):
     except AbsError:
         client.call("DELETE", f"/api/api-keys/{new_id}")
         raise
-    write(key_file, new_key + "\n", 0o600)
-    write(state_dir / "key-id", new_id + "\n", 0o600)
+    old_text = read(key_file)
+    try:
+        write(key_file, new_key + "\n", 0o600)
+        write(state_dir / "key-id", new_id + "\n", 0o600)
+    except OSError:
+        try:
+            if old_text:
+                write(key_file, old_text + "\n", 0o600)
+        finally:
+            client.call("DELETE", f"/api/api-keys/{new_id}")
+        raise
     fresh.call("DELETE", f"/api/api-keys/{record['id']}")
     return expires
 

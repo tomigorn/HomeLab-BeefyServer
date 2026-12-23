@@ -166,6 +166,38 @@ class RotateTest(unittest.TestCase):
         self.assertIn("rotation failed", self.alerts[0])
         self.assertNotIn("oldtoken", self.alerts[0])
 
+    def test_a_failed_key_id_write_deletes_the_new_key_and_restores_the_old_file(self):
+        old = self.abs.add("oldtoken", "svc", "floppy-sync")
+        self.use("oldtoken")
+        real = kr.write
+
+        def write(path, text, mode):
+            if path == self.state / "key-id" and text.strip() != old:
+                raise OSError("disk full")
+            return real(path, text, mode)
+        kr.write = write
+        self.addCleanup(setattr, kr, "write", real)
+        r = self.run_auto()
+        self.assertFalse(r["ok"])
+        self.assertEqual(list(self.abs.keys), [old])
+        self.assertEqual(self.key_file.read_text().strip(), "oldtoken")
+
+    def test_a_failed_key_file_write_deletes_the_new_key(self):
+        old = self.abs.add("oldtoken", "svc", "floppy-sync")
+        self.use("oldtoken")
+        real = kr.write
+
+        def write(path, text, mode):
+            if path == self.key_file and text.strip() != "oldtoken":
+                raise OSError("disk full")
+            return real(path, text, mode)
+        kr.write = write
+        self.addCleanup(setattr, kr, "write", real)
+        r = self.run_auto()
+        self.assertFalse(r["ok"])
+        self.assertEqual(list(self.abs.keys), [old])
+        self.assertEqual(self.key_file.read_text().strip(), "oldtoken")
+
     def test_new_key_with_a_short_expiry_is_deleted_old_kept(self):
         old = self.abs.add("oldtoken", "svc", "floppy-sync")
         self.use("oldtoken")
