@@ -18,7 +18,7 @@ n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_COU
 [ "$n" -le "${FAKE_ACTIVE_CALLS:-0}" ]
 SH
 chmod +x "$T/systemctl"
-run() { rm -f "$T/count"; env BMW_SYSTEMCTL="$T/systemctl" FAKE_COUNT="$T/count" BMW_UNITS="a.service b.service" BMW_HOLD_SECS=1 BMW_POLL_SECS=1 "$@" sh "$W" 2>"$T/err"; }
+run() { rm -f "$T/count"; env BMW_SYSTEMCTL="$T/systemctl" FAKE_COUNT="$T/count" BMW_UNITS="a.service b.service" BMW_USER_UNITS="" BMW_HOLD_SECS=1 BMW_POLL_SECS=1 "$@" sh "$W" 2>"$T/err"; }
 
 start=$(date +%s); run FAKE_ACTIVE_CALLS=0 BMW_DRAIN_MAX_SECS=5; rc=$?; el=$(( $(date +%s) - start ))
 assert_eq "no unit active: exits 0 right after the hold" "0" "$rc"
@@ -39,6 +39,29 @@ grep -q "^UNITS=.*rebuild-local.service" "$W" && ok "default list waits for the 
 grep -q "^UNITS=.*retention-delete.service" "$W" && ok "default list waits for the storage retention delete run" || bad "default list waits for the storage retention delete run"
 grep -q "^UNITS=.*recycle-bin.service" "$W" && ok "default list waits for the recycle bin cleanup" || bad "default list waits for the recycle bin cleanup"
 grep -q "^UNITS=.*beefy-restore-test.service" "$W" && ok "default list waits for the weekly database restore test" || bad "default list waits for the weekly database restore test"
+
+for u in forced-sync floppy-abs-key-rotate dpkg-db-backup sysstat-rotate sysstat-summary update-notifier-download update-notifier-motd systemd-tmpfiles-clean; do
+    grep -q "^UNITS=.*[ \"]$u.service" "$W" && ok "default list waits for $u" || bad "default list waits for $u"
+done
+for u in jellyfin-studio-logos jellyfin-popular; do
+    grep -q "^USER_UNITS=.*$u.service" "$W" && ok "default user list waits for $u" || bad "default user list waits for $u"
+done
+
+# user units are asked through the user manager of buntu, not the system one
+cat > "$T/userctl" <<'SH'
+#!/bin/sh
+echo "$@" >> "$FAKE_USERLOG"
+n=$(cat "$FAKE_UCOUNT" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_UCOUNT"
+[ "$n" -le "${FAKE_USER_ACTIVE_CALLS:-0}" ]
+SH
+chmod +x "$T/userctl"
+rm -f "$T/ucount" "$T/ulog"
+start=$(date +%s)
+env BMW_SYSTEMCTL="$T/systemctl" BMW_USER_SYSTEMCTL="$T/userctl -M buntu@" FAKE_COUNT="$T/count" FAKE_UCOUNT="$T/ucount" FAKE_USERLOG="$T/ulog" FAKE_USER_ACTIVE_CALLS=3 \
+    BMW_UNITS="a.service" BMW_USER_UNITS="u1.service u2.service" BMW_HOLD_SECS=1 BMW_POLL_SECS=1 BMW_DRAIN_MAX_SECS=10 sh "$W" 2>"$T/err"; rc=$?; el=$(( $(date +%s) - start ))
+assert_eq "active user unit: exits 0 once idle" "0" "$rc"
+[ "$el" -ge 2 ] && ok "waits for the user unit ($el s)" || bad "waits for the user unit" "took $el s"
+grep -q -- "-M buntu@ is-active --quiet u1.service" "$T/ulog" && ok "user units go through the user manager of buntu" || bad "user units go through the user manager of buntu" "$(cat "$T/ulog" 2>&1)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
