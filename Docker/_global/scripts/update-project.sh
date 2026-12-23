@@ -11,7 +11,7 @@
 # Env: SERVICES (pull/build/recreate only these, --no-deps; every name must be a service of the project (docker compose config --services), else exit 2 before anything changes; the verify still covers the whole project), WAIT (45), CHECK (functional check, a shell command; retried CHECK_TRIES=6 times 10 s apart),
 #      POST_CHECK=0 (skip the customization check: post-update-check.sh runs after CHECK whenever _global/post-update.d/<dir name>.sh exists, Docker/CUSTOMIZATIONS.md),
 #      TEST_FORCE_FAIL=1 (the verify fails: rollback drill). Exit 0 ok, 1 rolled back, 2 nothing changed (no project, the build failed, a backup failed or a backup path is missing), 3 rollback did not verify or the data restore failed.
-# Backups: a failed or empty backup, or a missing path, aborts before up -d (old images re-tagged, stopped containers started again). A rollback after an image change restores this run's backups first (the failed data stays next to it as <path>.failed-update-<time>, a volume's as vol-<name>.failed-update-<time>.tgz); if that restore fails the services stay stopped (exit 3): the old image never starts on migrated data.
+# Backups (bind paths and volumes both go through the helper container, no sudo: the units run with NoNewPrivileges): a failed or empty backup, or a missing path, aborts before up -d (old images re-tagged, stopped containers started again). A rollback after an image change restores this run's backups first (the failed data stays next to it as <path>.failed-update-<time>, a volume's as vol-<name>.failed-update-<time>.tgz); if that restore fails the services stay stopped (exit 3): the old image never starts on migrated data.
 set -uo pipefail
 umask 077
 # beefy: buntu is outside the docker group on purpose; by hand it goes through sudo, the auto-update service has the group.
@@ -113,7 +113,14 @@ build_images() {
   fi
 }
 case $mode in
-  pull)     docker compose pull -q --ignore-buildable ${SERVICES:-} 2>&1 | grep -viE 'pulling|pulled|^$' | head -5 ;;
+  pull)     pout=$(docker compose pull -q --ignore-buildable ${SERVICES:-} 2>&1); prc=$?
+            grep -viE 'pulling|pulled|^$' <<<"$pout" | head -5
+            if (( prc )); then
+              echo "  pull: FAIL (exit $prc)"
+              for n in "${!oldid[@]}"; do IFS='|' read -r ref iid _ _ _ _ <<< "${oldid[$n]}"; [[ $ref == *@* || $ref == sha256:* ]] || docker tag "$iid" "$ref" 2>/dev/null; done
+              (( from_pending )) && [[ ! -e $pending ]] && mv "$snap" "$pending"
+              echo "ABORTED $proj: pull failed, nothing updated"; exit 2
+            fi ;;
   build)    bout=$(build_images 2>&1); brc=$?
             grep -vE '^\s*$' <<<"$bout" | tail -3
             if (( brc )); then
@@ -131,7 +138,7 @@ if (( $# )); then docker compose stop ${SERVICES:-} 2>&1 | grep -E 'Stopped|Erro
 manifest="$bk/backups-$stamp.list"; : > "$manifest"; bkfail=""
 for b in "$@"; do
   if [[ $b == vol:* ]]; then v=${b#vol:}; f="$bk/vol-$v.tgz"; docker run --rm -v "$v":/from:ro "$HELPER_IMAGE" tar czf - -C /from . > "$f"
-  elif [[ -e $b ]]; then f="$bk/$(basename "$b").tgz"; sudo tar czf - -C "$(dirname "$b")" "$(basename "$b")" > "$f"
+  elif [[ -e $b ]]; then f="$bk/$(basename "$b").tgz"; docker run --rm -v "$(dirname "$b")":/from:ro "$HELPER_IMAGE" tar czf - -C /from "$(basename "$b")" > "$f"
   else bkfail+=" $b(missing)"; continue; fi
   if (( $? == 0 )) && [[ -s $f ]]; then echo "$b|$f" >> "$manifest"; echo "  backup: $b -> $f"; else bkfail+=" $b"; fi
 done
@@ -219,7 +226,8 @@ restore_data() {
         && docker run --rm -i -v "$v":/to "$HELPER_IMAGE" sh -c 'find /to -mindepth 1 -delete && tar xzf - -C /to' < "$f" \
         && echo "  rollback: volume $v data restored from $f (failed data: $bk/vol-$v.failed-update-$stamp.tgz)" || { echo "  rollback: FAIL volume $v data restore"; fails=1; }
     else
-      sudo -n mv "$b" "$b.failed-update-$stamp" && sudo -n tar xzf "$f" -C "$(dirname "$b")" \
+      docker run --rm -v "$(dirname "$b")":/d "$HELPER_IMAGE" mv "/d/$(basename "$b")" "/d/$(basename "$b").failed-update-$stamp" \
+        && docker run --rm -i -v "$(dirname "$b")":/d "$HELPER_IMAGE" tar xzf - -C /d < "$f" \
         && echo "  rollback: $b data restored from $f (failed data: $b.failed-update-$stamp)" || { echo "  rollback: FAIL $b data restore"; fails=1; }
     fi
   done < "$manifest"

@@ -55,7 +55,8 @@ case $1 in
       "config --format") [[ -e $D/configfail ]] && exit 1; echo "{\"name\":\"demo\",\"services\":{\"app\":{\"image\":\"$ref\"}}}" ;;
       "ps -q") echo cid1 ;;
       "ps --format") echo "demo-app Up" ;;
-      pull*) new=$(awk -v r="$ref" '$1==r {print $2}' "$D/pullmap"); [[ -n $new ]] && settag "$new" "$ref"; : ;;
+      pull*) [[ -e $D/pullfail ]] && { echo "Error response from daemon: pull access denied"; exit 1; }
+             new=$(awk -v r="$ref" '$1==r {print $2}' "$D/pullmap"); [[ -n $new ]] && settag "$new" "$ref"; : ;;
       up*) force=0; [[ " $* " == *" --force-recreate "* ]] && force=1
            tg=" $(for a in "${@:2}"; do [[ $a == -* ]] || printf '%s ' "$a"; done)"; [[ $tg == " " ]] && tg=" app side "
            if [[ $tg == *" app "* ]]; then
@@ -84,12 +85,23 @@ case $1 in
     [[ -e $D/buildfail ]] && { echo "ERROR: failed to solve: exit code: 2"; exit 1; }
     ref=$(sed 's/.*"tags":\["\([^"]*\)".*/\1/' <<<"$def")
     new=$(awk -v r="$ref" '$1==r {print $2}' "$D/buildmap"); [[ -n $new ]] && settag "$new" "$ref"; : ;;
-  run) if [[ " $* " == *" -i "* ]]; then [[ -e $D/restorefail ]] && exit 1; cat > /dev/null; else [[ -e $D/runfail ]] && exit 1; echo "tar of ${@: -3:1}"; fi ;;
+  run) if [[ "$*" =~ -v\ (/[^:\ ]*):(/[a-z]+) ]]; then # bind path: the helper container is root, so run the command on the host path through the fake root
+         host=${BASH_REMATCH[1]}; cont=${BASH_REMATCH[2]}; cmd=(); seen=0
+         for a in "${@:2}"; do if (( seen )); then cmd+=("${a/#$cont/$host}"); elif [[ $a == alpine:* ]]; then seen=1; fi; done
+         [[ " $* " == *" -i "* && -e $D/restorefail ]] && exit 1
+         FAKE_ROOT=1 sudo -n "${cmd[@]}"
+       elif [[ " $* " == *" -i "* ]]; then [[ -e $D/restorefail ]] && exit 1; cat > /dev/null; else [[ -e $D/runfail ]] && exit 1; echo "tar of ${@: -3:1}"; fi ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 STUB
 chmod +x "$T/bin/docker"
-printf '#!/usr/bin/env bash\n[[ $1 == -n ]] && shift\nexec "$@"\n' > "$T/bin/sudo"; chmod +x "$T/bin/sudo"
+cat > "$T/bin/sudo" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == -n ]] && shift
+[[ -e $FAKE_DIR/nosudo && -z ${FAKE_ROOT:-} ]] && { echo "sudo: The \"no new privileges\" flag is set" >&2; exit 1; }
+exec "$@"
+STUB
+chmod +x "$T/bin/sudo"
 export FAKE_LOG="$T/log" FAKE_DIR="$T" WAIT=0 ROLLBACK_WAIT=0 CHECK_TRIES=1 HOME="$T" POST_UPDATE_DIR="$T/checks" PATH="$T/bin:$PATH"
 # CHECK passes only on the old image: every update below fails and rolls back.
 OLDCHECK='grep -q "^sha:old " "$FAKE_DIR/ctr"'
@@ -98,7 +110,7 @@ setup() {  # setup <env ref> <container ref>; tags/pullmap come from the test
   printf 'services:\n  app:\n    image: ${APP_IMAGE}\n' > "$T/Demo/compose.yaml"
   echo "APP_IMAGE=$1" > "$T/Demo/.env"
   echo "sha:old ${2:-$1} 1" > "$T/ctr"
-  : > "$T/pullmap"; : > "$T/buildmap"; : > "$T/log"; rm -rf "$T/backups" "$T/data"; rm -f "$T/configfail" "$T/runfail" "$T/restorefail" "$T/migrate" "$T/keepctr" "$T/others" "$T/side" "$T/cfghash" "$T/appcfg" "$T/hostnet" "$T/buildfail"
+  : > "$T/pullmap"; : > "$T/buildmap"; : > "$T/log"; rm -rf "$T/backups" "$T/data"; rm -f "$T/configfail" "$T/runfail" "$T/restorefail" "$T/migrate" "$T/keepctr" "$T/others" "$T/side" "$T/cfghash" "$T/appcfg" "$T/hostnet" "$T/buildfail" "$T/pullfail" "$T/nosudo"
 }
 run() { out=$(cd "$T" && "$U" "$T/Demo" "$@" 2>&1); rc=$?; }
 ctr() { cat "$T/ctr"; }
@@ -255,7 +267,7 @@ aside=$(ls -d "$T"/data/db.failed-update-* 2>/dev/null | head -1)
 grep -q "^run --rm -i -v demo_data:/to" "$T/log" && ok "volume restored" || bad "volume restored" "$(grep '^run' "$T/log")"
 ! grep "^run " "$T/log" | grep -vq "alpine:[0-9.]*@sha256:" && ok "helper image pinned by digest" || bad "helper image pinned by digest" "$(grep '^run' "$T/log")"
 [[ $(grep -c "^run --rm -v demo_data:/from:ro" "$T/log") == 2 ]] && ok "volume's failed state saved before the restore" || bad "volume aside copy" "$(grep '^run' "$T/log")"
-[[ $(grep -n "^compose stop" "$T/log" | tail -1 | cut -d: -f1) -lt $(grep -n "^run --rm -i" "$T/log" | cut -d: -f1) ]] && ok "services stopped before the restore" || bad "stopped before restore" "$(cat "$T/log")"
+[[ $(grep -n "^compose stop" "$T/log" | tail -1 | cut -d: -f1) -lt $(grep -n "^run --rm -i" "$T/log" | head -1 | cut -d: -f1) ]] && ok "services stopped before the restore" || bad "stopped before restore" "$(cat "$T/log")"
 
 echo "rollback without an image change (drill): data left alone"
 setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; mkdir -p "$T/data/db"; echo original > "$T/data/db/app.db"
@@ -300,5 +312,22 @@ for f in plain hostnet; do
   ! grep -q "^compose up\|^compose stop" "$T/log" && [[ $(ctr) == "sha:old img:1 1" ]] && ok "$f: nothing recreated" || bad "$f: nothing recreated" "$(ctr) $(grep '^compose' "$T/log")"
   [[ -e $T/backups/pre-update/pending/demo/taken ]] && ok "$f: pending snapshot kept for the next try" || bad "$f: pending snapshot kept"
 done
+
+echo "docker compose pull fails: exit 2, nothing updated, pending snapshot moved back"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; touch "$T/pullfail"
+run snapshot; CHECK=true run pull
+[[ $rc == 2 && $out == *"ABORTED demo: pull failed, nothing updated"* ]] && ok "pull failure exits 2" || bad "pull failure exits 2" "rc=$rc $out"
+[[ -e $T/backups/pre-update/pending/demo/taken ]] && ok "pending snapshot moved back after a failed pull" || bad "pending snapshot moved back after a failed pull" "$(ls -R "$T/backups" 2>&1)"
+! grep -q "^compose up" "$T/log" && [[ $(ctr) == "sha:old img:1 1" ]] && ok "no up after a failed pull" || bad "no up after a failed pull" "$(cat "$T/log")"
+
+echo "no sudo (NoNewPrivileges): bind paths are backed up and restored through the helper container"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; echo "img:1 sha:new" > "$T/pullmap"; touch "$T/migrate" "$T/nosudo"
+mkdir -p "$T/data/db"; echo original > "$T/data/db/app.db"
+CHECK=$OLDCHECK run pull "$T/data/db"
+[[ $rc == 1 && $out == *"ROLLED BACK demo"* && $out == *"data restored"* ]] && ok "bind backup and restore work without sudo" || bad "bind backup and restore work without sudo" "rc=$rc $out"
+[[ $(cat "$T/data/db/app.db") == original ]] && ok "bind data restored without sudo" || bad "bind data restored without sudo" "$(cat "$T/data/db/app.db" 2>&1)"
+aside=$(ls -d "$T"/data/db.failed-update-* 2>/dev/null | head -1)
+[[ -n $aside && $(cat "$aside/app.db") == migrated ]] && ok "migrated data kept aside without sudo" || bad "migrated data kept aside without sudo" "$(ls "$T/data")"
+grep -q "^run --rm -v $T/data:/from:ro" "$T/log" && ok "backup ran in the helper container" || bad "backup ran in the helper container" "$(grep '^run' "$T/log")"
 
 echo "$PASS passed, $FAIL failed"; [[ $FAIL == 0 ]]
