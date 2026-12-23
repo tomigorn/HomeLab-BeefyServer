@@ -16,7 +16,7 @@ check host.shutdown-notify '^enabled active 600$' "$(systemctl is-enabled beefy-
 check host.idle-disks '^ok$' "$(for d in /srv/.disks/*; do p=$(findmnt -no SOURCE "$d" 2>/dev/null) || continue; k=$(lsblk -no PKNAME "$p" 2>/dev/null); grep -q "^DATA_DISKS=.*\b$k\b" /etc/beefy-idle.conf || echo "missing:$d"; done | xargs | sed 's/^$/ok/')"
 # order-free: beefy-branch-order swaps the two SSDs at runtime (host.branch-order); values and fstab still pinned
 check host.mergerfs-branches '^live=/srv/.disks/hdd-cold=RW,2800G /srv/.disks/ssd-hot2=RW,1479G /srv/.disks/ssd-hot=RW,1479G fstab=1$' "live=$(getfattr --only-values -n user.mergerfs.branches /srv/video/.mergerfs 2>/dev/null | tr : '\n' | LC_ALL=C sort | xargs) fstab=$(awk '$2 == "/srv/video"' /etc/fstab | grep -c '^/srv/.disks/ssd-hot=RW,1479G:/srv/.disks/ssd-hot2=RW,1479G:/srv/.disks/hdd-cold=RW,2800G ')"
-check host.hd-idle '^-i 300$' "$(ps -o args= -C hd-idle | grep -o 'K1S05Y9M -i [0-9]*' | cut -d' ' -f2-)"
+check host.hd-idle '^-i 1200$' "$(ps -o args= -C hd-idle | grep -o 'K1S05Y9M -i [0-9]*' | cut -d' ' -f2-)"
 check host.mover '^enabled 1$' "$(systemctl is-enabled beefy-mover.timer 2>&1) $(sed -n 's/^beefy_mover_last_run_success //p' /var/lib/beefy-mover/mover.prom 2>&1)"
 # Mover new dirs: setgid from the parent, never by chmod (the unit's RestrictSUIDSGID made it EPERM, storage doc §5 "Mover fixes 2026-12-17")
 check host.mover-setgid '^inherit=1 restrict=yes$' "inherit=$(grep -q 'os.umask(0)' /usr/local/sbin/tier-helper && echo 1) restrict=$(systemctl show -p RestrictSUIDSGID --value beefy-mover.service)"
