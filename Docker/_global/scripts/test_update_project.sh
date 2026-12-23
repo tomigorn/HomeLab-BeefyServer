@@ -34,6 +34,8 @@ case $1 in
   ps) echo cid1; [[ -s $D/others ]] && echo other1; : ;;
   inspect)
     sf=$D/ctr; cp=cid; [[ ${@: -1} == demo-side ]] && { sf=$D/side; cp=cidS; }
+    [[ ${@: -1} == demo-side && -e $D/sideremoved ]] && exit 1
+    [[ ${@: -1} == cidN ]] && { echo "$(cat "$D/newsvc")|nohc|sha:n|cidN|0"; exit 0; }
     read -r id ref gen < "$sf"
     case "$*" in
       *"{{.Name}}|{{.Config.Image}}|"*) echo "/demo-app|$ref|$id|demo|$D/Demo|app"; cat "$D/others" 2>/dev/null; : ;;
@@ -51,8 +53,9 @@ case $1 in
     (( ${#files[@]} )) || files=(compose.yaml)
     ref=$(resolve "${files[@]}")
     case "$1 $2" in
-      "config --services") echo app; echo side ;;
+      "config --services") if [[ -e $D/services ]]; then cat "$D/services"; else echo app; [[ -s $D/side ]] && echo side; fi; : ;;
       "config --format") [[ -e $D/configfail ]] && exit 1; echo "{\"name\":\"demo\",\"services\":{\"app\":{\"image\":\"$ref\"}}}" ;;
+      "ps -a") [[ ${@: -1} == newsvc && -e $D/newsvc ]] && echo cidN; : ;;
       "ps -q") echo cid1 ;;
       "ps --format") echo "demo-app Up" ;;
       pull*) [[ -e $D/pullfail ]] && { echo "Error response from daemon: pull access denied"; exit 1; }
@@ -110,7 +113,7 @@ setup() {  # setup <env ref> <container ref>; tags/pullmap come from the test
   printf 'services:\n  app:\n    image: ${APP_IMAGE}\n' > "$T/Demo/compose.yaml"
   echo "APP_IMAGE=$1" > "$T/Demo/.env"
   echo "sha:old ${2:-$1} 1" > "$T/ctr"
-  : > "$T/pullmap"; : > "$T/buildmap"; : > "$T/log"; rm -rf "$T/backups" "$T/data"; rm -f "$T/configfail" "$T/runfail" "$T/restorefail" "$T/migrate" "$T/keepctr" "$T/others" "$T/side" "$T/cfghash" "$T/appcfg" "$T/hostnet" "$T/buildfail" "$T/pullfail" "$T/nosudo"
+  : > "$T/pullmap"; : > "$T/buildmap"; : > "$T/log"; rm -rf "$T/backups" "$T/data"; rm -f "$T/configfail" "$T/runfail" "$T/restorefail" "$T/migrate" "$T/keepctr" "$T/others" "$T/side" "$T/cfghash" "$T/appcfg" "$T/hostnet" "$T/buildfail" "$T/pullfail" "$T/services" "$T/newsvc" "$T/sideremoved" "$T/nosudo"; rm -rf "$T/Demo/scripts"
 }
 run() { out=$(cd "$T" && "$U" "$T/Demo" "$@" 2>&1); rc=$?; }
 ctr() { cat "$T/ctr"; }
@@ -233,7 +236,7 @@ run pull
 
 echo "unknown service in SERVICES: exit 2 before anything changes, valid names listed"
 setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; echo "img:1 sha:new" > "$T/pullmap"
-SERVICES="app dt-db" run pull
+echo "sha:sold side:1 1" > "$T/side"; SERVICES="app dt-db" run pull
 [[ $rc == 2 && $out == *"dt-db"*"not a service"*"app side"*"nothing changed"* ]] && ok "exit 2, unknown name and valid names in the message" || bad "unknown service aborts" "rc=$rc $out"
 ! grep -qE "^compose (stop|pull|up)|^tag |^run " "$T/log" && [[ ! -d $T/backups ]] && ok "no stop, pull, up, tag or backup" || bad "nothing touched" "$(cat "$T/log")"
 setup img:1; printf 'img:1 sha:old\n' > "$T/tags"
@@ -319,6 +322,30 @@ run snapshot; CHECK=true run pull
 [[ $rc == 2 && $out == *"ABORTED demo: pull failed, nothing updated"* ]] && ok "pull failure exits 2" || bad "pull failure exits 2" "rc=$rc $out"
 [[ -e $T/backups/pre-update/pending/demo/taken ]] && ok "pending snapshot moved back after a failed pull" || bad "pending snapshot moved back after a failed pull" "$(ls -R "$T/backups" 2>&1)"
 ! grep -q "^compose up" "$T/log" && [[ $(ctr) == "sha:old img:1 1" ]] && ok "no up after a failed pull" || bad "no up after a failed pull" "$(cat "$T/log")"
+
+echo "failing Traefik plugin test: exit 2, the pending snapshot is moved back"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; echo "img:1 sha:new" > "$T/pullmap"
+mkdir -p "$T/Demo/scripts"; printf '#!/bin/sh\nexit 1\n' > "$T/Demo/scripts/traefik-plugin-test.sh"; chmod +x "$T/Demo/scripts/traefik-plugin-test.sh"
+run snapshot; CHECK=true run pull
+[[ $rc == 2 && $out == *"plugin test failed"*"nothing changed"* ]] && ok "plugin test failure exits 2" || bad "plugin test failure exits 2" "rc=$rc $out"
+[[ -e $T/backups/pre-update/pending/demo/taken ]] && ok "pending snapshot moved back" || bad "pending snapshot moved back" "$(ls -R "$T/backups" 2>&1)"
+! grep -q "^compose up" "$T/log" && ok "nothing recreated" || bad "nothing recreated"
+
+echo "service removed from the compose file: no rollback"
+setup img:1; printf 'img:1 sha:old\nside:1 sha:sold\n' > "$T/tags"; echo "sha:sold side:1 1" > "$T/side"; echo app > "$T/services"; touch "$T/sideremoved"
+CHECK=true run recreate
+[[ $rc == 0 && $out == *"OK demo"* ]] && ok "removed service does not trigger a rollback" || bad "removed service does not trigger a rollback" "rc=$rc $out"
+
+echo "service added to the compose file: checked after up"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; printf 'app\nnewsvc\n' > "$T/services"; echo exited > "$T/newsvc"
+CHECK=true run recreate
+[[ $rc == 1 && $out == *"newsvc"*"exited"* && $out == *"ROLLBACK demo"* ]] && ok "new service that is not running fails the update" || bad "new service that is not running fails the update" "rc=$rc $out"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; printf 'app\nnewsvc\n' > "$T/services"; echo running > "$T/newsvc"
+CHECK=true run recreate
+[[ $rc == 0 && $out == *"newsvc running"* ]] && ok "new service that runs passes" || bad "new service that runs passes" "rc=$rc $out"
+setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; printf 'app\nnewsvc\n' > "$T/services"
+CHECK=true run recreate
+[[ $rc == 1 && $out == *"newsvc missing"* ]] && ok "new service with no container fails the update" || bad "new service with no container fails the update" "rc=$rc $out"
 
 echo "no sudo (NoNewPrivileges): bind paths are backed up and restored through the helper container"
 setup img:1; printf 'img:1 sha:old\n' > "$T/tags"; echo "img:1 sha:new" > "$T/pullmap"; touch "$T/migrate" "$T/nosudo"

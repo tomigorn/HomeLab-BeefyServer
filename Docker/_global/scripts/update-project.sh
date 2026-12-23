@@ -91,6 +91,16 @@ while read -r cname ref id rc svc _; do
   if [[ -n $iid && $ref != sha256:* ]] && docker tag "$iid" "$rb" 2>/dev/null; then rbid[$rb]=$iid; else rb=""; fi
   oldid[$cname]="$ref|$iid|$id|$rc|$svc|$rb"
 done < <(ids=$(docker compose ps -q); [[ -n $ids ]] && docker inspect -f '{{.Name}} {{.Config.Image}} {{.Id}} {{.RestartCount}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.project.config_files"}}' $ids | sed 's|^/||')
+# the config's service list (honouring SERVICES): a removed service is not verified (no rollback for it), a new one is checked after up
+cfgsvcs=" $(docker compose config --services 2>/dev/null | tr '\n' ' ')"
+if [[ $cfgsvcs != " " ]]; then
+  for n in "${!oldid[@]}"; do
+    IFS='|' read -r _ _ _ _ svc _ <<< "${oldid[$n]}"
+    [[ $cfgsvcs == *" $svc "* ]] || { echo "  removed: $n (service $svc is no longer in the config)"; unset "oldid[$n]"; }
+  done
+fi
+oldsvcs=" "; for n in "${!oldid[@]}"; do IFS='|' read -r _ _ _ _ svc _ <<< "${oldid[$n]}"; oldsvcs+="$svc "; done
+newsvcs=""; for s in $cfgsvcs; do [[ $oldsvcs == *" $s "* || ( -n ${SERVICES:-} && " $SERVICES " != *" $s "* ) ]] || newsvcs+=" $s"; done
 for n in "${!oldid[@]}"; do echo "  before: $n ${oldid[$n]}"; done
 # keep the newest ROLLBACK_KEEP rollback tags per repo for this project
 for rb in "${!rbid[@]}"; do
@@ -100,7 +110,7 @@ done
 # Traefik: the new tag must load the local plugins before it may replace the edge (Traefik README "Updating Traefik").
 if [[ -x scripts/traefik-plugin-test.sh ]]; then
   t=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["traefik"]["image"].rsplit(":",1)[1])')
-  (umask 022; scripts/traefik-plugin-test.sh "$t") || { echo "FAIL $proj: plugin test failed on traefik:$t, nothing changed"; exit 1; }
+  (umask 022; scripts/traefik-plugin-test.sh "$t") || { echo "FAIL $proj: plugin test failed on traefik:$t, nothing changed"; (( from_pending )) && [[ ! -e $pending ]] && mv "$snap" "$pending"; exit 2; }
 fi
 
 # build_images: compose v5 always builds through bake, which refuses a "build: network: host" without --allow=network.host and compose build cannot pass it; such projects get compose's own bake definition (--print) built with that entitlement
@@ -184,6 +194,14 @@ for n in "${!oldid[@]}"; do
   [[ $upd == UPDATED ]] && changed=1
   [[ $upd == UPDATED || $status != running ]] && svcs+=" $(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$n" 2>/dev/null)"
   [[ $status == running && ( $health == healthy || $health == nohc || $health == starting ) && $crashloop -eq 0 ]] || ok=0
+done
+for s in $newsvcs; do
+  cid=$(docker compose ps -a -q "$s" 2>/dev/null | head -1)
+  info=$([[ -n $cid ]] && docker inspect -f '{{.State.Status}}|{{if index .State "Health"}}{{(index .State "Health").Status}}{{else}}nohc{{end}}|{{.Image}}|{{.Id}}|{{.RestartCount}}' "$cid" 2>/dev/null || echo "missing|-|-|-|0")
+  IFS='|' read -r status health _ _ newrc <<< "$info"
+  echo "  after : new service $s $status $health rc=$newrc"
+  svcs+=" $s"
+  [[ $status == running && ( $health == healthy || $health == nohc || $health == starting ) && $newrc -lt 2 ]] || ok=0
 done
 if (( ok )) && [[ -n ${CHECK:-} ]]; then
   for i in $(seq 1 "${CHECK_TRIES:-6}"); do bash -c "$CHECK" >/dev/null 2>&1 && break; (( i < ${CHECK_TRIES:-6} )) && sleep 10; done \
