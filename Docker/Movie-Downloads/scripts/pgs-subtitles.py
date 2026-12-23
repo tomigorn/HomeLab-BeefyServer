@@ -87,6 +87,7 @@ VARIANTS = [(re.compile(r"castilian|castellano|españa|spain|iberian|european|po
 REGIONS = {"es": "europe", "419": "latam", "mx": "latam", "la": "latam", "br": "brazil", "pt": "europe", "ca": "canada", "fr": "france",
            "hans": "simplified", "cn": "simplified", "sg": "simplified", "hant": "traditional", "tw": "traditional", "hk": "traditional"}
 LATIN = set("eng deu fra spa por ita nld dan swe nor nob nno fin pol ces slk hun ron hrv slv est lav lit isl cat glg eus ind msa vie tur".split())
+MAX_REFUSED = 3       # refusals in a row that end a library run: more likely the script or the disk than the films
 ALLOWED = set(".,!?;:'\"-–—…()[]♪♫#&%/*+=«»„“”‘’‚¡¿$€£°`´")
 
 
@@ -95,7 +96,11 @@ class ToolError(Exception):
 
 
 class RemuxError(ToolError):
-    pass
+    """A new file that failed or was not proven good; the original is still there."""
+
+
+class ReplacedError(RemuxError):
+    """A file found bad after it took the original's place."""
 
 
 def norm_lang(code):
@@ -484,6 +489,32 @@ def props(tr):
     return {k: p.get(k) for k in KEYS}
 
 
+def track_length(tr):
+    """(seconds, frames) of a track from its statistics tags, or None."""
+    p = tr.get("properties", {})
+    try:
+        h, m, sec = p["tag_duration"].split(":")
+        return int(h) * 3600 + int(m) * 60 + float(sec), int(p["tag_number_of_frames"])
+    except (KeyError, ValueError, AttributeError):
+        return None
+
+
+def length_problem(before, after, kept):
+    """The container is as long as its last-ending track, which can be a removed one: another container length is fine only when every kept track has its old length and frame count."""
+    da = before.get("container", {}).get("properties", {}).get("duration") or 0
+    db = after.get("container", {}).get("properties", {}).get("duration") or 0
+    if abs(da - db) <= 1_000_000_000:
+        return None
+    problem = f"duration {db / 1e9:.1f} s, expected {da / 1e9:.1f} s"
+    for a, b in itertools.zip_longest(kept, after.get("tracks", []), fillvalue={}):
+        la, lb = track_length(a), track_length(b)
+        if not la or not lb:
+            return f"{problem}, track {a.get('id')} has no statistics to compare"
+        if abs(la[0] - lb[0]) > 1 or la[1] != lb[1]:
+            return f"{problem}, track {a['id']}: {lb[0]:.1f} s and {lb[1]} frames, expected {la[0]:.1f} s and {la[1]} frames"
+    return None
+
+
 def verify(before, after, removed):
     """Problems of a remux that should only have dropped the removed subtitle tracks."""
     kept = [t for t in before["tracks"] if t["id"] not in removed]
@@ -500,11 +531,8 @@ def verify(before, after, removed):
         diff = [k for k in KEYS if pa[k] != pb[k]]
         if diff:
             problems.append(f"track {a['id']} changed: {', '.join(diff)}")
-    da = before.get("container", {}).get("properties", {}).get("duration") or 0
-    db = after.get("container", {}).get("properties", {}).get("duration") or 0
-    if abs(da - db) > 1_000_000_000:
-        problems.append(f"duration {db / 1e9:.1f} s, expected {da / 1e9:.1f} s")
-    return problems
+    length = length_problem(before, after, kept)
+    return problems + ([length] if length else [])
 
 
 def backup_dir(path):
@@ -655,7 +683,7 @@ def remux(path, info, remove, srts):
     replace_file(tmp, real, st)
     problems = verify(info, mkv_info(path), remove)
     if problems:
-        raise RemuxError(f"replaced file {path} not verified (restore from the backup): {'; '.join(problems)}")
+        raise ReplacedError(f"replaced file {path} not verified (restore from the backup): {'; '.join(problems)}")
     return os.stat(path).st_size
 
 
@@ -969,11 +997,11 @@ def media_lock():
 
 
 def library(dry, until, limit):
-    """One file at a time, SSD files only (HDD files would spin the disks), none whose estimate ends after until; files whose check failed are read again only once changed."""
+    """One file at a time, SSD files only (HDD files would spin the disks), none whose estimate ends after until; files whose check failed or whose new file was refused are read again only once changed. Returns the number of refused files."""
     stop = deadline(datetime.datetime.now(TZ), until) if until else None
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     totals = {"files": 0, "ocr": 0, "drop": 0, "minutes": 0.0, "backup_bytes": 0, "hdd": 0, "skipped": 0}
-    done = 0
+    done = refused_now = in_a_row = 0
     for path in library_files():
         try:
             st = os.stat(path)
@@ -1013,14 +1041,24 @@ def library(dry, until, limit):
                 st = os.stat(path)
                 update_state(lambda s: s.__setitem__(path, {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": res["result"]}))
                 done += 1
+                in_a_row = 0
             if limit and done >= limit:
                 break
-        except RemuxError:
+        except ReplacedError:
             raise
+        except RemuxError as e:
+            print(json.dumps({"path": path, "error": str(e)}, ensure_ascii=False), flush=True)
+            update_state(lambda s: s.__setitem__(path, {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "result": "refused"}))
+            refused_now += 1
+            in_a_row += 1
+            if in_a_row == MAX_REFUSED:
+                print(json.dumps({"error": f"{MAX_REFUSED} files refused in a row", "stopped": True}), flush=True)
+                break
         except (ToolError, OSError, subprocess.SubprocessError) as e:
             print(json.dumps({"path": path, "error": str(e)}, ensure_ascii=False), flush=True)
     if dry:
         print(json.dumps({"totals": dict(totals, minutes=round(totals["minutes"]), backup_gb=round(totals["backup_bytes"] / 1e9, 2))}), flush=True)
+    return refused_now
 
 
 def option(argv, name):
@@ -1031,11 +1069,11 @@ def main(argv):
     dry = "--dry-run" in argv
     if argv[:1] == ["library"]:
         try:
-            library(dry, option(argv, "--until"), int(option(argv, "--limit") or 0))
+            refused_now = library(dry, option(argv, "--until"), int(option(argv, "--limit") or 0))
         except RemuxError as e:
             print(json.dumps({"error": str(e), "stopped": True}), flush=True)
             return 1
-        return 0
+        return 1 if refused_now else 0
     if argv[:1] == ["restore"]:
         rc = 0
         for f in argv[1:]:

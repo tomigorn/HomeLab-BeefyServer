@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """scripts/pgs-subtitles.py: track selection (text twin, OCR, forced, skips), SRT naming, the automatic SRT check, PGS decoding, Tesseract TSV, SRT output, the remux verification, the Bazarr search for failed tracks.
 Usage: python3 tests/test_pgs_subtitles.py"""
+import contextlib
 import datetime
 import importlib.util
+import io
 import os
 import pathlib
 import struct
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -468,6 +471,89 @@ class Remux(unittest.TestCase):
         after["container"]["properties"]["duration"] = 1_000_000_000_000
         self.assertTrue(pgs.verify(before, after, [2]))
 
+    def late_dropped(self, stats=True):
+        """The dropped picture subtitles end 100 s after the picture; the new file is 100 s shorter, its kept tracks unchanged."""
+        before, after = info(sub(2, "ger")), info()
+        after["container"]["properties"]["duration"] = 3_500_000_000_000
+        for mi in (before, after) if stats else ():
+            for t in mi["tracks"]:
+                t["properties"].update(tag_duration="00:58:20.000000000", tag_number_of_frames="84000")
+        return before, after
+
+    def test_dropped_track_that_ended_last_is_no_problem(self):
+        self.assertEqual(pgs.verify(*self.late_dropped(), [2]), [])
+
+    def test_shorter_kept_track_is_refused(self):
+        before, after = self.late_dropped()
+        after["tracks"][1]["properties"]["tag_duration"] = "00:58:18.000000000"
+        self.assertTrue(any("duration" in x for x in pgs.verify(before, after, [2])))
+
+    def test_missing_frames_are_refused(self):
+        before, after = self.late_dropped()
+        after["tracks"][0]["properties"]["tag_number_of_frames"] = "83999"
+        self.assertTrue(any("duration" in x for x in pgs.verify(before, after, [2])))
+
+    def test_other_length_without_statistics_is_refused(self):
+        self.assertTrue(any("duration" in x for x in pgs.verify(*self.late_dropped(stats=False), [2])))
+
+
+class LibraryRun(unittest.TestCase):
+    """The night run over made-up files; what handling a file does is given per file."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = pathlib.Path(d.name)
+        fakes = {"BACKUP": self.dir / "backup", "STATE": self.dir / "state.json", "backup_dir": lambda p: self.dir / "backup" / pathlib.Path(p).stem, "on_ssd": lambda p: True, "mkv_info": lambda p: info(sub(2, "ger")),
+                 "library_files": lambda: sorted(map(str, self.dir.glob("*.mkv"))), "media_lock": lambda: os.open(os.devnull, os.O_RDONLY), "handle": self.handle}
+        for k, v in fakes.items():
+            self.addCleanup(setattr, pgs, k, getattr(pgs, k))
+            setattr(pgs, k, v)
+
+    def handle(self, path, dry):
+        name = pathlib.Path(path).stem
+        self.handled.append(name)
+        if self.outcome.get(name):
+            raise self.outcome[name]
+        return {"path": path, "result": "converted"}
+
+    def night(self, **outcome):
+        self.handled, self.outcome = [], outcome
+        for name in outcome:
+            f = self.dir / f"{name}.mkv"
+            if not f.exists():
+                f.write_text("x")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return pgs.main(["library"])
+
+    def test_goes_on_after_a_refused_film_and_ends_failed(self):
+        self.assertEqual(self.night(a=pgs.RemuxError("not verified"), b=None), 1)
+        self.assertEqual(self.handled, ["a", "b"])
+
+    def test_refused_film_is_left_alone_until_changed(self):
+        self.night(a=pgs.RemuxError("not verified"))
+        self.assertEqual(self.night(a=pgs.RemuxError("not verified")), 0)
+        self.assertEqual(self.handled, [])
+        (self.dir / "a.mkv").write_text("another release")
+        self.night(a=None)
+        self.assertEqual(self.handled, ["a"])
+
+    def test_three_refusals_in_a_row_stop_the_run_and_the_next_goes_past_them(self):
+        bad = pgs.RemuxError("not verified")
+        self.assertEqual(self.night(a=bad, b=bad, c=bad, d=None), 1)
+        self.assertEqual(self.handled, ["a", "b", "c"])
+        self.assertEqual(self.night(a=bad, b=bad, c=bad, d=None), 0)
+        self.assertEqual(self.handled, ["d"])
+
+    def test_refusals_with_a_success_between_do_not_stop_the_run(self):
+        bad = pgs.RemuxError("not verified")
+        self.night(a=bad, b=bad, c=None, d=bad, e=None)
+        self.assertEqual(self.handled, ["a", "b", "c", "d", "e"])
+
+    def test_bad_replaced_file_stops_at_once(self):
+        self.assertEqual(self.night(a=pgs.ReplacedError("replaced file not verified"), b=None), 1)
+        self.assertEqual(self.handled, ["a"])
+
 
 class BackupMeta(unittest.TestCase):
     def test_new_meta(self):
@@ -704,7 +790,6 @@ class BazarrSearch(unittest.TestCase):
 class State(unittest.TestCase):
     def test_update_keeps_what_another_writer_added(self):
         import json
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             old = pgs.STATE
             pgs.STATE = pathlib.Path(d) / "state.json"
