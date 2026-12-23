@@ -543,6 +543,18 @@ class SyncCheck(unittest.TestCase):
         p = tc.plan(MKV, tracks, want(), 1)
         self.assertEqual([t["id"] for t in tc.sync_candidates(p, tracks)], [2])
 
+    def test_much_shorter_track_beside_a_full_one_of_its_language_is_partial(self):
+        self.assertEqual(tc.partial_subs({"e8": ("eng", 77), "e9": ("eng", 276)}), {"e8"})
+
+    def test_track_without_a_longer_one_of_its_language_is_checked(self):
+        self.assertEqual(tc.partial_subs({"e3": ("deu", 77), "e4": ("eng", 900)}), set())
+
+    def test_normal_beside_sdh_is_checked(self):
+        self.assertEqual(tc.partial_subs({"e3": ("eng", 800), "e4": ("eng", 1300), "x0": ("eng", 700)}), set())
+
+    def test_partial_track_beside_an_external_full_one(self):
+        self.assertEqual(tc.partial_subs({"e3": ("eng", 60), "x0": ("eng", 700)}), {"e3"})
+
     def test_reference_stream_is_the_original_audio(self):
         tracks = tc.parse_tracks(info(audio(1, "ger", default=True), audio(2, "eng"), audio(3, "spa")))
         p = tc.plan(MKV, tracks, want(), 1)

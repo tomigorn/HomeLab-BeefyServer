@@ -60,6 +60,7 @@ RESYNC = 0.5          # seconds off: re-synced above
 REPORT_SYNC = 5.0     # seconds off: reported above, never shifted
 MIN_SCORE = 0.0       # ffsubsync alignment score: negative = anti-correlated, no result
 MIN_CUES = 20         # fewer cues: no sync check (forced, signs)
+PARTIAL = 0.5         # less than this share of the longest subtitle in its language: no sync check (signs & songs)
 MIN_CHARS = 200       # less text: no language check
 MIN_CONF = 0.8        # lingua confidence of the top language to act on it
 KEEP_DAYS = 30
@@ -287,6 +288,14 @@ def parse_ffs(log):
 
 def sync_candidates(p, tracks):
     return [t for t in tracks if t["type"] == "subtitles" and t["text"] and not t["forced"] and t["id"] not in p["drop"]]
+
+
+def partial_subs(subs):
+    """Of {key: (language, lines)} the ones with less than half the lines of the longest in their language (signs & songs): too little speech to measure against the audio."""
+    longest = {}
+    for lang, n in subs.values():
+        longest[lang] = max(n, longest.get(lang, 0))
+    return {k for k, (lang, n) in subs.items() if n < PARTIAL * longest[lang]}
 
 
 def reference_stream(p, tracks):
@@ -666,6 +675,7 @@ def checks(path, tracks, p, want, work, dry):
             verdicts[t["id"]] = v
     apply_language(p, tracks, verdicts, want)
     kept_ext = []
+    lines = {f"e{t['id']}": (p["edits"].get(t["id"], {}).get("language") or t["lang"], len(texts.get(f"e{t['id']}", "").splitlines())) for t in emb if t["id"] not in p["drop"]}
     for k, x in ext_of.items():
         tagged = external_lang(x, stem)
         v = language_verdict(tagged, scores.get(k), len(texts[k]), want["subs"])
@@ -680,10 +690,17 @@ def checks(path, tracks, p, want, work, dry):
                 continue
             actions.append({"op": "rename", "file": x, "to": target})
         kept_ext.append((k, x))
+        lines[k] = (v[1] if v[0] == "retag" else norm(tagged), len(texts[k].splitlines()))
     # sync check against the original audio, the speech extracted once
     cands = [t for t in sync_candidates(p, tracks) if (work / f"s{t['id']}{EXT.get(t['codec_id'], '.srt')}").exists()]
     cands = [t for t in cands if len(texts.get(f"e{t['id']}", "").splitlines()) >= MIN_CUES]
     ext_sync = [(k, x) for k, x in kept_ext if ".forced." not in pathlib.Path(x).name and len(texts[k].splitlines()) >= MIN_CUES]
+    partial = partial_subs(lines)
+    for key, name in [(f"e{t['id']}", f"track {t['id']}") for t in cands] + [(k, pathlib.Path(x).name) for k, x in ext_sync]:
+        if key in partial:
+            found["sync"][name] = "not checked: much shorter than the full track"
+    cands = [t for t in cands if f"e{t['id']}" not in partial]
+    ext_sync = [(k, x) for k, x in ext_sync if k not in partial]
     if not cands and not ext_sync:
         return actions, found
     image = sync_image()
