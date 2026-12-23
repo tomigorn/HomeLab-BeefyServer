@@ -38,6 +38,13 @@ def load_state():
         return {}
 
 
+def save_state(state):
+    STORE.mkdir(parents=True, exist_ok=True)
+    tmp = STORE / ".state.json.tmp"
+    tmp.write_text(json.dumps({k: v for k, v in state.items() if v}, indent=0))
+    tmp.replace(STORE / "state.json")
+
+
 def placeholder_images():
     for sub in ("library", "shows"):
         for f in sorted((TRENDING / sub).glob("*/*.jpg")):
@@ -61,28 +68,30 @@ def images(style, check):
     """Number of images changed (or to change with check)."""
     state = load_state()
     changed = 0
-    for f in placeholder_images():
-        rel = str(f.relative_to(TRENDING))
-        orig = STORE / "originals" / rel
-        cur = f.read_bytes()
-        if state.get(rel) != sha(cur):
-            # Not ours: prod's (a refresh from prod, a new placeholder): that is the new original.
+    try:
+        for f in placeholder_images():
+            rel = str(f.relative_to(TRENDING))
+            orig = STORE / "originals" / rel
+            cur = f.read_bytes()
+            if state.get(rel) != sha(cur):
+                # Not ours: prod's (a refresh from prod, a new placeholder): that is the new original.
+                if not check:
+                    orig.parent.mkdir(parents=True, exist_ok=True)
+                    orig.write_bytes(cur)
+                src = cur
+            else:
+                src = orig.read_bytes() if orig.is_file() else cur
+            want = src if style == "classic" else bc.render(src, band_h(f))
+            if want == cur and (style == "classic" or state.get(rel) == sha(cur)):
+                continue
+            changed += 1
             if not check:
-                orig.parent.mkdir(parents=True, exist_ok=True)
-                orig.write_bytes(cur)
-            src = cur
-        else:
-            src = orig.read_bytes() if orig.is_file() else cur
-        want = src if style == "classic" else bc.render(src, band_h(f))
-        if want == cur and (style == "classic" or state.get(rel) == sha(cur)):
-            continue
-        changed += 1
+                write(f, want)
+                state[rel] = sha(want) if style != "classic" else None
+                save_state(state)
+    finally:
         if not check:
-            write(f, want)
-            state[rel] = sha(want) if style != "classic" else None
-    if not check:
-        STORE.mkdir(parents=True, exist_ok=True)
-        (STORE / "state.json").write_text(json.dumps({k: v for k, v in state.items() if v}, indent=0))
+            save_state(state)
     return changed
 
 
