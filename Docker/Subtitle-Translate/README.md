@@ -136,6 +136,6 @@ Rollback: `update-project.sh` rolls back by itself when a check fails; earlier l
 
 ## Tests
 
-`python3 tests/test_libretranslate.py [--image IMAGE]`: LibreTranslate functional test, see "Local image".
+`python3 tests/test_libretranslate.py [--image IMAGE]`: LibreTranslate functional test (skipped under `unittest discover` unless `LIVE_DOCKER=1`), see "Local image".
 
 `python3 tests/test_subtitle_translate.py`: source order (German only, English only, both from French, Forced only → nothing, no chaining), Bazarr's strict name match, timing-exact rewrite, ASS input, wait, replacement, dry run, deadline.

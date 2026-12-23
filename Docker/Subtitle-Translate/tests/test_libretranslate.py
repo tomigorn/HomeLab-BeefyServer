@@ -2,15 +2,21 @@
 """Functional test of LibreTranslate: a fixed German sentence to English and back, exact outputs (same models, same version = same text).
 Live (no argument): the running subtitle-libretranslate, plus the subtitle path the nightly job uses (SRT -> scripts/subtitle-translate.py -> Lingarr -> LibreTranslate), plus "the running image is the local build".
 --image IMAGE: a throwaway container of IMAGE (no network, models read-only, en+de only) before it replaces the running one (rebuild-local.conf test).
-Usage: python3 tests/test_libretranslate.py [--image IMAGE]"""
+Usage: python3 tests/test_libretranslate.py [--image IMAGE]   (run directly = live; under unittest discover it is skipped unless LIVE_DOCKER=1)"""
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import time
 import types
 import unittest
+
+if __name__ == "__main__":
+    os.environ.setdefault("LIVE_DOCKER", "1")
+LIVE = os.environ.get("LIVE_DOCKER") == "1"
+live_only = unittest.skipUnless(LIVE, "live docker test: set LIVE_DOCKER=1")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("st", ROOT / "scripts" / "subtitle-translate.py")
@@ -34,7 +40,7 @@ def docker_cmd():
     return ["docker"] if subprocess.run(["docker", "info"], capture_output=True).returncode == 0 else ["sudo", "-n", "docker"]
 
 
-DOCKER = docker_cmd()
+DOCKER = docker_cmd() if LIVE else ["docker"]
 
 
 def docker(*args, timeout=180):
@@ -64,6 +70,7 @@ class Api:
         self.assertEqual(lt_version(self.container), VERSION)
 
 
+@live_only
 class Live(Api, unittest.TestCase):
     def test_running_image_is_the_local_build(self):
         self.assertEqual(docker("inspect", "-f", "{{.Config.Image}}", CONTAINER).stdout.strip(), LOCAL_IMAGE)
@@ -78,6 +85,7 @@ class Live(Api, unittest.TestCase):
         self.assertEqual(st.render_srt(cues, done), SRT_EN)
 
 
+@live_only
 class Image(Api, unittest.TestCase):
     image = ""
 
