@@ -72,20 +72,3 @@ rule = "env_secret"
 reason = "database credential: moving it to a file restarts the apiserver against dt5-db; not yet migrated, backlog: Fix the bug-hunt findings"
 
 # --- Stopped v4 rollback copy (docker-compose.yaml); v5 runs from docker-compose.v5.yaml
-[[exception]]
-project = "Dependency-Track"
-service = "dt-db"
-rule = "ipv4_address"
-reason = "stopped v4 rollback copy: goes with the file when the v5 rollback window ends"
-
-[[exception]]
-project = "Dependency-Track"
-service = "dt-apiserver"
-rule = "ipv4_address"
-reason = "stopped v4 rollback copy: goes with the file when the v5 rollback window ends"
-
-[[exception]]
-project = "Dependency-Track"
-service = "dt-frontend"
-rule = "ipv4_address"
-reason = "stopped v4 rollback copy: goes with the file when the v5 rollback window ends"
