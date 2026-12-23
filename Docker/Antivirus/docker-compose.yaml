@@ -78,7 +78,7 @@ services:
     image: clamav-local:latest
     container_name: clamav-queue
     entrypoint: ["python3", "/clamav-hook/clamav-hook.py", "--worker"]
-    user: "65112:1100"   # primary gid media: /srv/video is mergerfs, and FUSE ignores supplementary groups
+    user: "65133:1100"   # primary gid media: /srv/video is mergerfs, and FUSE ignores supplementary groups
     group_add:
       - "65118"   # textfile-writers: clamav-hook.prom
     read_only: true
@@ -118,7 +118,7 @@ services:
         bind:
           create_host_path: false
       - ./hook:/clamav-hook:ro
-      - ./secrets/vt_api_key:/run/secrets/vt_api_key:ro   # 65112, 0400, gitignored
+      - ./secrets/vt_api_key:/run/secrets/vt_api_key:ro   # 65133, 0400, gitignored, leak-check: ok
       - /etc/localtime:/etc/localtime:ro   # local time in index.txt, as the hook writes it
       - type: bind
         source: /var/lib/clamav-scan/textfile

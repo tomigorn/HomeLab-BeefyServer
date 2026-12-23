@@ -86,7 +86,7 @@ ClamAV on beefy: a completion scan of every SABnzbd/qBittorrent download and a n
 
 | | |
 |---|---|
-| Queue | `/srv/.disks/ssd-hot/.clamav-queue` and `/srv/.disks/ssd-hot2/.clamav-queue` (`/data/.clamav-queue` in the apps), 65112:media 2770, made by `install.sh`. One folder per job: hardlinks `0001…` + `job.json` (title, torrent hash, original paths); written as `<job>.tmp`, renamed when complete |
+| Queue | `/srv/.disks/ssd-hot/.clamav-queue` and `/srv/.disks/ssd-hot2/.clamav-queue` (`/data/.clamav-queue` in the apps), 65133:media 2770, made by `install.sh`. One folder per job: hardlinks `0001…` + `job.json` (title, torrent hash, original paths); written as `<job>.tmp`, renamed when complete |
 | Worker | container `clamav-queue`: `clamav-local` image, `/srv/video` union as `/data`, one file at a time, oldest job first, polls every 5 s |
 | Why hardlinks | Sonarr/Radarr import (move or hardlink) right after the hook returns. The queue link keeps the same inode, so the worker always scans the very file that was imported, wherever it went; nothing to look up by path |
 | Clean | a video gets the quality check ("Quality check" below), then the link is removed; empty job folder removed |
@@ -94,7 +94,7 @@ ClamAV on beefy: a completion scan of every SABnzbd/qBittorrent download and a n
 | clamd down | the job stays, retried every 30 s; no verdict (connection lost) 3 times: dropped, `clamav_scan_errors{mode="queue"}`. A link it cannot remove is an error too (log `ERROR`) |
 | Restart | jobs are on disk; a link leaves only with a verdict, a half-written `.tmp` job is taken over after 1 h. Re-scanning after a crash is harmless |
 | Log | `sudo docker logs clamav-queue` (one line per job) |
-| Test | EICAR as `x.mkv` in a test job: `docker exec -e QUEUE=/data/.clamav-queue-test movie-sabnzbd /clamav-hook/clamav-hook.py <dir> x.nzb Title "" tv "" 0`, then `docker exec -e QUEUE=/data/.clamav-queue-test -e HEARTBEAT=/tmp/t clamav-queue python3 /clamav-hook/clamav-hook.py --worker --once` (test queue dir 65112:media 2770 on ssd-hot) |
+| Test | EICAR as `x.mkv` in a test job: `docker exec -e QUEUE=/data/.clamav-queue-test movie-sabnzbd /clamav-hook/clamav-hook.py <dir> x.nzb Title "" tv "" 0`, then `docker exec -e QUEUE=/data/.clamav-queue-test -e HEARTBEAT=/tmp/t clamav-queue python3 /clamav-hook/clamav-hook.py --worker --once` (test queue dir 65133:media 2770 on ssd-hot) |
 | Health | healthcheck = the worker touched `/tmp/clamav-queue-alive` within 15 min (before every file) |
 
 - Window: an infected media file can be in the library until its turn in the queue (Jellyfin may read it). Executables and archives never are: they are scanned before the job finishes.
@@ -127,7 +127,7 @@ Owner-approved 2026-11-15: every downloaded file the hook or the queue scans is 
 | Hash | taken from the bytes streamed to clamd (one read); files over 2 GiB (parts scan, `skipped`) are read once more for it. Infected files are not looked up. Field `sha256` in `clamav-results.jsonl` |
 | Queue + cache | `/var/lib/clamav-scan/textfile/virustotal-results.jsonl` (`/clamav` in the containers), one JSON line per file and state: `at`, `path`, `size`, `sha256`, `hashed` (when hashed), `vt`, for verdicts `malicious`, `suspicious`, `engines`, `checked`, for errors `why`; last line per path wins; over 5 MiB it moves to `.1`. A hash with a verdict is never looked up again |
 | Lookups | thread in `clamav-queue` (egress via `movie-downloads`), oldest first, every 15 s; free API: 4 a minute, 500 a UTC day, kept in `.virustotal-limits.json` across restarts. A failed lookup (`error`) is retried after 15 min; a 429 pauses 1 min. Never blocks or fails a scan |
-| Key | `secrets/vt_api_key` (gitignored, 65112 0400), read-only at `/run/secrets/vt_api_key` (`VT_API_KEY_FILE`), sent only in the `x-apikey` header; never in argv, env or logs. Missing: hashes stay `queued` |
+| Key | `secrets/vt_api_key` (gitignored, 65133 0400), read-only at `/run/secrets/vt_api_key` (`VT_API_KEY_FILE`), sent only in the `x-apikey` header; never in argv, env or logs. Missing: hashes stay `queued` |
 | Metrics | `clamav-hook.prom`, `mode="virustotal"`: `virustotal_malware`, `_flagged`, `_clean`, `_unknown`, `_queued`, `_errors` (files by last state), `_lookups_today` |
 
 | `vt` | Means | Seerr Manual interaction |
@@ -147,7 +147,7 @@ sudo docker logs clamav-queue 2>&1 | grep VirusTotal
 Replace the key (VirusTotal → profile → API key), from a file, never on the command line:
 
 ```sh
-sudo install -o 65112 -g 65112 -m 0400 /path/to/new-key-file ~/Projects/Docker/Antivirus/secrets/vt_api_key
+sudo install -o 65133 -g 65112 -m 0400 /path/to/new-key-file ~/Projects/Docker/Antivirus/secrets/vt_api_key
 sudo docker restart clamav-queue
 ```
 
