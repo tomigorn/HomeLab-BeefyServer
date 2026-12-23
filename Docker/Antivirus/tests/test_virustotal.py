@@ -340,5 +340,25 @@ class Metrics(Base):
         self.assertEqual(c.counts(), {"malware": 1, "flagged": 1, "unknown": 1, "queued": 1, "lookups_today": 3})
 
 
+class RotationLock(unittest.TestCase):
+    def test_results_rotation_waits_for_the_lock(self):
+        import fcntl
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, vt.LOG)
+            with open(out, "w") as f:
+                f.write("x" * 100)
+            with open(os.path.join(d, ".clamav-hook.lock"), "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                th = threading.Thread(target=lambda: vt.append(d, {"at": "x"}, max_bytes=50))
+                th.start()
+                th.join(0.5)
+                rotated_while_locked = os.path.exists(out + ".1")
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            th.join(5)
+            self.assertFalse(rotated_while_locked)
+            self.assertTrue(os.path.exists(out + ".1"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

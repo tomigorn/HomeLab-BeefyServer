@@ -5,6 +5,8 @@ looks the hashes up (free API: 4 a minute, 500 a day) and appends the verdict fo
 queue and the cache: a hash with a verdict is never looked up again.
 """
 import calendar
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -36,23 +38,41 @@ def epoch(s):
         return 0
 
 
-def append(textfile, line, max_bytes=MAX_BYTES):
-    out = os.path.join(textfile, LOG)
+@contextlib.contextmanager
+def results_lock(textfile):
+    """The flock the hook's metrics file uses; a results-log rotation and its append run under it. No lock file (read-only dir) means no locking."""
+    try:
+        lock = open(os.path.join(textfile, ".clamav-hook.lock"), "w")
+    except OSError:
+        yield
+        return
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def rotate_if_big(out, max_bytes):
     try:
         if os.path.getsize(out) > max_bytes:
             os.replace(out, out + ".1")
     except FileNotFoundError:
         pass
+
+
+def append(textfile, line, max_bytes=MAX_BYTES):
+    out = os.path.join(textfile, LOG)
     # 664: the hook (SABnzbd, qBittorrent) and clamav-queue all append to it
-    fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o664)
-    try:
+    with results_lock(textfile):
+        rotate_if_big(out, max_bytes)
+        fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o664)
         try:
-            os.fchmod(fd, 0o664)
-        except OSError:
-            pass
-        os.write(fd, (json.dumps(line) + "\n").encode())
-    finally:
-        os.close(fd)
+            try:
+                os.fchmod(fd, 0o664)
+            except OSError:
+                pass
+            os.write(fd, (json.dumps(line) + "\n").encode())
+        finally:
+            os.close(fd)
 
 
 def queue(textfile, path, sha256, size, clock=time.time, max_bytes=MAX_BYTES):

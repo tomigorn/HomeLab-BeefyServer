@@ -228,6 +228,29 @@ class HookTest(unittest.TestCase):
         self.assertTrue(os.path.exists(p + ".1"))
         self.assertEqual(len(self.results()), 1)
 
+
+    def holding_the_results_lock(self, textfile, call):
+        """call() runs while another process holds the results lock: a rotation must wait for it."""
+        import fcntl
+        import threading
+        out = os.path.join(textfile, "clamav-results.jsonl")
+        with open(out, "w") as f:
+            f.write("x" * 100)
+        with open(os.path.join(textfile, ".clamav-hook.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            t = threading.Thread(target=call)
+            t.start()
+            t.join(0.5)
+            rotated_while_locked = os.path.exists(out + ".1")
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        t.join(5)
+        self.assertFalse(rotated_while_locked)
+        self.assertTrue(os.path.exists(out + ".1"))
+
+    def test_results_rotation_waits_for_the_lock(self):
+        mod = load_hook(TEXTFILE=self.textfile, RESULTS_MAX_BYTES="50")
+        self.holding_the_results_lock(self.textfile, lambda: mod.record("/data/a.mkv", "clean", "hook"))
+
     # Fake ffprobe / ffmpeg (no ffmpeg on the host): a file starting with VIDEO is a video; "ATT:<bytes>" at the end is an attachment, "SUBS:<bytes>" subtitles.
     def fakes(self):
         probe = os.path.join(self.t, "ffprobe")

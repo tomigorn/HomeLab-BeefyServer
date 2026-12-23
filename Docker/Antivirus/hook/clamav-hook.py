@@ -211,14 +211,11 @@ def record(path, verdict, mode, sig=None, size=None, **extra):
                 size = os.path.getsize(path)
             except OSError:
                 size = None
-        try:
-            if os.path.getsize(out) > RESULTS_MAX_BYTES:
-                os.replace(out, out + ".1")
-        except FileNotFoundError:
-            pass
         line = {"at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "path": path, "size": size,
                 "verdict": verdict, "signature": sig, "mode": mode, **extra}
-        append_line(out, json.dumps(line) + "\n")
+        with virustotal.results_lock(TEXTFILE):
+            virustotal.rotate_if_big(out, RESULTS_MAX_BYTES)
+            append_line(out, json.dumps(line) + "\n")
     except OSError as e:
         print("results log not written (%s): %s %s" % (e, verdict, path))
 
@@ -235,12 +232,9 @@ def quality(link, orig, job):
     line = {"at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "path": orig, "title": job.get("title"), "hash": job.get("hash"), **r}
     out = os.path.join(TEXTFILE, "quality-results.jsonl")
     try:
-        try:
-            if os.path.getsize(out) > RESULTS_MAX_BYTES:
-                os.replace(out, out + ".1")
-        except FileNotFoundError:
-            pass
-        append_line(out, json.dumps(line) + "\n")
+        with virustotal.results_lock(TEXTFILE):
+            virustotal.rotate_if_big(out, RESULTS_MAX_BYTES)
+            append_line(out, json.dumps(line) + "\n")
     except OSError as e:
         print("quality results not written (%s): %s %s" % (e, r["verdict"], orig))
     if r["verdict"] != "ok" or r["notes"]:
