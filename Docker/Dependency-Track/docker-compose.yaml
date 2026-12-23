@@ -1,6 +1,10 @@
 # =========================================================
 # Services ================================================
 # =========================================================
+# ROLLBACK ONLY (v4 4.14.6, down since the v5 cutover; the default is docker-compose.v5.yaml).
+# Down v5 first: both files use 172.28.14.0/24, the subnet is taken until the v5 network is gone:
+#   sudo docker compose -p dependency-track-v5 -f docker-compose.v5.yaml --profile app down
+#   sudo docker compose -p dependency-track -f docker-compose.yaml up -d
 # OWASP Dependency-Track: CVE dashboard over the SBOMs that fastpi's security scanner
 # (HomeLab-FastPi Server/4-Security-Monitoring, group dt) uploads for every running image
 # and the host OS of fastpi and beefy. One published port (${DT_PORT}): the frontend's nginx
@@ -37,7 +41,8 @@ services:
     volumes:
       - ${APPDATA_ROOT}/dependency-track-db:/var/lib/postgresql
     networks:
-      - dependency-track
+      dependency-track:
+        ipv4_address: 172.28.14.4
 
 # #########################################################
 # APISERVER ###############################################
@@ -91,7 +96,8 @@ services:
       dt-db:
         condition: service_healthy
     networks:
-      - dependency-track
+      dependency-track:
+        ipv4_address: 172.28.14.2
 
 # #########################################################
 # FRONTEND ################################################
@@ -129,7 +135,8 @@ services:
     depends_on:
       - dt-apiserver
     networks:
-      - dependency-track
+      dependency-track:
+        ipv4_address: 172.28.14.3
 
 # =========================================================
 # Networks ================================================
