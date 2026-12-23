@@ -1,10 +1,10 @@
 [Unit]
-Description=Jellyfin beta home rows, daily just after midnight (new shuffle of the day; catches up at wake after sleep)
+Description=Jellyfin beta home rows, daily 04:43 in the beefy maintenance window (new shuffle of the day; no catch-up after sleep)
 
 [Timer]
-OnCalendar=*-*-* 00:07
-Persistent=true
-AccuracySec=5min
+OnCalendar=*-*-* 04:43:00 Europe/Zurich
+Persistent=false
+AccuracySec=1min
 
 [Install]
 WantedBy=timers.target
