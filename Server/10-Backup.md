@@ -16,7 +16,7 @@ restic, encrypted, deduplicated, to fastpi's **append-only** REST server: beefy 
 ## Contents (`beefy-backup.sh --list`)
 - Consistent dumps in `/var/lib/beefy-backup-staging`: SQLite `.backup` of Seerr, Jellyfin (`jellyfin.db`, Intro Skipper), Radarr, Sonarr, Prowlarr, Bazarr, SABnzbd history, Floppy, Lingarr (`local.db`, since 2026-11-25); DT5 `pg_dump -Fc -Z0` (uncompressed so restic dedups). Live DB files excluded.
 - `/srv/appdata` (Jellyfin config, users, plugin configs, library + studio images; DT5 KEK `dt5/.dependency-track/keys`), `~/Projects` (incl. gitignored `secrets/`, `.env`), `~/.ssh`, `~/.config/systemd`, Claude rules + memory, `/etc`, `/var/lib/beefy-mover`, crontabs
-- Left out (re-creatable): DT5 raw DB dir (dump instead), DT v4 dirs (retired), `*.tgz` in appdata, Jellyfin cache/log/transcodes/trickplay (1.4 GB)/People images (0.5 GB)/IMDb ratings db, *arr logs + MediaCover, SAB `Downloads`, Floppy snapshots, floppy-redis, flaresolverr, recyclarr resources, `~/backups` (holds fastpi's own repo)
+- Left out (re-creatable): `*.failed-update-*` (data an update rollback set aside), DT5 raw DB dir (dump instead), DT v4 dirs (retired), `*.tgz` in appdata, Jellyfin cache/log/transcodes/trickplay (1.4 GB)/People images (0.5 GB)/IMDb ratings db, *arr logs + MediaCover, SAB `Downloads`, Floppy snapshots, floppy-redis, flaresolverr, recyclarr resources, `~/backups` (holds fastpi's own repo)
 - *arr built-in zips: daily, 14 kept (`Docker/Movie-Downloads/scripts/arr-backup-schedule.sh`), included with appdata
 
 ## Database inventory (2026-11-25)

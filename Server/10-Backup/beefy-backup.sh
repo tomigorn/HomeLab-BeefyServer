@@ -30,7 +30,7 @@ PATHS=(
 )
 A=/srv/appdata
 EXCLUDES=(
-    "$A/dt5-db" "$A/dependency-track" "$A/dependency-track-db" "$A/*.tgz"
+    "*.failed-update-*" "$A/dt5-db" "$A/dependency-track" "$A/dependency-track-db" "$A/*.tgz"
     "$A/jellyfin/cache" "$A/jellyfin/log" "$A/jellyfin/data/transcodes" "$A/jellyfin/data/data/trickplay"
     "$A/jellyfin/data/metadata/People" "$A/jellyfin/data/plugins/Jellyfin.Plugin.ImdbRatingsNg/imdbratings.db"
     "$A/*/logs" "$A/*/logs.db*" "$A/*/MediaCover" "$A/sabnzbd/Downloads" "$A/qbittorrent/qBittorrent/logs"

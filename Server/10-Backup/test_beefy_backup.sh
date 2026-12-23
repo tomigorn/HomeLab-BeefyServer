@@ -80,7 +80,7 @@ grep -q "^OOB=\${OOB:-/usr/local/lib/beefy-oob/scripts/oob-alert.sh}$" "$S" && o
 L=$(env CONF="$T/conf" "$S" --list)
 for want in "sqlite /srv/appdata/jellyfin/data/data/jellyfin.db" "sqlite /srv/appdata/seerr/db/db.sqlite3" "sqlite /srv/appdata/floppy/db/db.sqlite3" "sqlite /srv/appdata/lingarr/local.db" \
     "path /srv/appdata" "path /home/buntu/Projects" "path /etc" "path /var/lib/beefy-mover" \
-    "exclude /srv/appdata/dt5-db" "exclude /srv/appdata/jellyfin/data/data/trickplay" "exclude /srv/appdata/jellyfin/data/metadata/People" "exclude /srv/appdata/jellyfin/cache"; do
+    "exclude *.failed-update-*" "exclude /srv/appdata/dt5-db" "exclude /srv/appdata/jellyfin/data/data/trickplay" "exclude /srv/appdata/jellyfin/data/metadata/People" "exclude /srv/appdata/jellyfin/cache"; do
     grep -qxF "$want" <<<"$L" && ok "plan: $want" || bad "plan: $want"
 done
 grep -q "^exclude /home/buntu/backups" <<<"$L" || ! grep -q "^path /home/buntu$" <<<"$L" && ok "fastpi's own repo on beefy not backed up back" || bad "fastpi's own repo on beefy not backed up back"
