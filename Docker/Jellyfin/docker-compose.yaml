@@ -152,6 +152,7 @@ networks:
         # A /24, not Docker's default /16. 172.17/16 and 172.18/16 are already
         # taken on beefy, and Movie-Downloads uses 172.28.10.0/24.
         - subnet: 172.28.11.0/24
+          ip_range: 172.28.11.128/25
 
 # =========================================================
 # Volumes =================================================

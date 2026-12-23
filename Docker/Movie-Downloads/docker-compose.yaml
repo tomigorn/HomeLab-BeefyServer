@@ -560,8 +560,8 @@ networks:
         # A /24, not Docker's default /16 - beefy already has 172.17.0.0/16 and
         # 172.18.0.0/16 in use. Keep this in step with BRIDGE_SUBNET in .env.
         - subnet: 172.28.10.0/24
-          # Dynamic addresses stay in .0-.127, so no container can take a pinned .2xx (qBit bypass list).
-          ip_range: 172.28.10.0/25
+          # Dynamic addresses stay in .64-.127, so no container can take a pinned address (.2-.6, .201-.205; qBit bypass list).
+          ip_range: 172.28.10.64/26
   # clamd only: clamav, clamav-queue (Antivirus) and gluetun's namespace (completion hook). Internal, no internet (S-8).
   clamd:
     name: clamd
@@ -570,6 +570,7 @@ networks:
     ipam:
       config:
         - subnet: 172.28.18.0/24
+          ip_range: 172.28.18.128/25
   # autoheal <-> its socket proxy only; internal, no internet, nothing else on it.
   movie-heal:
     name: movie-heal
@@ -578,6 +579,7 @@ networks:
     ipam:
       config:
         - subnet: 172.28.13.0/24
+          ip_range: 172.28.13.128/25
 
 # =========================================================
 # Volumes =================================================

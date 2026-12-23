@@ -100,6 +100,7 @@ networks:
     ipam:
       config:
         - subnet: 172.22.0.0/16
+          ip_range: 172.22.128.0/17
     name: subtitle-translate-internal
     internal: true
   # Only for the loopback port of Lingarr.
@@ -107,6 +108,7 @@ networks:
     ipam:
       config:
         - subnet: 172.21.0.0/16
+          ip_range: 172.21.128.0/17
     name: subtitle-translate-edge
 
 # =========================================================

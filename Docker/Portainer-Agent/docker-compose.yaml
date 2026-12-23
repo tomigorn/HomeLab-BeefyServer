@@ -39,6 +39,7 @@ networks:
     ipam:
       config:
         - subnet: 172.18.0.0/16
+          ip_range: 172.18.128.0/17
 # The agent's own default network, fixed subnet.
 
 # =========================================================

@@ -150,6 +150,7 @@ networks:
     ipam:
       config:
         - subnet: 172.28.16.0/24
+          ip_range: 172.28.16.128/25
   # Floppy <-> Redis only, no way out.
   floppy-redis:
     driver: bridge
@@ -157,6 +158,7 @@ networks:
     ipam:
       config:
         - subnet: 172.28.17.0/24
+          ip_range: 172.28.17.128/25
 
 # =========================================================
 # Volumes =================================================

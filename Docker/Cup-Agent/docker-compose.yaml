@@ -138,6 +138,7 @@ networks:
     ipam:
       config:
         - subnet: 172.19.0.0/16
+          ip_range: 172.19.128.0/17
     name: cup_socket
     driver: bridge
     # Internal: nothing on this network has any reason to reach the internet.
@@ -149,6 +150,7 @@ networks:
       config:
         # Explicit /24. 172.17/16, 172.18/16 and 172.28.10/24 are already in use.
         - subnet: 172.28.12.0/24
+          ip_range: 172.28.12.128/25
 
 # =========================================================
 # Volumes =================================================

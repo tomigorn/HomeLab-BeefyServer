@@ -1,8 +1,8 @@
-# Network ip_range (prepared, not applied)
+# Network ip_range (applied 2026-12-23)
 
 Bug hunt BB-09 (2026-11-24): pinned `ipv4_address` values sit inside the dynamic range. A dynamic member (a `compose run`, a new service) gets the lowest free address first, so start order at boot decides who gets a pinned IP (same class as fastpi's Traefik outage 2026-11-24).
 
-**Status:** prepared 2026-11-25, not applied. Docker cannot change a network's IPAM in place: each change below needs the network recreated (all its members down), so it is an attended change. The compose files are unchanged until then, so no nightly `up` recreates a network on its own.
+**Status:** prepared 2026-11-25, applied 2026-12-23 (attended). Docker cannot change a network's IPAM in place: each change below needs the network recreated (all its members down), so it is an attended change.
 
 ## Change
 
