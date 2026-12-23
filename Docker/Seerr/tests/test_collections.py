@@ -14,9 +14,10 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "download-now"))
-spec = importlib.util.spec_from_file_location("download_now", ROOT / "download-now" / "download_now.py")
+_MOD = "download_now_" + pathlib.Path(__file__).stem  # own name per file: sys.modules[__name__] must stay this file's module
+spec = importlib.util.spec_from_file_location(_MOD, ROOT / "download-now" / "download_now.py")
 dn = importlib.util.module_from_spec(spec)
-sys.modules["download_now"] = dn
+sys.modules[_MOD] = dn
 spec.loader.exec_module(dn)
 import collections_page as cp  # noqa: E402
 
