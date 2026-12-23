@@ -128,6 +128,7 @@ def jf_time(value):
 # /File: Moonfin falls back to it when /Download is refused (2026-11-20)
 ITEM_DOWNLOAD_RE = re.compile(r"(?i)^(?:/emby|/mediabrowser)?/items/([^/]+)/(download|file)$")
 PHONE_REQUEST_EVERY = 300
+PHONE_SENT_KEEP_DAYS = 14  # phone-lists.py reads the same window
 PHONE_PREPARING = {"downloading", "checking", "placing", "searching", "queued", "converting"}
 PHONE_HEADER = "\U0001f4f1 Phone version"
 PHONE_TEXT_NEW = "A smaller phone version is being prepared, usually 5 to 30 minutes. You get a \u2705 message when it is ready; then tap Download again and pick a smaller quality."
@@ -241,6 +242,13 @@ def badge(kind, tmdb, rs, now):
     return "searching" if rs else None
 
 
+def sent_at(line):
+    try:
+        return str(json.loads(line).get("at") or "")
+    except (ValueError, AttributeError):
+        return ""
+
+
 class Core:
     NoServiceUser = NoServiceUser
 
@@ -252,6 +260,7 @@ class Core:
         # Short critical sections only; Seerr and Jellyfin calls run outside, under the caller's own lock.
         self.lock = threading.Lock()
         self.svc_lock = threading.Lock()
+        self.sent_lock = threading.Lock()
         self.export_lock = threading.Lock()
         self.user_locks = {}
         self.auth_cache, self.hits, self.cache = {}, {}, {}
@@ -1093,9 +1102,18 @@ class Core:
         """One line per phone version handed to a phone, for the "On your phone" home row (Jellyfin/scripts/phone-lists.py)."""
         at = self.clock().astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         line = json.dumps({"at": at, "user": user.get("Id"), "device": session.get("DeviceId"), "item": item, "phoneItem": phone_item})
+        path = pathlib.Path(self.cfg.phone_box, "sent.jsonl")
+        keep_from = (self.clock() - datetime.timedelta(days=PHONE_SENT_KEEP_DAYS)).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
-            with open(pathlib.Path(self.cfg.phone_box, "sent.jsonl"), "a") as f:
-                f.write(line + "\n")
+            with self.sent_lock:
+                try:
+                    old = path.read_text(errors="replace").splitlines()
+                except FileNotFoundError:
+                    old = []
+                kept = [l for l in old if sent_at(l) >= keep_from]
+                tmp = path.with_name(".sent.jsonl.tmp")
+                tmp.write_text("".join(l + "\n" for l in kept) + line + "\n")
+                os.replace(tmp, path)
         except OSError as e:
             print(f"phone download: not recorded ({type(e).__name__})", flush=True)
 

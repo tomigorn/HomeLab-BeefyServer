@@ -1826,6 +1826,18 @@ class ConvertedDownload(PhoneBase):
         self.assertEqual(rec, {"at": self.now.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "user": USERS[TOKEN]["Id"], "device": self.DEVICE,
                                "item": self.ITEM, "phoneItem": self.PHONE})
 
+    def test_sent_log_keeps_only_the_last_14_days(self):
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        stamp = lambda days: (self.now - datetime.timedelta(days=days)).astimezone(datetime.timezone.utc).strftime(fmt)
+        old = json.dumps({"at": stamp(15), "user": "u", "device": "d", "item": "old", "phoneItem": "p"})
+        recent = json.dumps({"at": stamp(13), "user": "u", "device": "d", "item": "recent", "phoneItem": "p"})
+        (self.box / "sent.jsonl").write_text(old + "\n" + recent + "\n")
+        self.state(state="ready", phoneItem=self.PHONE)
+        self.hit()
+        recs = [json.loads(l) for l in (self.box / "sent.jsonl").read_text().splitlines()]
+        self.assertEqual([r["item"] for r in recs], ["recent", self.ITEM])
+        self.assertEqual([p.name for p in self.box.iterdir() if p.name.startswith(".")], [])
+
     def test_the_phone_downloader_user_agent_does_not_matter(self):
         self.state(state="ready", phoneItem=self.PHONE)
         ua = {"User-Agent": "Mozilla/5.0 (compatible; Moonfin/2.9.0)"}
