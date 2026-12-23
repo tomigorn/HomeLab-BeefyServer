@@ -296,6 +296,54 @@ class SdhFlag(unittest.TestCase):
         self.assertIn("2:yes", values(a, "--hearing-impaired-flag"))
 
 
+class ForcedName(unittest.TestCase):
+    """A subtitle only named forced counts as forced: name and flag."""
+
+    def plan_for(self, *subs):
+        mi = info(audio(1, "eng", default=True), *subs)
+        tracks = tc.parse_tracks(mi)
+        return mi, tracks, tc.plan(MKV, tracks, want(), 1)
+
+    def test_named_forced_keeps_the_name_and_gets_the_flag(self):
+        for name in ("Forced VOBSUB", "german forced", "FORCED", "Forced Only", "English (forced)"):
+            _mi, _tracks, p = self.plan_for(sub(2, "ger", name))
+            self.assertEqual((p["edits"][2]["name"], p["edits"][2]["forced"]), ("German (forced)", True), name)
+
+    def test_full_and_non_forced_names_are_not_forced(self):
+        for name in ("Full VOBSUB", "Non-Forced", "non forced", "Not forced", "Not-Forced", "Unforced"):
+            _mi, _tracks, p = self.plan_for(sub(2, "ger", name))
+            self.assertEqual((p["edits"][2]["name"], p["edits"][2]["forced"]), ("German", False), name)
+
+    def test_audio_named_forced_is_not_touched(self):
+        tracks = tc.parse_tracks(info(audio(1, "eng", "Forced", default=True)))
+        self.assertFalse(tracks[0]["forced"])
+
+    def test_missing_flag_is_a_change_and_is_written_in_place(self):
+        _mi, tracks, p = self.plan_for(sub(2, "ger", "German (forced)"))
+        self.assertEqual(tc.changes(p, tracks)[2], {"forced": True})
+        self.assertIn("flag-forced=1", tc.propedit_args(MKV, p, tracks))
+
+    def test_flagged_and_named_right_is_ok(self):
+        tracks = tc.parse_tracks(info(audio(1, "eng", "English (Original)", default=True), sub(2, "ger", "German (forced)", forced=True)))
+        self.assertEqual(tc.plan(MKV, tracks, want(), 1)["action"], "ok")
+
+    def test_remux_sets_the_flag(self):
+        _mi, tracks, p = self.plan_for(sub(2, "ger", "Forced"), sub(3, "ger", "Full"), sub(4, "fre"))
+        self.assertEqual(values(tc.remux_args(MKV, "/tmp/o.mkv", p, tracks), "--forced-display-flag"), ["2:yes", "3:no"])
+
+    def test_verify_checks_the_flag(self):
+        mi, _tracks, p = self.plan_for(sub(2, "ger", "Forced"))
+        after = info(audio(1, "eng", "English (Original)", default=True), sub(2, "ger", "German (forced)"))
+        self.assertTrue(any("forced flag" in x for x in tc.verify(mi, after, p)))
+        after["tracks"][2]["properties"]["forced_track"] = True
+        self.assertEqual(tc.verify(mi, after, p), [])
+
+    def test_restore_brings_back_the_flag(self):
+        mi = info(audio(1, "eng", default=True), sub(2, "ger", "Forced"), sub(3, "ger", forced=True))
+        a = tc.restore_args("/c.mkv", "/r.mkv", "/o.mkv", {"mkvmerge": mi, "removed": []})
+        self.assertEqual(values(a, "--forced-display-flag"), ["2:no", "3:yes"])
+
+
 class RemuxArgs(unittest.TestCase):
     def test_args(self):
         mi = info(audio(1, "eng", "英语", default=True), audio(2, "spa"), sub(3, "eng"), sub(4, "fre"))

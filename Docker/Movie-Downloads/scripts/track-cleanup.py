@@ -70,6 +70,7 @@ FREE_MARGIN = 10_000_000_000
 CLOSE = [{"nor", "nob", "nno", "dan", "swe"}, {"srp", "hrv", "bos"}, {"msa", "ind"}, {"ces", "slk"}]
 VARIANT_LABEL = {"europe": "European", "latam": "Latin American", "brazil": "Brazilian", "france": "France", "canada": "Canadian",
                  "simplified": "Simplified", "traditional": "Traditional", "cantonese": "Cantonese", "mandarin": "Mandarin", "flemish": "Flemish"}
+FORCED = re.compile(r"(?<!non[ -])(?<!not[ -])\bforced\b", re.I)
 COMMENTARY = re.compile(r"commentary|kommentar|commentaire", re.I)
 TEXT_CODECS = ("SubRip/SRT", "SubStationAlpha", "WebVTT", "Timed Text")
 EXT = {"S_TEXT/UTF8": ".srt", "S_TEXT/ASCII": ".srt", "S_TEXT/ASS": ".ass", "S_TEXT/SSA": ".ssa", "S_TEXT/WEBVTT": ".vtt"}
@@ -139,7 +140,7 @@ def parse_tracks(info):
         name, codec_id = p.get("track_name") or "", p.get("codec_id") or ""
         sub = tr["type"] == "subtitles"
         out.append({"id": tr["id"], "type": tr["type"], "codec_id": codec_id, "lang": norm(p.get("language")), "ietf": p.get("language_ietf"), "name": name,
-                    "forced": bool(p.get("forced_track")), "default": bool(p.get("default_track")), "uid": p.get("uid"),
+                    "forced": bool(p.get("forced_track")) or (sub and bool(FORCED.search(name))), "forced_flag": bool(p.get("forced_track")), "default": bool(p.get("default_track")), "uid": p.get("uid"),
                     "hi": sub and (bool(p.get("flag_hearing_impaired")) or bool(pgs.SDH.search(name))),
                     "commentary": not sub and (bool(p.get("flag_commentary")) or bool(COMMENTARY.search(name))),
                     "commentary_flag": bool(p.get("flag_commentary")), "hi_flag": bool(p.get("flag_hearing_impaired")), "signs": sub and pgs.signs_songs(name), "variant": variant(name, p.get("language_ietf")),
@@ -198,7 +199,7 @@ def plan(path, tracks, want, nlink):
         if t["type"] == "audio":
             edits[t["id"]] = {"name": track_name(t, t["lang"], t is orig), "default": (t is orig) if orig else t["default"], "commentary": t["commentary"]}
         else:
-            edits[t["id"]] = {"name": track_name(t, t["lang"]), "default": False, "hi": t["hi"]}
+            edits[t["id"]] = {"name": track_name(t, t["lang"]), "default": False, "hi": t["hi"], "forced": t["forced"]}
     convert = suffix == ".mp4"
     p = {"action": "ok", "drop": sorted(drop), "edits": edits, "convert": convert, "original": orig["id"] if orig else None, "sync": {},
          "target": path[:-len(suffix)] + ".mkv", "remux": bool(drop) or convert}
@@ -219,6 +220,8 @@ def changes(p, tracks):
             d["default"] = e["default"]
         if "hi" in e and e["hi"] != t["hi_flag"]:
             d["hi"] = e["hi"]
+        if "forced" in e and e["forced"] != t["forced_flag"]:
+            d["forced"] = e["forced"]
         if e.get("commentary") and not t["commentary_flag"]:
             d["commentary"] = True
         if e.get("language") and e["language"] != t["lang"]:
@@ -377,6 +380,8 @@ def remux_args(src, out, p, tracks, order=None):
         a += ["--track-name", f"{t['id']}:{e['name']}", "--default-track-flag", f"{t['id']}:{'yes' if e['default'] else 'no'}"]
         if "hi" in e:
             a += ["--hearing-impaired-flag", f"{t['id']}:{'yes' if e['hi'] else 'no'}"]
+        if "forced" in e:
+            a += ["--forced-display-flag", f"{t['id']}:{'yes' if e['forced'] else 'no'}"]
         if e.get("commentary"):
             a += ["--commentary-flag", f"{t['id']}:yes"]
         if t["id"] in p["sync"]:
@@ -406,6 +411,8 @@ def propedit_args(path, p, tracks):
             a += ["--set", f"flag-default={int(d['default'])}"]
         if "hi" in d:
             a += ["--set", f"flag-hearing-impaired={int(d['hi'])}"]
+        if "forced" in d:
+            a += ["--set", f"flag-forced={int(d['forced'])}"]
         if "commentary" in d:
             a += ["--set", "flag-commentary=1"]
         if "language" in d:
@@ -441,6 +448,8 @@ def verify(before, after, p):
                 problems.append(f"track {a['id']} default flag")
             if "hi" in e and bool(pb.get("flag_hearing_impaired")) != e["hi"]:
                 problems.append(f"track {a['id']} hearing-impaired flag")
+            if "forced" in e and bool(pb.get("forced_track")) != e["forced"]:
+                problems.append(f"track {a['id']} forced flag")
             if norm(pb.get("language")) != (e.get("language") or norm(pa.get("language"))):
                 problems.append(f"track {a['id']} language {pb.get('language')}")
     # an MP4 source reports no duration
@@ -492,7 +501,7 @@ def restore_args(current, removed, out, meta):
         if t["type"] == "audio":
             a += ["--commentary-flag", f"{n}:{'yes' if p.get('flag_commentary') else 'no'}"]
         else:
-            a += ["--hearing-impaired-flag", f"{n}:{'yes' if p.get('flag_hearing_impaired') else 'no'}"]
+            a += ["--hearing-impaired-flag", f"{n}:{'yes' if p.get('flag_hearing_impaired') else 'no'}", "--forced-display-flag", f"{n}:{'yes' if p.get('forced_track') else 'no'}"]
         if sync.get(t["id"]):
             a += ["--sync", f"{n}:{-sync[t['id']]}"]
     if gone:

@@ -1182,7 +1182,7 @@ Picture subtitles (PGS) force a transcode with burn-in in the web and TV apps. E
 | Tests | `python3 tests/test_pgs_subtitles.py` |
 
 ### Embedded tracks
-Streaming releases carry every language (up to 29 audio and 50 subtitle tracks); Jellyfin lists all of them. `scripts/track-cleanup.py` keeps only the languages we use; spec [docs/specs/embedded-track-cleanup.md](../../docs/specs/embedded-track-cleanup.md). Test run on 5 files 2026-12-16, played by the owner 2026-12-17; **library timer enabled 2026-12-17 00:40** (first run 22:16), new imports are cleaned since 2026-12-16. A track named SDH always carries the hearing-impaired flag and a flagged one is named SDH.
+Streaming releases carry every language (up to 29 audio and 50 subtitle tracks); Jellyfin lists all of them. `scripts/track-cleanup.py` keeps only the languages we use; spec [docs/specs/embedded-track-cleanup.md](../../docs/specs/embedded-track-cleanup.md). Test run on 5 files 2026-12-16, played by the owner 2026-12-17; **library timer enabled 2026-12-17 00:40** (first run 22:16), new imports are cleaned since 2026-12-16. A track named SDH always carries the hearing-impaired flag and a flagged one is named SDH; the same for forced (since 2026-12-23).
 
 | | |
 |---|---|
