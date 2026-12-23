@@ -11,8 +11,8 @@ CFG=/srv/appdata/seerr/settings.json
 # memory: edit it with Seerr stopped, and only when something changed.
 echo "== Holy Grail OIDC"
 SEERR_OIDC_CLIENT_ID=$(grep -oP "(?<=^SEERR_OIDC_CLIENT_ID=).+" "$D/.env" || true)
-SEERR_OIDC_CLIENT_SECRET=$(grep -oP "(?<=^SEERR_OIDC_CLIENT_SECRET=).+" "$D/.env" || true)
-[ -n "$SEERR_OIDC_CLIENT_ID" ] && [ -n "$SEERR_OIDC_CLIENT_SECRET" ] || { echo "SEERR_OIDC_CLIENT_ID/SECRET missing in .env: run provision-media-sso.py on fastpi (README)"; exit 1; }
+SEERR_OIDC_CLIENT_SECRET=$(cat "$D/secrets/oidc-client-secret" 2>/dev/null || true)
+[ -n "$SEERR_OIDC_CLIENT_ID" ] && [ -n "$SEERR_OIDC_CLIENT_SECRET" ] || { echo "SEERR_OIDC_CLIENT_ID missing in .env or secrets/oidc-client-secret empty: run provision-media-sso.py on fastpi (README)"; exit 1; }
 export SEERR_OIDC_CLIENT_ID SEERR_OIDC_CLIENT_SECRET CFG LOGO="$D/holy-grail-logo.png"
 oidc_settings() {
   python3 - "$1" <<\PY
