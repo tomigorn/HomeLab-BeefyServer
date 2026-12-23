@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """scripts/track-cleanup.py: wanted languages (original, subs-/audio- tags), keep/drop per track (forced, SDH, commentary, never the last audio), names and default flags, MP4 to MKV, language check, sync check, backup, restore, expiry, library filter.
 Usage: python3 tests/test_track_cleanup.py"""
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -364,6 +366,32 @@ class Verify(unittest.TestCase):
         short = dict(after, container={"properties": {"duration": 1_000_000_000_000}})
         self.assertTrue(any("duration" in x for x in tc.verify(mi, short, p)))
 
+    def late_dropped(self, stats=True):
+        """A dropped subtitle ends 100 s after the picture; the new file is 100 s shorter, its kept tracks unchanged."""
+        before = info(audio(1, "eng", default=True), audio(2, "spa"), sub(3, "fre"))
+        after = info(audio(1, "eng", "English (Original)", default=True))
+        after["container"]["properties"]["duration"] = 1_500_000_000_000
+        for mi in (before, after) if stats else ():
+            for t in mi["tracks"]:
+                t["properties"].update(tag_duration="00:25:00.000000000", tag_number_of_frames="36000")
+        return before, after, tc.plan(MKV, tc.parse_tracks(before), want(), 1)
+
+    def test_dropped_track_that_ended_last_is_no_problem(self):
+        self.assertEqual(tc.verify(*self.late_dropped()), [])
+
+    def test_shorter_kept_track_is_refused(self):
+        before, after, p = self.late_dropped()
+        after["tracks"][1]["properties"]["tag_duration"] = "00:24:58.000000000"
+        self.assertTrue(any("duration" in x for x in tc.verify(before, after, p)))
+
+    def test_missing_frames_are_refused(self):
+        before, after, p = self.late_dropped()
+        after["tracks"][0]["properties"]["tag_number_of_frames"] = "35999"
+        self.assertTrue(any("frames" in x for x in tc.verify(before, after, p)))
+
+    def test_other_length_without_statistics_is_refused(self):
+        self.assertTrue(any("duration" in x for x in tc.verify(*self.late_dropped(stats=False))))
+
     def test_verify_without_source_duration_mp4(self):
         mi = info(audio(1, "eng", default=True))
         mi["container"] = {"type": "MP4/QuickTime", "properties": {}}
@@ -610,6 +638,70 @@ class Library(unittest.TestCase):
 
     def test_queue_line_parsed(self):
         self.assertEqual(tc.parse_queue_line("12\t/data/media/x.mkv\n"), ("12", "/data/media/x.mkv"))
+
+
+class LibraryRun(unittest.TestCase):
+    """The night run over made-up files; what handling a file does is given per file."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = pathlib.Path(d.name)
+        mi = info(audio(1, "eng", default=True), sub(2, "fre"))
+        fakes = {"APPDATA": self.dir, "BACKUP": self.dir / "backup", "STATE": self.dir / "state.json", "REPORTS": self.dir / "reports.jsonl", "ssd_path": lambda p: True, "mkv_info": lambda p: mi,
+                 "titles": lambda: {str(f): {"original": "English", "tags": [], "size": 1, "media_info": {"audioLanguages": "eng", "subtitles": "eng/fre"}} for f in self.dir.glob("*.mkv")},
+                 "locked": lambda fn, *a: fn(*a), "handle": self.handle}
+        for k, v in fakes.items():
+            self.addCleanup(setattr, tc, k, getattr(tc, k))
+            setattr(tc, k, v)
+
+    def handle(self, path, dry, title=None):
+        name = pathlib.Path(path).stem
+        self.handled.append(name)
+        if self.outcome.get(name):
+            raise self.outcome[name]
+        return {"path": path, "result": "changed"}
+
+    def night(self, **outcome):
+        self.handled, self.outcome = [], outcome
+        for name in outcome:
+            f = self.dir / f"{name}.mkv"
+            if not f.exists():
+                f.write_text("x")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return tc.main(["library"])
+
+    def test_goes_on_after_a_refused_film_and_ends_failed(self):
+        self.assertEqual(self.night(a=tc.RemuxError("not verified"), b=None), 1)
+        self.assertEqual(self.handled, ["a", "b"])
+        self.assertIn("not verified", tc.REPORTS.read_text())
+
+    def test_refused_film_is_left_alone_the_next_night(self):
+        self.night(a=tc.RemuxError("not verified"))
+        self.assertEqual(self.night(a=tc.RemuxError("not verified")), 0)
+        self.assertEqual(self.handled, [])
+
+    def test_refused_film_is_tried_again_once_changed(self):
+        self.night(a=tc.RemuxError("not verified"))
+        (self.dir / "a.mkv").write_text("another release")
+        self.night(a=None)
+        self.assertEqual(self.handled, ["a"])
+
+    def test_three_refusals_in_a_row_stop_the_run_and_the_next_goes_past_them(self):
+        bad = tc.RemuxError("not verified")
+        self.assertEqual(self.night(a=bad, b=bad, c=bad, d=None), 1)
+        self.assertEqual(self.handled, ["a", "b", "c"])
+        self.assertEqual(self.night(a=bad, b=bad, c=bad, d=None), 0)
+        self.assertEqual(self.handled, ["d"])
+
+    def test_refusals_with_a_success_between_do_not_stop_the_run(self):
+        bad = tc.RemuxError("not verified")
+        self.night(a=bad, b=bad, c=None, d=bad, e=None)
+        self.assertEqual(self.handled, ["a", "b", "c", "d", "e"])
+
+    def test_bad_replaced_file_stops_at_once(self):
+        self.assertEqual(self.night(a=tc.ReplacedError("written file not verified"), b=None), 1)
+        self.assertEqual(self.handled, ["a"])
 
 
 class ThrowAwayContainers(unittest.TestCase):

@@ -82,6 +82,7 @@ for _name, _codes in oa.LANGUAGES.items():
 
 ToolError = pgs.ToolError     # one error family with the PGS job's helpers
 RemuxError = pgs.RemuxError
+ReplacedError = pgs.ReplacedError
 
 
 def norm(code):
@@ -433,11 +434,9 @@ def verify(before, after, p):
                 problems.append(f"track {a['id']} hearing-impaired flag")
             if norm(pb.get("language")) != (e.get("language") or norm(pa.get("language"))):
                 problems.append(f"track {a['id']} language {pb.get('language')}")
-    da = before.get("container", {}).get("properties", {}).get("duration") or 0
-    db = after.get("container", {}).get("properties", {}).get("duration") or 0
-    if da and abs(da - db) > 1_000_000_000:
-        problems.append(f"duration {db / 1e9:.1f} s, expected {da / 1e9:.1f} s")
-    return problems
+    # an MP4 source reports no duration
+    length = pgs.length_problem(before, after, kept) if before.get("container", {}).get("properties", {}).get("duration") else None
+    return problems + ([length] if length else [])
 
 
 def size_problem(before, after, freed):
@@ -971,7 +970,7 @@ def handle(path, dry, title=None):
         after = mkv_info(final)
         problems = verify(info, after, p)
         if problems:
-            raise RemuxError(f"written file {final} not verified (restore from {run}): {'; '.join(problems)}")
+            raise ReplacedError(f"written file {final} not verified (restore from {run}): {'; '.join(problems)}")
         meta["after_uids"] = [_p(t).get("uid") for t in after.get("tracks", [])]
         meta["file"] = final
         write_meta(run, meta)
@@ -1061,13 +1060,14 @@ def update_state(path, res):
 
 
 def library(dry, until, limit):
+    """One file at a time; a refused one (original kept) is remembered and left alone until it changes. Returns the number of refused files."""
     stop = pgs.deadline(datetime.datetime.now(TZ), until) if until else None
     if not dry:
         print(json.dumps({"expired_runs": expire()}), flush=True)
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     table = load_languages()
     totals = {"files": 0, "drop_audio": 0, "drop_subs": 0, "freed_bytes": 0, "minutes": 0.0, "convert": 0, "hdd_files": 0, "hdd_bytes": 0, "left_alone": 0, "skipped": 0, "ssd_freed_bytes": 0}
-    done = 0
+    done = refused = in_a_row = 0
     for path, t in sorted(titles().items()):
         want = wanted(t["original"], t["tags"], table)
         mp4 = path.lower().endswith(".mp4")
@@ -1108,12 +1108,23 @@ def library(dry, until, limit):
             res = locked(handle, path, False, t)
             print(json.dumps(res, ensure_ascii=False), flush=True)
             update_state(path, res)
+            if res.get("result"):
+                in_a_row = 0
             if res.get("result") == "changed":
                 done += 1
             if limit and done >= limit:
                 break
-        except RemuxError:
+        except ReplacedError:
             raise
+        except RemuxError as e:
+            print(json.dumps({"path": path, "error": str(e)}, ensure_ascii=False), flush=True)
+            report({"path": path, "error": str(e)})
+            update_state(path, {"result": "refused"})
+            refused += 1
+            in_a_row += 1
+            if in_a_row == pgs.MAX_REFUSED:
+                print(json.dumps({"error": f"{in_a_row} files refused in a row", "stopped": True}), flush=True)
+                break
         except (ToolError, oa.ToolError, OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
             print(json.dumps({"path": path, "error": str(e)}, ensure_ascii=False), flush=True)
             if not dry:
@@ -1121,6 +1132,7 @@ def library(dry, until, limit):
     if dry:
         totals["ssd_freed_bytes"] = totals["freed_bytes"]
         print(json.dumps({"totals": dict(totals, minutes=round(totals["minutes"]), freed_gb=round(totals["freed_bytes"] / 1e9, 1), hdd_gb=round(totals["hdd_bytes"] / 1e9, 1))}), flush=True)
+    return refused
 
 
 def goes_on(res):
@@ -1194,12 +1206,12 @@ def main(argv):
     dry = "--dry-run" in argv
     if argv[:1] == ["library"]:
         try:
-            library(dry, pgs.option(argv, "--until"), int(pgs.option(argv, "--limit") or 0))
+            refused_now = library(dry, pgs.option(argv, "--until"), int(pgs.option(argv, "--limit") or 0))
         except RemuxError as e:
             print(json.dumps({"error": str(e), "stopped": True}), flush=True)
             report({"error": str(e), "stopped": True})
             return 1
-        return 0
+        return 1 if refused_now else 0
     if "--queue" in argv:
         return queue()
     if argv[:1] == ["restore"]:
