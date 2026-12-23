@@ -58,7 +58,7 @@ Cause (measured 2026-12-23, last packet per track): the check compares the conta
 | One Flew Over the Cuckoos Nest | dropped Swedish subtitles, 8047.7 s | 8045.4 s = kept English subtitles | 8044.0 s |
 | Ran (refused on import 2026-12-18) | dropped Italian subtitles, 9734.2 s | 9633.9 s | 9633.9 s |
 | Stalker (refused on import 2026-12-17) | dropped French subtitles, 9704.8 s | 9693.7 s | 9693.7 s |
-| Gurren Lagann S01E16 | not a dropped track: new file 1.2 s longer (1463.9 s, was 1462.7 s) | not a wrong refusal: the sync check wants to shift the 77-line signs track by 3.32 s, the full track beside it is in sync (0.06 s); stays refused |
+| Gurren Lagann S01E16 | not a dropped track: new file 1.2 s longer (1463.9 s, was 1462.7 s) | not a wrong refusal: the sync check wants to shift the 77-line signs track by 3.32 s, the full track beside it is in sync (0.06 s); since then the sync check leaves signs tracks out (Decisions 2026-12-23) |
 
 | | Rule |
 |---|---|
@@ -70,7 +70,7 @@ Cause (measured 2026-12-23, last packet per track): the check compares the conta
 
 Done-list:
 1. ✅ Tests first, seen failing (10 new in `test_track_cleanup.py`, 9 in `test_pgs_subtitles.py`), both scripts: dropped track ended last → ok; kept track shorter or with fewer frames → refused; statistics missing and container differs → refused; refused film → next one still handled, exit 1; second run skips it, exit 0; changed file → tried again; 3 in a row → stop; bad replaced file → stop at once.
-2. ✅ Gurren Lagann S01E16: the 1.2 s come from a wrong re-sync of the signs track (1460.54 + 3.32 = 1463.9 s), so it stays refused.
+2. ✅ Gurren Lagann S01E16: the 1.2 s come from a wrong re-sync of the signs track (1460.54 + 3.32 = 1463.9 s), so the refusal was right. Signs tracks are no longer sync-checked: hand run 2026-12-23 shifted nothing, length unchanged; restored afterwards because it lost the names "Forced" and "Full" (roadmap, Open questions).
 3. ✅ Real run by hand on Cuckoos Nest, Ran and Stalker 2026-12-23: only wanted tracks left, every removed track in the backup, kept tracks with their old length and frame count, start, middle and end decode without errors, Jellyfin lists the new tracks and streams all three (verifier).
 4. ✅ `pgs-subtitles.py` real run on a made-up small mkv outside the library whose picture subtitles end last (75 s, picture 60 s): old code refused it, new code converted it, kept tracks unchanged.
 5. 📋 `track-cleanup.service` runs the night 22:16 past Cuckoos Nest and ends without a failure, or with one only for a newly refused film (journal, next morning).
@@ -79,6 +79,7 @@ Done-list:
 Untouched: which tracks are kept, names and flags, backup and 30 days, the restore checks, the 1 s tolerance, the import queue (already goes on after a refusal), other errors such as an unverified backup (reported, tried again next night), both timers (`pgs-subtitles.timer` stays off).
 
 ## Decisions
+- 2026-12-23 owner: no sync check for a signs & songs track; recognised by less than half the lines of the longest text subtitle in its language (embedded or external; Gurren Lagann S01E16: 77 of 276 lines), listed as `not checked` in the run output.
 - 2026-12-23 owner (all ⭐): a refused film is tried again only when the file changes or by hand; one alert per refused film, at the end of the run; the run stops only for a bad replaced file or 3 refusals in a row; `pgs-subtitles.py` gets the same fix now.
 - 2026-12-19 fix: Amelie failed every night with "backup not verified": the source PGS tracks are stored zlib-compressed, so their `tag_number_of_bytes` counts compressed bytes while removed.mkv holds them uncompressed (13.1 MB vs 23.5 MB); not unicode, not the path. A track with `content_encoding_algorithms` is now checked by its cue count (`num_index_entries`) instead of bytes.
 - 2026-12-17 owner: web player test of Vox Machina S01E01 and Leftovers S01E01 ok ("track cleanup ok"), TV checked by simulation; `track-cleanup.timer` enabled 00:40, first run 22:16.
