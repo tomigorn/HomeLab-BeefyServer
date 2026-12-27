@@ -713,8 +713,9 @@ def pack_proposals(eps=range(1, 9), series_id=16, rejections=(), folder=OUT):
              "releaseGroup": "PTerWEB", "releaseType": "seasonPack", "indexerFlags": 0, "rejections": list(rejections)} for n in eps]
 
 
-def parsed(title_wo_year="The Boys", year=2024, season=4, full=True, eps=()):
+def parsed(title_wo_year="The Boys", year=2024, season=4, full=True, eps=(), abs_eps=()):
     return {"parsedEpisodeInfo": {"seriesTitle": f"{title_wo_year} {year}" if year else title_wo_year, "seasonNumber": season, "fullSeason": full, "episodeNumbers": list(eps),
+                                  "absoluteEpisodeNumbers": list(abs_eps),
                                   "seriesTitleInfo": {"title": f"{title_wo_year} {year}" if year else title_wo_year, "titleWithoutYear": title_wo_year, "year": year}}}
 
 
@@ -1009,6 +1010,91 @@ class AutoImport(unittest.TestCase):
         api = FakeSonarr(queue=pack_queue(messages=("No files found are eligible for import",)))
         self.go(api, T0)
         self.assertNotIn("/parse", api.paths)
+
+    # 2026-12-27 owner: every hand import of an ID-matched download had a title the rule did not know (spec watchdog-id-match-titles)
+    def one_ep(self, series, parse, eps=(5,)):
+        return FakeSonarr(series=series, queue=pack_queue(eps=eps), history=pack_history(eps), proposals=pack_proposals(eps), parse=parse)
+
+    def test_series_title_plus_season_subtitle_with_the_series_year_is_imported(self):
+        hp = dict(BOYS, title="Harry Potter", year=2024, alternateTitles=[])
+        api = self.one_ep(hp, parsed("Harry Potter and the Philosophers Stone", year=2024, full=False, eps=[5]))
+        self.go(api, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_series_title_plus_words_with_another_year_is_refused(self):
+        hp = dict(BOYS, title="Harry Potter", year=2026, alternateTitles=[])
+        self.assertIn("title", self.refused(self.one_ep(hp, parsed("Harry Potter and the Philosophers Stone", year=2024, full=False, eps=[5]))))
+
+    def test_series_title_plus_words_without_a_year_is_refused(self):
+        hp = dict(BOYS, title="Harry Potter", year=2024, alternateTitles=[])
+        self.assertIn("title", self.refused(self.one_ep(hp, parsed("Harry Potter Wizards of Baking", year=0, full=False, eps=[5]))))
+
+    def test_one_word_series_title_plus_words_is_refused(self):
+        monster = dict(BOYS, title="Monster", year=2024, alternateTitles=[])
+        self.assertIn("title", self.refused(self.one_ep(monster, parsed("Monster Hunter", year=2024, full=False, eps=[5]))))
+
+    def test_shortened_series_title_of_two_words_is_imported(self):
+        mob = dict(BOYS, title="Mob Psycho 100", year=2016, alternateTitles=[{"title": "Mob Psycho 100 III", "seasonNumber": -1}])
+        api = FakeSonarr(series=mob, parse=parsed("Mob Psycho", year=0))
+        self.go(api, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_shortened_title_of_one_word_is_refused(self):
+        self.assertIn("title", self.refused(FakeSonarr(parse=parsed("The", year=0))))
+
+    def test_shortened_title_with_a_year_outside_the_air_years_is_refused(self):
+        mob = dict(BOYS, title="Mob Psycho 100", year=2016, alternateTitles=[])
+        api = FakeSonarr(series=mob, parse=parsed("Mob Psycho", year=2010))
+        with self.assertRaisesRegex(qw.Refused, "year"):
+            qw.id_import_files("sonarr", api, "boys4", api.queue)
+
+    def test_shortened_title_that_is_not_the_start_is_refused(self):
+        mob = dict(BOYS, title="Mob Psycho 100", year=2016, alternateTitles=[])
+        self.assertIn("title", self.refused(FakeSonarr(series=mob, parse=parsed("Psycho 100", year=0))))
+
+    def test_spin_off_with_the_series_title_and_the_same_year_is_refused(self):
+        boys = dict(BOYS, year=2024)
+        self.assertIn("title", self.refused(self.one_ep(boys, parsed("The Boys Presents Diabolical", year=2024, full=False, eps=[5]))))
+
+    def test_shortened_title_with_more_than_a_number_left_out_is_refused(self):
+        for series_title, short in (("Star Wars The Clone Wars", "Star Wars"), ("The Last of Us", "The Last")):
+            self.setUp()
+            s = dict(BOYS, title=series_title, year=2016, alternateTitles=[])
+            self.assertIn("title", self.refused(FakeSonarr(series=s, parse=parsed(short, year=0))))
+
+    def test_shortened_title_with_a_roman_numeral_left_out_is_imported(self):
+        s = dict(BOYS, title="Mob Psycho III", year=2016, alternateTitles=[])
+        api = FakeSonarr(series=s, parse=parsed("Mob Psycho", year=0))
+        self.go(api, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_anime_r_season_without_ep_as_sonarr_parses_it_is_imported(self):
+        # live Sonarr: "[Grp] Code Geass R2 - 05" -> title "Code Geass R2", season 0, absolute 5
+        geass = dict(BOYS, title="Code Geass: Lelouch of the Rebellion", year=2006, alternateTitles=[{"title": "Code Geass", "seasonNumber": -1}])
+        api = self.one_ep(geass, parsed("Code Geass R4", year=0, season=0, full=False, abs_eps=[5]))
+        self.go(api, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_anime_season_r_and_episode_within_it_is_imported(self):
+        geass = dict(BOYS, title="Code Geass: Lelouch of the Rebellion", year=2006, alternateTitles=[{"title": "Code Geass: Lelouch of the Rebellion R2", "seasonNumber": -1}])
+        api = self.one_ep(geass, parsed("Code Geass Lelouch of the Rebellion R4 Ep", year=0, season=0, full=False, abs_eps=[5]))
+        self.go(api, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_anime_r_season_or_episode_mismatch_is_refused(self):
+        geass = dict(BOYS, title="Code Geass: Lelouch of the Rebellion", year=2006, alternateTitles=[])
+        for p, why in ((parsed("Code Geass Lelouch of the Rebellion R3 Ep", year=0, season=0, full=False, abs_eps=[5]), "season"),
+                       (parsed("Code Geass Lelouch of the Rebellion R4 Ep", year=0, season=0, full=False, abs_eps=[6]), "episode numbers"),
+                       (parsed("Code Geass Lelouch of the Rebellion", year=0, season=0, full=False, abs_eps=[5]), "season"),
+                       (parsed("Code Geass Lelouch of the Rebellion R4", year=0, season=0, full=False, abs_eps=[]), "title")):
+            self.setUp()
+            api = self.one_ep(geass, p)
+            with self.assertRaisesRegex(qw.Refused, why):
+                qw.id_import_files("sonarr", api, "boys4", api.queue)
+
+    def test_other_series_with_r_suffix_is_refused(self):
+        geass = dict(BOYS, title="Code Geass: Lelouch of the Rebellion", year=2006, alternateTitles=[])
+        self.assertIn("title", self.refused(self.one_ep(geass, parsed("Gundam R4 Ep", year=0, season=0, full=False, abs_eps=[5]))))
 
     def test_mixed_download_with_a_record_not_id_matched_is_left_alone(self):
         q = pack_queue()
@@ -1400,6 +1486,38 @@ class RadarrAutoImport(Harness):
         api = FakeRadarr([movie_rec(337), movie_rec(340)])
         self.assertEqual(self.go({"radarr": api}, T0), 0)
         self.assertEqual(sorted(f["movieId"] for cmd in api.posts for f in cmd["files"]), [337, 340])
+
+    def test_subtitle_after_an_en_dash_and_a_sequel_number_is_imported(self):
+        # live Radarr 2026-12-27: "Die Tribute von Panem 1 – The Hunger Games", the 12-17 rule split only at "-"
+        movies = {**MOVIES, 340: dict(MOVIES[340], alternateTitles=[{"title": "Die Tribute von Panem 1 \u2013 The Hunger Games"}])}
+        api = FakeRadarr([movie_rec(340)], movies=movies)
+        self.go({"radarr": api}, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_em_dash_subtitle_is_a_separator_too(self):
+        movies = {**MOVIES, 340: dict(MOVIES[340], alternateTitles=[{"title": "Die Tribute von Panem \u2014 T\u00f6dliche Spiele"}])}
+        api = FakeRadarr([movie_rec(340)], movies=movies)
+        self.go({"radarr": api}, T0)
+        self.assertEqual(len(api.posts), 1)
+
+    def test_sequel_number_with_another_year_is_refused(self):
+        movies = {**MOVIES, 340: dict(MOVIES[340], year=2013, alternateTitles=[{"title": "Die Tribute von Panem 2 \u2013 Catching Fire"}])}
+        with self.assertRaisesRegex(qw.Refused, "year"):
+            self.check(FakeRadarr([movie_rec(340)], movies=movies), 340)
+
+    def test_sequel_number_drop_never_leaves_a_single_word(self):
+        movies = {**MOVIES, 341: dict(MOVIES[341], title="Fast 9: The Fast Saga", originalTitle="Fast 9: The Fast Saga", alternateTitles=[])}
+        rel = {**RELEASES, 341: ("Fast.1996.German.DL.1080p.BluRay.x264-X", ["Fast"], 1996)}
+        api = FakeRadarr([movie_rec(341, title="Fast.1996.German.DL.1080p.BluRay.x264-X")], movies=movies, releases=rel)
+        with self.assertRaisesRegex(qw.Refused, "title"):
+            self.check(api, 341)
+
+    def test_number_alone_is_not_dropped_from_a_title_without_subtitle(self):
+        movies = {**MOVIES, 341: dict(MOVIES[341], title="Mission 2", originalTitle="Mission 2", alternateTitles=[])}
+        rel = {**RELEASES, 341: ("Mission.1996.German.DL.1080p.BluRay.x264-X", ["Mission"], 1996)}
+        api = FakeRadarr([movie_rec(341, title="Mission.1996.German.DL.1080p.BluRay.x264-X")], movies=movies, releases=rel)
+        with self.assertRaisesRegex(qw.Refused, "title"):
+            self.check(api, 341)
 
     def test_subtitle_match_with_another_year_is_refused(self):
         rel = {**RELEASES, 337: ("Die.Tribute.von.Panem.2022.German.DL.2160p-X", ["Die Tribute von Panem"], 2022)}

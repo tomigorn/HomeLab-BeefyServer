@@ -480,13 +480,46 @@ def part_of(part, whole):
 
 
 def without_subtitle(title):
-    """The part before ' - ', ' -X' or ':' ("Die Tribute von Panem - Das Lied" -> "Die Tribute von Panem"); the title itself when nothing is left."""
-    head = re.split(r"\s+-|\s*:", str(title or ""), maxsplit=1)[0].strip()
+    """The part before ' - ', ' -X', an en or em dash, or ':' ("Die Tribute von Panem - Das Lied" -> "Die Tribute von Panem"); the title itself when nothing is left."""
+    head = re.split(r"\s+[-\u2013\u2014]|\s*:", str(title or ""), maxsplit=1)[0].strip()
     return head or str(title or "")
 
 
 def strip_year(title):
     return re.sub(r"\s*\(?\b(19|20)\d{2}\)?\s*$", "", title or "")
+
+
+JOINERS = {"and", "of", "the", "in", "a", "und", "der", "die", "das"}
+ROMAN = re.compile(r"[ivxlc]+")
+
+
+def prefix_of(part, whole):
+    """Whole words of `part` are the first words of `whole`, at least 2 of them, and `whole` is longer."""
+    p, w = words(part), words(whole)
+    return len(p) >= 2 and len(w) > len(p) and w[:len(p)] == p
+
+
+def longer_title(series_title, parsed_title):
+    """Series title + a season subtitle starting with a joining word ('Harry Potter' + 'and the Philosophers Stone'); not a spin-off ('The Boys' + 'Presents Diabolical')."""
+    return prefix_of(series_title, parsed_title) and words(parsed_title)[len(words(series_title))] in JOINERS
+
+
+def shorter_title(parsed_title, series_title):
+    """The series title without its trailing number ('Mob Psycho' for 'Mob Psycho 100' / 'Mob Psycho III'); not any 2 leading words ('Star Wars' for 'Star Wars The Clone Wars')."""
+    rest = words(series_title)[len(words(parsed_title)):]
+    return prefix_of(parsed_title, series_title) and len(rest) == 1 and (rest[0].isdigit() or bool(ROMAN.fullmatch(rest[0])))
+
+
+R_SEASON = re.compile(r"(.+?)\s+R(\d{1,2})(?:\s+Ep)?", re.I)
+
+
+def anime_r_season(info, parsed_title):
+    """'Code Geass ... R2 Ep.05': Sonarr reads season 0 + absolute 5; the R number is the season, the episode counts within it."""
+    m = R_SEASON.fullmatch(str(parsed_title or "").strip())
+    abs_eps = info.get("absoluteEpisodeNumbers") or []
+    if not m or info.get("seasonNumber") or not abs_eps:
+        return info, parsed_title
+    return dict(info, seasonNumber=int(m.group(2)), episodeNumbers=list(abs_eps), fullSeason=False), m.group(1)
 
 
 def series_names(series):
@@ -542,6 +575,7 @@ def radarr_import_files(api, download_id, recs):
     names = [movie.get("title"), movie.get("originalTitle")] + [a.get("title") for a in movie.get("alternateTitles") or []]
     parsed_titles = [words(t) for t in (info.get("movieTitles") or []) + [info.get("primaryMovieTitle")]]
     heads = [words(without_subtitle(n)) for n in names if n]
+    heads += [h[:-1] for n, h in zip([n for n in names if n], heads) if without_subtitle(n) != n and len(h) > 2 and h[-1].isdigit()]
     if not any(words(n) and set(words(n)) <= parsed_words for n in names) and not any(h and h in parsed_titles for h in heads):
         raise Refused(f'release title "{info.get("primaryMovieTitle")}" contains no title or alternate title of the movie')
     out_dir = (recs[0].get("outputPath") or "").rstrip("/")
@@ -578,10 +612,14 @@ def sonarr_import_files(api, download_id, recs, finished=None):
     info = (api("GET", "/parse", {"title": recs[0].get("title")}) or {}).get("parsedEpisodeInfo") or {}
     title = info.get("seriesTitleInfo") or {}
     parsed_title = title.get("titleWithoutYear") or info.get("seriesTitle")
+    info, parsed_title = anime_r_season(info, parsed_title)
     year = title.get("year") or 0
     titles = [series.get("title")] + [a.get("title") for a in series.get("alternateTitles") or []]
-    loose = year and year == series.get("year") and any(part_of(parsed_title, strip_year(t)) for t in titles if t)
-    if clean(parsed_title) not in series_names(series) and not loose:
+    plain = [strip_year(t) for t in titles if t]
+    loose = year and year == series.get("year") and any(part_of(parsed_title, t) for t in plain)
+    longer = year and year == series.get("year") and any(longer_title(t, parsed_title) for t in plain)
+    shorter = any(shorter_title(parsed_title, t) for t in plain)
+    if clean(parsed_title) not in series_names(series) and not (loose or longer or shorter):
         raise Refused(f'release title "{parsed_title}" is not the series title')
     years = {series.get("year")} | {int(e["airDate"][:4]) for e in eps if (e.get("airDate") or "")[:4].isdigit()}
     if year and not any(y and abs(year - y) <= YEAR_SLACK for y in years):
