@@ -413,9 +413,21 @@ def render_prom(results: list[dict], now: float, host: str = HOST, auth: str = "
     return "\n".join(lines) + "\n"
 
 
+COMMIT_MAX_CHARS, COMMIT_MAX_WORDS = 100, 15  # the commit-msg hook's limits
+
+
 def commit_message(project: str, changes: list[str]) -> str:
-    what = ", ".join(changes[:2]) + (f" and {len(changes) - 2} more" if len(changes) > 2 else "")
-    return f"{project.split('/', 1)[0]}: bump {what} (weekly bump)"
+    name = project.split('/', 1)[0]
+    n = len(changes)
+    tries = [", ".join(changes[:2]) + (f" and {n - 2} more" if n > 2 else "")]
+    if n > 1:
+        tries.append(f"{changes[0]} and {n - 1} more")
+    tries.append(f"{n} versions" if n > 1 else "1 version")
+    for what in tries:
+        msg = f"{name}: bump {what} (weekly bump)"
+        if len(msg) <= COMMIT_MAX_CHARS and len(msg.split()) <= COMMIT_MAX_WORDS:
+            return msg
+    return msg
 
 
 def rebuild_result(out: str) -> str:

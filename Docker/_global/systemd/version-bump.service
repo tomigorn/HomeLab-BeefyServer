@@ -18,6 +18,8 @@ Environment=BUMP_MIN_AGE_DAYS=3
 # no apply starts after 04:38; the window waits for the unit
 Environment=BUMP_DEADLINE=04:38
 Environment=BUMP_TEXTFILE=/var/lib/auto-update/textfile
+Environment=REBUILD_TEXTFILE=/var/lib/auto-update/textfile
+Environment=REBUILD_HOST=beefy
 # bridge builds have no DNS here (DOCKER-USER): lockfile builds use the host network like the compose builds
 Environment=BUMP_BUILD_NETWORK=host
 ExecStartPre=+/usr/local/sbin/beefy-keep-awake on version-bump

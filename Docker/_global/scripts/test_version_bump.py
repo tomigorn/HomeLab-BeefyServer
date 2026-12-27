@@ -405,6 +405,16 @@ def test_commit_message():
     assert msg == "Activity: bump Cargo.lock: 12 packages (weekly bump)"
 
 
+def test_commit_message_fits_the_commit_msg_hook():
+    # beefy 2026-12-27: base + lockfile made a 150-char message, the hook refused it and the bump stayed uncommitted
+    changes = ["base lscr.io/linuxserver/jellyfin 12.4ubu2604-ls64 -> 12.4ubu2604-ls65", "home-placeholders/package-lock.json: 1 packages"]
+    msg = vb.commit_message("Jellyfin", changes)
+    assert len(msg) <= 100 and len(msg.split()) <= 15, msg
+    assert msg.startswith("Jellyfin: bump ") and msg.endswith(" (weekly bump)")
+    long_one = vb.commit_message("Jellyfin", ["base lscr.io/linuxserver/some-very-long-image-name-for-testing 12.4ubu2604-ls64 -> 12.4ubu2604-ls65"])
+    assert len(long_one) <= 100, long_one
+
+
 def test_rebuild_result_parses_rebuild_local_output():
     assert vb.rebuild_result("x\n2026-12-06 01:00:00   result: updated\n") == "updated"
     assert vb.rebuild_result("2026 another run is active\n") == "busy"
