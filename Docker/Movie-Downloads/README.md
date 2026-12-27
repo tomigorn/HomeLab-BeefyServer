@@ -1224,6 +1224,29 @@ Right after its track cleanup every imported film or episode gets its skip butto
 | Install | `sudo install -d -m 0750 -g buntu /srv/appdata/import-chain && sudo install -m 0644 systemd/import-chain.service systemd/import-chain.path /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now import-chain.path` |
 | Tests | `python3 tests/test_import_chain.py`, `python3 tests/test_chapters.py`, `python3 tests/test_track_cleanup.py` |
 
+### Air-day check: new episodes on their release day
+
+Spec `../../docs/specs/air-day-check.md` (owner 2026-12-27). A new episode of a requested series is searched on its release day (Sonarr air date in Europe/Zurich) every 2 h 07:00–23:00 and downloaded right away, whatever "Can wait" says; not found by 23:00 = the night search as before.
+
+| Part | What |
+|---|---|
+| Episodes | monitored, no file, series monitored and requested in Seerr (not declined), air date today in Zurich |
+| List | `scripts/air-day.py count` (`systemd/air-day-count.timer`, every 15 min, as buntu; skipped while a search runs) → `~/.local/state/movie-downloads/air-day.json` `{updated, day, pending, episodes, later, skipped}`: pending = aired today and still missing, or waiting in a night client; `later` = today's episodes not aired yet (with their air time); fastpi copies it while beefy is up (`HomeLab-FastPi` `Docker/Beefy-Waker/README.md` "Air-day check") |
+| Search | fastpi's `beefy-air-day.timer` wakes beefy when today's list has pending episodes or a `later` one has aired, and runs `scripts/air-day.py search` over ssh. Per episode, the queue first: in a night client (also after a grab) = Seerr "Download now" (`POST /_download-now/api`: tag + moved to the normal clients); in a normal client or with a file = found; not aired yet = untouched; else interactive search `GET /release?episodeId=` (180 s timeout); a Sonarr or Seerr error ends only that episode's try |
+| Decision | only releases Sonarr mapped to the episode count (indexers that ignore a query send their newest uploads, "Unknown Series"); an allowed one → series tag `download-now` + Sonarr's own `EpisodeSearch` (so the grab guards apply: a grab by `POST /release` would count as picked by a person and skip the codec minimum size); nothing grabbed → the tag is removed again if this run set it; only rejected → stopped for today (reasons in the journal); rejected only for a temporary reason (in the queue, delay, minimum age) → next slot; none → one try more, 9 at most (a slot skipped for the budget counts too). 3+ episodes of one season on one day: one season search, only a full-season pack, else the episodes one by one |
+| Right away | the tag `download-now` sends the grab to the normal clients; the Connect hook "Download now: first download only" removes it after the import |
+| Budget | Treasure Maps bar as the night search: `AD_TM_MAX` 20 per run, `AD_TM_MAX_PCT` 70 %, fallback 3 |
+| Learning | `~/.local/state/movie-downloads/air-day-log.jsonl`: result, release, `published_h` (release published vs air time, negative = before) and `found_h`; a series whose last 2 searched air days (tries > 0) within 28 days ended without a find is skipped; days found by RSS or never searched do not count, so the skip ends by itself after 28 days (`skipped` in the list) |
+| State | `air-day-state.json` (per day and episode: tries, status, reason; 35 days kept), lock `air-day-state.lock` |
+
+```bash
+scripts/air-day.py count                                                  # today's list
+scripts/air-day.py search --dry-run                                       # what a search would do (searches the indexers, grabs nothing)
+AD_NOW=2027-01-04T08:00:00+00:00 scripts/air-day.py search --dry-run      # as on another day
+python3 tests/test_air_day.py
+sudo install -m 0644 systemd/air-day-count.* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now air-day-count.timer
+```
+
 ### Night jobs: files waiting
 fastpi wakes beefy for the chapters run (01:50) and the PGS subtitles run (22:10) only when that job has files waiting (fastpi repo `Docker/Beefy-Waker/README.md` "Night jobs wake").
 

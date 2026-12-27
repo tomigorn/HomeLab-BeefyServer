@@ -83,7 +83,7 @@ Kept on purpose: the live pollers run only while beefy is awake and never wake i
 | 2 min | night-downloads, clear-data-wipe, phone-fetch, request-tags |
 | 5 min | playback-check, media-metrics (library sizes hourly, from the Radarr/Sonarr DB), job-heartbeat (user) |
 | 10 min | sysstat-collect |
-| 15 min | queue-watchdog, beefy-branch-order, floppy-abs-push, floppy-discover-refresh, waiting-files (files waiting for chapters and PGS, read by fastpi's night-job wakes), jellyfin-media-bar (user) |
+| 15 min | air-day-count (list for fastpi's air-day wakes 07:00–23:00, `Docker/Movie-Downloads/README.md` "Air-day check"), queue-watchdog, beefy-branch-order, floppy-abs-push, floppy-discover-refresh, waiting-files (files waiting for chapters and PGS, read by fastpi's night-job wakes), jellyfin-media-bar (user) |
 | 20 min | burnin-check, quality-block |
 | 30 min | retention, smart-exporter (never spins up a parked HDD), delete-early |
 | 1 h | jellyfin-phone-lists (user) |
