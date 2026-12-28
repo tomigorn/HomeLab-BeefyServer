@@ -45,11 +45,11 @@ setup() {
     sqlite3 "$B/sqlite/srv/appdata/app/app.db" "create table t(x); insert into t values (1); create table u(x); insert into u values (1),(2);"
     sqlite3 "$B/sqlite/srv/appdata/app/hist.db" "create table h(x);"
     echo PGDMP > "$B/dumps/dt5.pgdump"
-    echo pw > "$T/conf/fastpi-rest.pass"; touch "$T/up"
+    echo pw > "$T/conf/tower-rest.pass"; touch "$T/up"
 }
 run() {
     env PATH="$T/bin:$PATH" CONF="$T/conf" STATE="$T/state" FAKE_LOG="$T/log" FAKE_MSG="$T/msg" FAKE_SNAP="$T/snap" OOB="$T/bin/oob" \
-        FASTPI_TCP="$T/up" LOCK="$T/lock" DB_SPEC="$SPEC" RESTIC_CACHE_DIR="$T/cache" "$@" "$S" > "$T/out" 2>&1
+        TOWER_TCP="$T/up" LOCK="$T/lock" DB_SPEC="$SPEC" RESTIC_CACHE_DIR="$T/cache" "$@" "$S" > "$T/out" 2>&1
 }
 P="$T/state/restore-test.prom"
 dbok() { awk -v k="db_restore_test_ok{host=\"beefy\",db=\"$1\",engine=\"$2\"}" '$1==k{print $2}' "$P"; }
@@ -89,7 +89,7 @@ setup; run; first=$(dbts app sqlite); sleep 1; sqlite3 "$T/snap/var/lib/beefy-ba
 setup; run FAKE_RESTORE_FAIL=1
 [[ $(dbok app sqlite) == 0 && $(dbok dt5 postgres) == 0 ]] && grep -q "restic restore" "$T/msg" && ok "failed restic restore fails every DB" || bad "failed restic restore fails every DB" "$(cat "$T/msg")"
 
-setup; rm "$T/conf/fastpi-rest.pass"; run
+setup; rm "$T/conf/tower-rest.pass"; run
 [[ $(dbok app sqlite) == 0 && $(dbok hist sqlite) == 0 && $(dbok dt5 postgres) == 0 ]] && grep -q "REST password" "$T/msg" && ok "early failure marks every DB failed" || bad "early failure marks every DB failed" "$(cat "$T/msg") $(cat "$P")"
 
 setup; run; first=$(dbts app sqlite); rm "$T/up"; run; rc=$?

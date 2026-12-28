@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Nightly encrypted restic backup of beefy to fastpi's append-only REST server (TLS pinned, own login). Runs as root from beefy-backup.service; beefy cannot delete snapshots, retention runs on fastpi. --list prints what is backed up.
+# Nightly encrypted restic backup of beefy to tower's append-only REST server on its HDD (HomeLab-FastPi docs/specs/backups-on-tower.md) (TLS pinned, own login). Runs as root from beefy-backup.service; beefy cannot delete snapshots, retention runs from fastpi. --list prints what is backed up.
 set -uo pipefail
 
 CONF=${CONF:-/root/.config/restic}
 STAGE=${STAGE:-/var/lib/beefy-backup-staging}
 APP=${APP:-/srv/appdata}
-FASTPI_TCP=${FASTPI_TCP:-/dev/tcp/192.168.1.2/8009}
+TOWER_TCP=${TOWER_TCP:-/dev/tcp/192.168.1.101/8009}
 LOCK=${LOCK:-/run/lock/beefy-backup.lock}
 # root-owned copy (install.sh): root never runs a file buntu can write
 OOB=${OOB:-/usr/local/lib/beefy-oob/scripts/oob-alert.sh}
@@ -47,9 +47,9 @@ if [ "${1:-}" = --list ]; then
     exit 0
 fi
 
-export RESTIC_REPOSITORY=rest:https://192.168.1.2:8009/beefy/
+export RESTIC_REPOSITORY=rest:https://192.168.1.101:8009/beefy/
 export RESTIC_REST_USERNAME=beefy
-export RESTIC_CACERT=$CONF/fastpi-rest.crt
+export RESTIC_CACERT=$CONF/tower-rest.crt
 export RESTIC_PASSWORD_FILE=$CONF/beefy.pass
 export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-/var/cache/restic}
 
@@ -62,7 +62,7 @@ clear_stage() { [ -d "$STAGE" ] && find "$STAGE" -mindepth 1 -delete; }
 finish() {
     clear_stage; rm -f "$ERRF"
     if [ ${#FAILS[@]} -gt 0 ]; then
-        local msg="❌ <b>beefy backup to fastpi failed</b>"
+        local msg="❌ <b>beefy backup to tower failed</b>"
         for f in "${FAILS[@]}"; do msg+="
 • $f"; done
         msg+="
@@ -77,8 +77,8 @@ ERRF=$(mktemp)
 trap finish EXIT
 trap 'fail "terminated (time limit?)"; exit 1' TERM INT
 
-if ! timeout 5 bash -c "< $FASTPI_TCP" 2>/dev/null; then
-    fail "fastpi backup server 192.168.1.2:8009 unreachable"; exit 1
+if ! timeout 5 bash -c "< $TOWER_TCP" 2>/dev/null; then
+    fail "tower backup server 192.168.1.101:8009 unreachable"; exit 1
 fi
 
 umask 077
@@ -98,7 +98,7 @@ if ! docker exec dt5-db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc
 fi
 
 EXISTING=(); for p in "${PATHS[@]}"; do [ -e "$p" ] && EXISTING+=("$p"); done
-RESTIC_REST_PASSWORD=$(cat "$CONF/fastpi-rest.pass") || { fail "REST password unreadable"; exit 1; }
+RESTIC_REST_PASSWORD=$(cat "$CONF/tower-rest.pass") || { fail "REST password unreadable"; exit 1; }
 export RESTIC_REST_PASSWORD
 OUT=$(restic backup --json --one-file-system --host beefy --tag nightly "${EXCL[@]}" "${EXISTING[@]}" 2>"$ERRF")
 RC=$?

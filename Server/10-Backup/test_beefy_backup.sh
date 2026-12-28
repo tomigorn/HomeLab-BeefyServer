@@ -33,13 +33,13 @@ DBS="seerr/db/db.sqlite3 jellyfin/data/data/jellyfin.db jellyfin/data/data/intro
 setup() {
     rm -rf "$T/app" "$T/conf" "$T/stage" "$T/log" "$T/msg" "$T/staged"
     mkdir -p "$T/conf"
-    printf 'restpw-not-on-cmdline' > "$T/conf/fastpi-rest.pass"; : > "$T/conf/beefy.pass"; : > "$T/conf/fastpi-rest.crt"
+    printf 'restpw-not-on-cmdline' > "$T/conf/tower-rest.pass"; : > "$T/conf/beefy.pass"; : > "$T/conf/tower-rest.crt"
     for d in $DBS; do mkdir -p "$T/app/$(dirname "$d")"; sqlite3 "$T/app/$d" "create table t(x); insert into t values (1);"; done
     touch "$T/up"
 }
 run() {
     env PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_MSG="$T/msg" FAKE_STAGE="$T/stage" FAKE_STAGED="$T/staged" \
-        CONF="$T/conf" STAGE="$T/stage" APP="$T/app" FASTPI_TCP="$T/up" LOCK="$T/lock" OOB="$T/bin/oob" "$@" "$S" > "$T/out" 2>&1
+        CONF="$T/conf" STAGE="$T/stage" APP="$T/app" TOWER_TCP="$T/up" LOCK="$T/lock" OOB="$T/bin/oob" "$@" "$S" > "$T/out" 2>&1
 }
 
 setup; run; rc=$?
@@ -48,14 +48,14 @@ setup; run; rc=$?
 grep -q "dumps/dt5.pgdump" "$T/staged" && ok "DT5 postgres dump staged" || bad "DT5 postgres dump staged"
 grep -q -- "-Fc -Z0" "$T/log" && ok "DT5 dump uncompressed so restic dedups it" || bad "DT5 dump uncompressed so restic dedups it"
 grep -q -- "--exclude $T/app/jellyfin/data/data/jellyfin.db-wal" "$T/log" && grep -q -- "--exclude $T/app/seerr/db/db.sqlite3 " "$T/log" && ok "live DB files and their WAL excluded" || bad "live DB files and their WAL excluded" "$(grep backup "$T/log")"
-grep -q "repo=rest:https://192.168.1.2:8009/beefy/ user=beefy cacert=$T/conf/fastpi-rest.crt pwset=yes" "$T/log" && ok "REST repo over pinned TLS with login" || bad "REST repo over pinned TLS with login" "$(cat "$T/log")"
+grep -q "repo=rest:https://192.168.1.101:8009/beefy/ user=beefy cacert=$T/conf/tower-rest.crt pwset=yes" "$T/log" && ok "REST repo over pinned TLS with login" || bad "REST repo over pinned TLS with login" "$(cat "$T/log")"
 ! grep -q "restpw-not-on-cmdline" "$T/log" && ok "REST password never on the command line" || bad "REST password never on the command line"
 grep -q -- "--host beefy --tag nightly" "$T/log" && ok "snapshot tagged nightly for host beefy" || bad "snapshot tagged nightly for host beefy"
 ! grep -qE "restic .*(forget|prune)" "$T/log" && ok "never forgets or prunes (append-only, fastpi does it)" || bad "never forgets or prunes"
 [[ -z $(ls -A "$T/stage" 2>/dev/null) ]] && ok "staging emptied" || bad "staging emptied"
 
 setup; rm "$T/up"; run; rc=$?
-[[ $rc != 0 ]] && grep -q "fastpi" "$T/msg" && ! grep -qs "restic" "$T/log" && ok "fastpi unreachable: alert, no restic" || bad "fastpi unreachable: alert, no restic" "rc=$rc $(cat "$T/msg")"
+[[ $rc != 0 ]] && grep -q "tower" "$T/msg" && ! grep -qs "restic" "$T/log" && ok "tower unreachable: alert, no restic" || bad "tower unreachable: alert, no restic" "rc=$rc $(cat "$T/msg")"
 
 setup; run FAKE_RESTIC_RC=1; rc=$?
 [[ $rc != 0 ]] && grep -q "beefy backup" "$T/msg" && ok "restic failure alerts" || bad "restic failure alerts" "rc=$rc"

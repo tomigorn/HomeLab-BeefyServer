@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Weekly restore test of every beefy database: latest nightly snapshot from fastpi's repo into a scratch dir, SQLite integrity_check plus key table row counts, DT5 pg_restore into a throwaway postgres (no network). Metrics for fastpi, Telegram on failure. Runs as root from beefy-restore-test.service; never touches live data.
+# Weekly restore test of every beefy database: latest nightly snapshot from the repo on tower into a scratch dir, SQLite integrity_check plus key table row counts, DT5 pg_restore into a throwaway postgres (no network). Metrics for fastpi, Telegram on failure. Runs as root from beefy-restore-test.service; never touches live data.
 set -uo pipefail
 
 CONF=${CONF:-/root/.config/restic}
 STATE=${STATE:-/var/lib/beefy-restore-test}
 PROM=${PROM:-$STATE/restore-test.prom}
 WORK_BASE=${WORK_BASE:-$STATE}
-FASTPI_TCP=${FASTPI_TCP:-/dev/tcp/192.168.1.2/8009}
+TOWER_TCP=${TOWER_TCP:-/dev/tcp/192.168.1.101/8009}
 LOCK=${LOCK:-/run/lock/beefy-restore-test.lock}
 OOB=${OOB:-/usr/local/lib/beefy-oob/scripts/oob-alert.sh}
 STAGE=/var/lib/beefy-backup-staging
 HOSTL=beefy
-export RESTIC_REPOSITORY=${RESTIC_REPOSITORY:-rest:https://192.168.1.2:8009/beefy/}
+export RESTIC_REPOSITORY=${RESTIC_REPOSITORY:-rest:https://192.168.1.101:8009/beefy/}
 export RESTIC_REST_USERNAME=beefy
-export RESTIC_CACERT=$CONF/fastpi-rest.crt
+export RESTIC_CACERT=$CONF/tower-rest.crt
 export RESTIC_PASSWORD_FILE=$CONF/beefy.pass
 export RESTIC_CACHE_DIR=${RESTIC_CACHE_DIR:-/var/cache/restic}
 # name|path below /srv/appdata|table:min_rows,... (a table needs at least min_rows rows)
@@ -76,15 +76,15 @@ trap 'log "terminated"; exit 1' TERM INT
 
 exec 9>"$LOCK"
 flock -n 9 || { log "already running"; SKIPPED=1; exit 0; }
-if ! timeout 5 bash -c "< $FASTPI_TCP" 2>/dev/null; then
-    log "fastpi backup server unreachable, skipped"; SKIPPED=1; exit 1
+if ! timeout 5 bash -c "< $TOWER_TCP" 2>/dev/null; then
+    log "tower backup server unreachable, skipped"; SKIPPED=1; exit 1
 fi
 umask 077
 load_old
 # every configured DB is part of this run: one that never got checked (early failure) counts as failed
 while IFS='|' read -r name _; do [ -n "$name" ] && DBENG[$name]=sqlite; done <<<"$DB_SPEC"
 DBENG[dt5]=postgres
-RESTIC_REST_PASSWORD=$(cat "$CONF/fastpi-rest.pass") || { fail "REST password unreadable"; exit 1; }
+RESTIC_REST_PASSWORD=$(cat "$CONF/tower-rest.pass") || { fail "REST password unreadable"; exit 1; }
 export RESTIC_REST_PASSWORD
 WORK=$(mktemp -d "$WORK_BASE/work.XXXXXX")
 
