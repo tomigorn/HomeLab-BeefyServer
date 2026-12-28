@@ -29,12 +29,13 @@ PATHS=(
     /etc /var/lib/beefy-mover /var/spool/cron/crontabs
 )
 A=/srv/appdata
+# track-cleanup/backup: the 30-day undo copy of removed tracks (tens of GB a night), stays on beefy only (owner 2026-12-28)
 EXCLUDES=(
     "*.failed-update-*" "$A/dt5-db" "$A/dependency-track" "$A/dependency-track-db" "$A/*.tgz"
     "$A/jellyfin/cache" "$A/jellyfin/log" "$A/jellyfin/data/transcodes" "$A/jellyfin/data/data/trickplay"
     "$A/jellyfin/data/metadata/People" "$A/jellyfin/data/plugins/Jellyfin.Plugin.ImdbRatingsNg/imdbratings.db"
     "$A/*/logs" "$A/*/logs.db*" "$A/*/MediaCover" "$A/sabnzbd/Downloads" "$A/qbittorrent/qBittorrent/logs"
-    "$A/floppy/backups" "$A/floppy-redis" "$A/flaresolverr" "$A/recyclarr/resources" "$A/seerr/cache"
+    "$A/track-cleanup/backup" "$A/floppy/backups" "$A/floppy-redis" "$A/flaresolverr" "$A/recyclarr/resources" "$A/seerr/cache"
     "$H/Projects/**/node_modules" "$H/Projects/**/__pycache__" "$H/Projects/**/.venv"
 )
 
