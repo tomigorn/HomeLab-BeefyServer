@@ -373,6 +373,21 @@ Seerr's **Delete early** button and My library (`../Seerr/README.md` "Delete ear
 | Off | `sudo systemctl disable --now delete-early.path delete-early.timer` (jobs then wait; the Seerr button still queues them) |
 | Tests | `python3 tests/test_delete_early.py` |
 
+### Retention guard
+
+A title tagged `retention-deleted` (Delete early, retention) must stay unmonitored without a file until someone requests it again. Battleship Potemkin came back on 2026-12-16 (re-monitored + `UserInvokedSearch`, trigger never found); the guard catches that while the logs exist (owner OK 2026-12-29).
+
+| Part | What |
+|---|---|
+| Run | `scripts/retention-guard.py` (buntu), `systemd/retention-guard.timer` every 10 min while beefy is awake (never wakes it; one Radarr and one Sonarr list, Seerr's request list only when a title is back) |
+| Title back | tagged + monitored or with a file (Radarr `hasFile`, Sonarr episode files) |
+| Seerr request in the last 24 h | tag removed (wanted again), one Telegram line with who; nothing else changes |
+| No such request | ONE Telegram message (what changed, Radarr/Sonarr history of the last 24 h: eventType, `data.releaseSource`, `downloadClient`; Seerr requests ever) and the title is set to unmonitored; **a file is never deleted** |
+| Once | `~/.local/state/movie-downloads/retention-guard.json`: the same title and state is reported once, forgotten when clean (a return is reported again) |
+| Fail safe | Seerr unreadable: nothing changed, exit 1; untagged titles are never touched |
+| Check | post-update `md.retention-guard`, `CUSTOMIZATIONS.md` row; `scripts/retention-guard.py --dry-run` shows what it would do |
+| Tests | `python3 tests/test_retention_guard.py` |
+
 ## Download → library pipeline
 
 What happens after Radarr grabs a release, end to end. Everything below is set

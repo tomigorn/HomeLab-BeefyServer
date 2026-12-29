@@ -768,6 +768,8 @@ A requester deletes a film, a whole series or one season before the 3-month [Sto
 | Script | `indexer-bar/www/retention.js` (EN/DE, every text as `textContent`) |
 | Tests | `python3 tests/test_delete_early_api.py`; JS `delete-early.test.mjs`; runner `python3 ../Movie-Downloads/tests/test_delete_early.py` |
 
+A title tagged `retention-deleted` that comes back (monitored or a file) without a request of the last 24 h is reported on Telegram and unmonitored again: Movie-Downloads `scripts/retention-guard.py` (`../Movie-Downloads/README.md` "Retention guard").
+
 ## My library
 
 Sidebar **My library** (DE **Meine Bibliothek**), `/my-library`: every downloaded title and the Delete early recycle bin, with the actions (owner 2026-11-27). One rule set for the title page, My library, the API, the delete runner, the nightly retention and the Jellyfin pop-ups: `download-now/retention_rules.py`.

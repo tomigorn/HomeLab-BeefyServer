@@ -1,0 +1,10 @@
+[Unit]
+Description=Retention guard every 10 minutes while beefy is awake (two list calls and the Seerr request list; never wakes it)
+Documentation=file:///home/buntu/Projects/Docker/Movie-Downloads/README.md
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
