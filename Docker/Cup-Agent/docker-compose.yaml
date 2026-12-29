@@ -96,7 +96,12 @@ services:
 # CUP AGENT ###############################################
 # #########################################################
   cup-agent:
-    image: ghcr.io/sergi0g/cup:${CUP_IMAGE_TAG:-v3.6.0}
+    # Own build of upstream Cup v3.6.0 + reviewed fix PR #184 (a registry 429 no longer ends the process; upstream issue #179), upstream's own Dockerfile at the pinned commit.
+    # Switch back to ghcr.io/sergi0g/cup:<release> once a release contains #184: Docker/CUSTOMIZATIONS.md "Cup-Agent".
+    image: cup:3.6.0-pr184
+    build:
+      context: https://github.com/sergi0g/cup.git#b1c7cd73088587ac39161eb98fa94765d7e2a574
+      network: host   # the DOCKER-USER guard drops a build container's DNS
     container_name: cup-agent
     user: "65113:65113"
     command: -c /config/cup.json serve

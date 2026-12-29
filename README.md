@@ -45,15 +45,15 @@ Nightly, by tier, with a functional check and automatic rollback. `Docker/_globa
 
 | Tier | Stacks | Why |
 |---|---|---|
-| auto | Movie-Downloads flaresolverr, recyclarr, vpn-status; Cup-Agent cup-agent, socket-proxy-unix; Seerr seerr-proxy, download-now | stateless; pinned version tags (socat floats): a new digest is a rebuild. 24 h cool-down, never across a major, rolled back when the check fails (Seerr sidecars: page with injected bar, download-now health) |
-| notify | Cup-Agent socket-proxy-ro, Movie-Downloads autoheal + socket-proxy-heal | docker.sock behind them |
+| auto | Movie-Downloads flaresolverr, recyclarr, vpn-status; Cup-Agent socket-proxy-unix; Seerr seerr-proxy, download-now | stateless; pinned version tags (socat floats): a new digest is a rebuild. 24 h cool-down, never across a major, rolled back when the check fails (Seerr sidecars: page with injected bar, download-now health) |
+| notify | Cup-Agent socket-proxy-ro + cup-agent (own build), Movie-Downloads autoheal + socket-proxy-heal | docker.sock behind them |
 | notify | gluetun, qBittorrent, Prowlarr, SABnzbd, Radarr, Sonarr, Bazarr, Floppy, Dependency-Track, Jellyfin, Antivirus, Portainer-Agent | state / DB migrations; gluetun holds the VPN namespace; agent must match fastpi's Portainer |
-| local build | Jellyfin, clamav, LibreTranslate | reported as `local_build`; rebuilt weekly by `rebuild-local` 04:27 (Mon clamav, Fri LibreTranslate unless a translation runs, Sat Jellyfin only while nobody plays), tests + rollback, list `Docker/_global/rebuild-local.conf` |
+| local build | Jellyfin, clamav, LibreTranslate, Cup-Agent | reported as `local_build`; rebuilt weekly by `rebuild-local` 04:27 (Mon clamav, Fri LibreTranslate unless a translation runs, Sat Jellyfin only while nobody plays), tests + rollback, list `Docker/_global/rebuild-local.conf` |
 
 ```bash
 sudo systemctl start auto-update.service; journalctl -u auto-update -n 40   # real run now
 AUTO_UPDATE_STATE=/tmp/au AUTO_UPDATE_TEXTFILE=/tmp/au python3 Docker/_global/scripts/auto_update.py --dry-run   # dry run (sudo docker by itself)
-SERVICES='cup-agent socket-proxy-unix' TEST_FORCE_FAIL=1 CHECK='curl -sf http://127.0.0.1:8000/api/v3/json' Docker/_global/scripts/update-project.sh Docker/Cup-Agent recreate   # rollback drill: ROLLED BACK, exit 1
+SERVICES='socket-proxy-unix' TEST_FORCE_FAIL=1 CHECK='curl -sf http://127.0.0.1:8000/api/v3/json' Docker/_global/scripts/update-project.sh Docker/Cup-Agent recreate   # rollback drill: ROLLED BACK, exit 1
 sudo systemctl disable --now auto-update.timer   # pause
 BUMP_STATE=/tmp/vb python3 Docker/_global/scripts/auto_update.py --bump --dry-run   # what the weekly bump would change, with ages
 ```

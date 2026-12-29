@@ -52,8 +52,17 @@ the server name.
 
 ## Upgrading
 
-Keep `CUP_IMAGE_TAG` in step with fastpi's Cup — the agent API is versioned with the
-server.
+The agent runs our own image (below), the same as fastpi's Cup: the agent API is versioned with the server, keep both on the same Cup version.
+
+## Own image (registry 429 fix)
+
+Cup v3.6.0 exits on a registry 429 (`error!` ends the process; upstream issue sergi0g/cup#179), so Docker Hub rate limits sent the agent into a restart loop. `cup-agent` runs `cup:3.6.0-pr184`: upstream v3.6.0 + the reviewed fix PR #184 (commit `b1c7cd73088587ac39161eb98fa94765d7e2a574`, unmerged; only error handling, no new endpoints). Built with upstream's own Dockerfile from that pinned commit (git `build.context` in `docker-compose.yaml`, `network: host` because the DOCKER-USER guard drops a build container's DNS); the weekly `_global/rebuild-local.conf` entry (Fri) rebuilds the same commit on a fresh base, tests it and recreates.
+
+| What | Command |
+|---|---|
+| Rebuild + recreate now | `Docker/_global/scripts/update-project.sh Docker/Cup-Agent build` |
+| Test (fake registries answering 429, `check` and `serve` must survive) | `bash tests/blackbox/run.sh [IMAGE]`; against `ghcr.io/sergi0g/cup:v3.6.0` it fails (red) |
+| Back to the official image | when a Cup release contains #184: steps in `../CUSTOMIZATIONS.md` "Cup-Agent" |
 
 ## Local rollback images
 
