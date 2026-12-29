@@ -67,6 +67,13 @@ def parse_conf(text: str) -> list[dict]:
     return rows
 
 
+def failure_lines(text: str, tail: int = 15) -> list[str]:
+    """The failed tests' names (unittest 'ERROR:' / 'FAIL:' lines) plus the last lines of the output, for the journal."""
+    lines = [x.rstrip() for x in (text or "").strip().splitlines()]
+    names = [x for x in lines if x.startswith(("ERROR: ", "FAIL: "))]
+    return names + [x for x in lines[-tail:] if x not in names]
+
+
 def guard_reason(cmd: str, cwd: Path) -> str:
     """'' when the guard passes (or there is none), else why it did not (its last output line)."""
     if not cmd:
@@ -442,6 +449,8 @@ def rebuild(row: dict, entry: dict, dry: bool) -> tuple[str, str]:
         r = sh(["bash", "-c", row["test"]], cwd=d, env=env, timeout=900)
         log(f"  test: rc={r.returncode}")
         if r.returncode != 0:
+            for line in failure_lines(r.stdout + r.stderr):
+                log(f"  | {line[:300]}")
             retag(old)
             revert_pins()
             return "test_failed", ((r.stdout + r.stderr).strip().splitlines() or ["test failed"])[-1][-200:]

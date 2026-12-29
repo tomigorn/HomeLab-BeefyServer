@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from rebuild_local import (  # noqa: E402
+    failure_lines,
     DOCKER,
     alert_message,
     build_with_retry,
@@ -290,6 +291,13 @@ def test_no_subprocess_call_uses_bare_docker():
     bare = [m.group(0) for m in re.finditer(r"subprocess\.\w+\(\s*\[\s*[\"']docker[\"']", src)]
     assert len(bare) == 1, bare  # only the docker info probe inside sh()
 
+
+
+def test_failure_lines_name_the_failed_tests_and_keep_the_tail():
+    out = "\n".join(["ok 1", "ERROR: test_retry (x.Up.test_retry)", "FAIL: test_order (x.Q.test_order)"] + [f"noise {i}" for i in range(40)] + ["FAILED (errors=1, failures=1)"])
+    lines = failure_lines(out)
+    assert "ERROR: test_retry (x.Up.test_retry)" in lines and "FAIL: test_order (x.Q.test_order)" in lines and lines[-1] == "FAILED (errors=1, failures=1)"
+    assert failure_lines("") == []
 
 if __name__ == "__main__":
     fails = 0
