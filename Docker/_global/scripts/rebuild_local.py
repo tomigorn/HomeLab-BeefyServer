@@ -253,7 +253,7 @@ def dockerfiles(row: dict, config: dict, services: list[str]) -> list[Path]:
     files = []
     for svc in services:
         b = (config.get("services", {}).get(svc) or {}).get("build") or {}
-        if b:
+        if b and "://" not in str(b.get("context", ".")):  # a git context has no Dockerfile on disk
             f = Path(b.get("context", ".")) / b.get("dockerfile", "Dockerfile")
             if f not in files:
                 files.append(f)
