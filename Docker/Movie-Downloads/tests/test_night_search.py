@@ -148,6 +148,7 @@ class Fake:
         self.episodes = [ep(1), ep(2), ep(3)]
         self.cutoff_episodes = [ep(20, season=4), ep(21, season=5), ep(22, season=6, series=3), ep(23, season=7, series=4), ep(24, season=8, series=5), ep(25, season=9, series=6)]
         self.polls = 0
+        self.missing_episodes, self.missing_movies = [], []
 
     def api(self, app):
         def call(method, path, body=None):
@@ -168,13 +169,18 @@ class Fake:
                 return self.episodes
             if app == "sonarr" and path.startswith("/wanted/cutoff"):
                 return {"records": self.cutoff_episodes}
+            if app == "sonarr" and path.startswith("/wanted/missing"):
+                return {"records": self.missing_episodes}
+            if app == "radarr" and path.startswith("/wanted/missing"):
+                return {"records": self.missing_movies}
             raise AssertionError((app, method, path))
         return call
 
 
 class Run(unittest.TestCase):
     cfg = dict(cap=30, pct=70, fallback=10, new_ep_days=14, new_film_days=60, min_gap_hours=20, season_min=3,
-               cutoff_movies=5, cutoff_episodes=5, cost_movie=1, cost_episode=1, cost_season=3, wait_max=60, poll=0)
+               cutoff_movies=5, cutoff_episodes=5, cost_movie=1, cost_episode=1, cost_season=3, wait_max=60, poll=0,
+               backlog_episode_units=5, backlog_movies=5, backlog_gap_days=7)
     usage = {"ok": True, "generated": ago(), "indexers": [{"name": "Treasure Maps", "searches": {"used": 10, "limit": 100}}]}
 
     def go(self, f, dry=False, **over):
@@ -227,6 +233,61 @@ class Run(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertTrue(f.posts["radarr"])
 
+
+
+class Backlog(unittest.TestCase):
+    """2026-12-29: missing episodes older than 14 days and films older than 60 days were never searched again after the first search (Steins;Gate S1: 259 allowed releases, nothing grabbed). Least recently searched first, at most once a week, a few per night."""
+
+    def go(self, f, **over):
+        lines = []
+        cfg = {**Run.cfg, **over}
+        rc = ns.run(NOW, f.api("radarr"), f.api("sonarr"), Run.usage, cfg, log=lines.append, sleep=lambda s: None)
+        return rc, lines
+
+    def test_old_missing_season_is_searched(self):
+        f = Fake()
+        f.missing_episodes = [ep(i, series=7, aired=4000) for i in (31, 32, 33)]
+        self.go(f)
+        self.assertIn({"name": "SeasonSearch", "seriesId": 7, "seasonNumber": 1}, f.posts["sonarr"])
+
+    def test_searched_within_a_week_waits(self):
+        f = Fake()
+        f.missing_episodes = [ep(31, series=7, aired=4000, lastSearchTime=ago(days=3)), ep(41, series=8, aired=4000, lastSearchTime=ago(days=8))]
+        self.go(f)
+        ids = [e for b in f.posts["sonarr"] for e in b.get("episodeIds", [])]
+        self.assertNotIn(31, ids)
+        self.assertIn(41, ids)
+
+    def test_at_most_five_season_units_a_night(self):
+        f = Fake()
+        f.missing_episodes = [ep(100 + s * 10 + i, series=s, aired=4000) for s in range(10, 17) for i in range(3)]
+        self.go(f, cap=100)
+        backlog = [b for b in f.posts["sonarr"] if b.get("name") == "SeasonSearch" and b["seriesId"] >= 10]
+        self.assertEqual(len(backlog), 5)
+
+    def test_episodes_of_the_new_window_are_not_doubled(self):
+        f = Fake()
+        f.missing_episodes = [ep(1), ep(2), ep(3)]
+        self.go(f)
+        self.assertEqual(sum(1 for b in f.posts["sonarr"] if b == {"name": "SeasonSearch", "seriesId": 1, "seasonNumber": 1}), 1)
+
+    def test_old_missing_available_film_is_searched_not_unavailable_ones(self):
+        f = Fake()
+        f.missing_movies = [movie(50, digital=100), movie(51, digital=100, isAvailable=False), movie(52, digital=100, lastSearchTime=ago(days=2))]
+        self.go(f)
+        ids = [i for b in f.posts["radarr"] for i in b["movieIds"]]
+        self.assertIn(50, ids)
+        self.assertNotIn(51, ids)
+        self.assertNotIn(52, ids)
+
+    def test_backlog_before_cutoff_when_the_budget_is_short(self):
+        f = Fake()
+        f.missing_movies = [movie(50, digital=100)]
+        rc, lines = self.go(f, cap=5)
+        ids = [i for b in f.posts["radarr"] for i in b["movieIds"]]
+        self.assertIn(50, ids)
+        self.assertTrue(any(l.startswith("skipped (budget)") for l in lines))
+        self.assertTrue(any("backlog episodes" in l and "backlog films" in l for l in lines))
 
 if __name__ == "__main__":
     unittest.main()

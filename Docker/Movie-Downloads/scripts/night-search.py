@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Night search (README "Upgrades"): inside the maintenance window, searches what RSS cannot have caught while beefy slept, within the Treasure Maps budget.
-Order: monitored episodes aired in the last 14 days without a file, monitored movies released (digital/physical) in the last 60 days without a file, then a few cutoff-unmet movies and episodes (least recently searched first).
+Order: monitored episodes aired in the last 14 days without a file, monitored movies released (digital/physical) in the last 60 days without a file, then the backlog (older missing episodes, up to NS_BACKLOG_SEASONS seasons, and older missing films, up to NS_BACKLOG_FILMS; each at most every NS_BACKLOG_GAP_DAYS days), then a few cutoff-unmet movies and episodes (least recently searched first).
 A season with 3+ missing episodes is one SeasonSearch. Budget: at most NS_TM_MAX searches (default 200) and never above NS_TM_MAX_PCT % of Treasure Maps' window (bar: /srv/appdata/indexer-bar/usage.json); what does not fit is logged and comes first next night.
 Waits for the searches to finish, so the maintenance window keeps beefy awake meanwhile. Usage: scripts/night-search.py [--dry-run]"""
 import datetime
@@ -69,6 +69,34 @@ def new_films(movies, now, days, min_gap_hours, queued):
                 and m["id"] not in queued and fresh(m, now, min_gap_hours)):
             out.append(m)
     return sorted(out, key=sort_key)
+
+
+def backlog_episodes(records, now, new_days, gap_days, queued, exclude, units):
+    """Missing episodes older than the new window (never searched again otherwise), least recently searched first, each at most every gap_days; the first `units` seasons."""
+    old = []
+    for e in records:
+        aired = parse(e.get("airDateUtc"))
+        s = e.get("series") or {}
+        season_ok = any(x["seasonNumber"] == e["seasonNumber"] and x["monitored"] for x in s.get("seasons", [])) if s.get("seasons") else True
+        if (e.get("monitored") and s.get("monitored", True) and season_ok and not e.get("hasFile") and aired
+                and aired < now - datetime.timedelta(days=new_days)
+                and e["id"] not in queued and e["id"] not in exclude and fresh(e, now, gap_days * 24)):
+            old.append(e)
+    old.sort(key=sort_key)
+    keys = []
+    for e in old:
+        k = (e["seriesId"], e["seasonNumber"])
+        if k not in keys:
+            keys.append(k)
+    keep = set(keys[:units])
+    return [e for e in old if (e["seriesId"], e["seasonNumber"]) in keep]
+
+
+def backlog_films(records, now, gap_days, queued, exclude, count):
+    """Missing, available films outside the new window, least recently searched first, each at most every gap_days."""
+    ok = [m for m in records if m.get("monitored") and m.get("isAvailable") and not m.get("hasFile")
+          and m["id"] not in queued and m["id"] not in exclude and fresh(m, now, gap_days * 24)]
+    return sorted(ok, key=sort_key)[:count]
 
 
 def ep_label(e):
@@ -140,34 +168,44 @@ def run(now, radarr, sonarr, usage, cfg, dry_run=False, log=print, sleep=time.sl
         start = (now - datetime.timedelta(days=cfg["new_ep_days"])).date().isoformat()
         cal = sonarr("GET", f"/calendar?start={start}&end={(now.date() + datetime.timedelta(days=1)).isoformat()}&unmonitored=false&includeSeries=true")
         new = new_episodes(cal, now, cfg["new_ep_days"], gap, queued)
+        back = []
+        if cfg.get("backlog_episode_units"):
+            miss = sonarr("GET", "/wanted/missing?page=1&pageSize=250&monitored=true&sortKey=episodes.lastSearchTime&sortDirection=ascending&includeSeries=true")["records"]
+            back = backlog_episodes(miss, now, cfg["new_ep_days"], cfg["backlog_gap_days"], queued, {e["id"] for e in new}, cfg["backlog_episode_units"])
         cut = []
         if cfg["cutoff_episodes"]:
             recs = sonarr("GET", "/wanted/cutoff?page=1&pageSize=50&monitored=true&sortKey=episodes.lastSearchTime&sortDirection=ascending&includeSeries=true")["records"]
-            cut = cutoff_pick(recs, now, gap, queued, {e["id"] for e in new}, cfg["cutoff_episodes"])
-        return new, cut
+            cut = cutoff_pick(recs, now, gap, queued, {e["id"] for e in new} | {e["id"] for e in back}, cfg["cutoff_episodes"])
+        return new, back, cut
 
     def radarr_part():
         queued = {r["movieId"] for r in radarr("GET", "/queue?page=1&pageSize=1000")["records"]}
         new = new_films(radarr("GET", "/movie"), now, cfg["new_film_days"], gap, queued)
+        back = []
+        if cfg.get("backlog_movies"):
+            miss = radarr("GET", "/wanted/missing?page=1&pageSize=100&monitored=true&sortKey=movies.lastSearchTime&sortDirection=ascending")["records"]
+            back = backlog_films(miss, now, cfg["backlog_gap_days"], queued, {m["id"] for m in new}, cfg["backlog_movies"])
         cut = []
         if cfg["cutoff_movies"]:
             recs = radarr("GET", "/wanted/cutoff?page=1&pageSize=50&monitored=true&sortKey=movies.lastSearchTime&sortDirection=ascending")["records"]
-            cut = cutoff_pick(recs, now, gap, queued, {m["id"] for m in new}, cfg["cutoff_movies"])
-        return new, cut
+            cut = cutoff_pick(recs, now, gap, queued, {m["id"] for m in new} | {m["id"] for m in back}, cfg["cutoff_movies"])
+        return new, back, cut
 
     s = gather("sonarr", sonarr_part)
     r = gather("radarr", radarr_part)
-    s_new, s_cut = s or ([], [])
-    r_new, r_cut = r or ([], [])
+    s_new, s_back, s_cut = s or ([], [], [])
+    r_new, r_back, r_cut = r or ([], [], [])
     ce, cm = cfg["cost_episode"], cfg["cost_movie"]
     units += episode_units(s_new, cfg["season_min"], ce, cfg["cost_season"])
     units += [u for m in r_new for u in movie_units([m], cm)]
+    units += episode_units(s_back, cfg["season_min"], ce, cfg["cost_season"])
+    units += [u for m in r_back for u in movie_units([m], cm)]
     units += [u for m in r_cut for u in movie_units([m], cm)]
     units += episode_units(s_cut, None, ce, cfg["cost_season"])
 
     budget = tm_budget(usage, now, cfg["cap"], cfg["pct"], cfg["fallback"])
     chosen, skipped = apply_budget(units, budget)
-    log(f"candidates: new episodes {len(s_new)}, new films {len(r_new)}, cutoff movies {len(r_cut)}, cutoff episodes {len(s_cut)}")
+    log(f"candidates: new episodes {len(s_new)}, new films {len(r_new)}, backlog episodes {len(s_back)}, backlog films {len(r_back)}, cutoff movies {len(r_cut)}, cutoff episodes {len(s_cut)}")
     log(f"budget {budget} Treasure Maps searches (cap {cfg['cap']}, {cfg['pct']}% of its window)")
     for u in chosen:
         log(f"{'would search' if dry_run else 'search'} {u.app} {u.command} (cost {u.cost}): {u.label}")
@@ -225,7 +263,8 @@ def main():
                new_ep_days=env_int("NS_NEW_EPISODE_DAYS", 14), new_film_days=env_int("NS_NEW_FILM_DAYS", 60), min_gap_hours=env_int("NS_MIN_GAP_HOURS", 20),
                season_min=env_int("NS_SEASON_MIN", 3), cutoff_movies=env_int("NS_CUTOFF_MOVIES", 5), cutoff_episodes=env_int("NS_CUTOFF_EPISODES", 5),
                cost_movie=env_int("NS_COST_MOVIE", 1), cost_episode=env_int("NS_COST_EPISODE", 1), cost_season=env_int("NS_COST_SEASON", 3),
-               wait_max=env_int("NS_WAIT_MAX", 1800), poll=env_int("NS_POLL", 15))
+               wait_max=env_int("NS_WAIT_MAX", 1800), poll=env_int("NS_POLL", 15),
+               backlog_episode_units=env_int("NS_BACKLOG_SEASONS", 5), backlog_movies=env_int("NS_BACKLOG_FILMS", 5), backlog_gap_days=env_int("NS_BACKLOG_GAP_DAYS", 7))
     try:
         usage = json.loads(pathlib.Path(os.environ.get("NS_USAGE", USAGE)).read_text())
     except (OSError, ValueError):
