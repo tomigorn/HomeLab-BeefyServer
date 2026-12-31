@@ -37,12 +37,6 @@ reason = "stock Raspberry Pi OS image file (not packaged): TTYVTDisallocate=no"
 
 [[accepted]]
 kind = "etc"
-path = "/etc/systemd/system.conf.d/10-watchdog.conf"
-host = "fastpi"
-reason = "RuntimeWatchdogSec 14s (Docker/_global/pi-hardening-runbook.md) is overridden by the rpi package's 40-rpi-enable-watchdog.conf (1m effective); owner decides whether 14s should win"
-
-[[accepted]]
-kind = "etc"
 path = "/etc/tmpfiles.d/git-privacy-backup.conf"
 host = "fastpi"
 reason = "installed by claude-config (git-privacy rewrite backup of 2026-12-23, removable after 2027-01-22)"
