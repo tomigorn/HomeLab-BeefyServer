@@ -19,6 +19,12 @@ case "$1 $2" in
   "buildx imagetools") echo '"sha256:feed"' ;;
   "image inspect") echo "sha256:prev-${5##*:}" ;;
   "build "*) [ -z "$FAKE_BUILD_FAIL" ] || exit 1 ;;
+  "inspect -f") echo healthy ;;
+  "exec movie-flaresolverr")
+    case "$*" in
+      */health*) [ -z "$FAKE_FS_HEALTH_FAIL" ] || exit 1; echo '{"status": "ok"}' ;;
+      */v1*) [ -z "$FAKE_FS_REQ_FAIL" ] || exit 1; echo '{"status": "ok", "message": ""}' ;;
+    esac ;;
   "run --rm")
     img=${5}
     case "$4" in
@@ -29,6 +35,45 @@ esac
 exit 0
 SH
 chmod +x "$T/bin/docker"
+
+cat > "$T/bin/curl" <<'SH'
+#!/usr/bin/env bash
+# fake Prowlarr: FAKE_IDX_<id> = ok | challenge | timeout | other decides the indexer test
+out=; wcode=; url=
+while [ $# -gt 0 ]; do
+  case "$1" in -o) out=$2; shift ;; -w) wcode=1; shift ;; -H|-X|-d|-m) shift ;; -*) ;; *) url=$1 ;; esac
+  shift
+done
+body=; code=200
+case "$url" in
+  */indexerproxy/test) cat >/dev/null ;;
+  */indexerproxy) body='[{"implementation":"FlareSolverr","id":1}]' ;;
+  */tag) body='[{"label":"flaresolverr","id":1}]' ;;
+  */indexer/test)
+    id=$(grep -o '"id": *[0-9]*' | head -1 | grep -o '[0-9]*$'); v=FAKE_IDX_$id
+    case "${!v:-ok}" in
+      ok) ;;
+      challenge) code=400; body='[{"errorMessage":"Unable to access x, FlareSolverr: Error solving the challenge. Timeout after 60.0 seconds."}]' ;;
+      timeout) [ -z "$wcode" ] || printf 000; exit 28 ;;
+      ended) code=400; body='[{"errorMessage":"Unable to connect to indexer. An error occurred while sending the request.","detailedDescription":"The response ended prematurely. (ResponseEnded)"}]' ;;
+      other) code=400; body='[{"errorMessage":"Name or service not known"}]' ;;
+    esac ;;
+  */indexer/*) echo "{\"id\":${url##*/}}" ; exit 0 ;;
+  */indexer) echo "$FAKE_INDEXERS" ; exit 0 ;;
+esac
+if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+[ -z "$wcode" ] || printf '%s' "$code"
+SH
+chmod +x "$T/bin/curl"
+printf '<Config><ApiKey>k</ApiKey></Config>\n' > "$T/prowlarr.xml"
+printf '#!/bin/sh\nexit "${FAKE_POSTCHECK_RC:-0}"\n' > "$T/postcheck"; chmod +x "$T/postcheck"
+export FAKE_INDEXERS='[{"id":4,"enable":true,"tags":[1]},{"id":6,"enable":true,"tags":[1]},{"id":9,"enable":true,"tags":[1]},{"id":5,"enable":true,"tags":[]},{"id":7,"enable":false,"tags":[1]}]'
+
+run_real() { # the real verify against the fakes
+  : > "$T/log"; : > "$T/alerts"
+  PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FS_STATE="$T/state" FS_DRIVER_DIR=/srv/appdata/flaresolverr FS_ALERT="$T/alert" \
+    FS_PROWLARR_CONFIG="$T/prowlarr.xml" FS_PROWLARR_URL=http://prowlarr FS_POST_CHECK="$T/postcheck" bash "$SCRIPT" "$@" > "$T/out" 2>&1
+}
 
 run() { # run <verify cmd> [args]
   : > "$T/log"; : > "$T/alerts"
@@ -72,6 +117,28 @@ assert_eq "build fails: alert" "1" "$(grep -c 'build failed' "$T/alerts")"
 export FAKE_FP_candidate=same
 run true --force; rc=$?
 assert_eq "--force swaps an unchanged image" "0 compose up -d --no-deps flaresolverr;" "$rc $(calls compose)"
+
+echo "verify (health, plain request, tagged indexers)"
+export FAKE_FP_candidate=new
+run_real; rc=$?
+assert_eq "all tagged indexers ok: exit 0, no alert" "0 0" "$rc $(grep -c . "$T/alerts")"
+FAKE_IDX_4=challenge FAKE_IDX_6=challenge FAKE_IDX_9=ok run_real; rc=$?
+assert_eq "one indexer ok, others blocked: exit 0" "0" "$rc"
+assert_eq "one ok: no info line" "0" "$(grep -c 'sites blocked' "$T/out")"
+FAKE_IDX_4=challenge FAKE_IDX_6=timeout FAKE_IDX_9=challenge run_real; rc=$?
+assert_eq "all blocked by the challenge, image fine: exit 0, no rollback" "0 0" "$rc $(grep -c 'rollback flaresolverr-local:current' "$T/log")"
+assert_eq "all blocked: one info line, no alert" "1 0" "$(grep -c 'image OK, sites blocked by Cloudflare' "$T/out") $(grep -c . "$T/alerts")"
+assert_eq "only the enabled tagged indexers are tested" "3" "$(grep -c 'indexer .: Cloudflare challenge' "$T/out")"
+FAKE_IDX_4=ended FAKE_IDX_6=ended FAKE_IDX_9=ended run_real; rc=$?
+assert_eq "all indexers: connection dropped by FlareSolverr (ResponseEnded) = blocked, no rollback" "0 1" "$rc $(grep -c "image OK, sites blocked" "$T/out")"
+FAKE_IDX_4=other run_real; rc=$?
+assert_eq "an indexer failing for another reason: rollback" "1" "$rc"
+FAKE_FS_HEALTH_FAIL=1 run_real; rc=$?
+assert_eq "health endpoint fails: rollback" "1 1" "$rc $(grep -c 'rolled back' "$T/alerts")"
+FAKE_FS_REQ_FAIL=1 run_real; rc=$?
+assert_eq "plain request through FlareSolverr fails: rollback" "1" "$rc"
+FAKE_POSTCHECK_RC=1 run_real; rc=$?
+assert_eq "post-update check fails: rollback" "1" "$rc"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
