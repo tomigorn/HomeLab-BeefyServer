@@ -1,0 +1,5 @@
+[Unit]
+Description=Log cold HDD power state (non-waking, via hdparm -C)
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hdd-spinstate

@@ -16,25 +16,7 @@ install -m 0755 "$SRC_DIR/hdd-spinwatch"    /usr/local/bin/hdd-spinwatch   # liv
 touch /var/log/hdd-spinstate.log && chmod 0644 /var/log/hdd-spinstate.log
 chmod 0644 /var/log/hd-idle.log 2>/dev/null || true   # hd-idle's own spindown/spinup events
 
-cat > /etc/systemd/system/hdd-spinstate.service <<'EOF'
-[Unit]
-Description=Log cold HDD power state (non-waking, via hdparm -C)
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/hdd-spinstate
-EOF
-
-cat > /etc/systemd/system/hdd-spinstate.timer <<'EOF'
-[Unit]
-Description=Poll cold HDD power state every minute
-[Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
-AccuracySec=5s
-Persistent=true
-[Install]
-WantedBy=timers.target
-EOF
+install -m 0644 "$SRC_DIR/hdd-spinstate.service" "$SRC_DIR/hdd-spinstate.timer" /etc/systemd/system/
 
 systemctl daemon-reload
 systemctl enable --now hdd-spinstate.timer

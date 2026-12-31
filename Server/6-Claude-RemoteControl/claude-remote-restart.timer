@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly restart timer for Claude Code Remote Control
+
+[Timer]
+# Every day at 04:00 local time; Persistent catches up if beefy was off at 04:00.
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

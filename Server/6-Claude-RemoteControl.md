@@ -45,6 +45,8 @@ environment and Claude credentials.
 
 **Unit file:** `~/.config/systemd/user/claude-remote.service`
 
+Repo copies of both units and the timer: `6-Claude-RemoteControl/`. Install: `install -m 0644 ~/Projects/Server/6-Claude-RemoteControl/claude-remote*.{service,timer} ~/.config/systemd/user/ && systemctl --user daemon-reload` (disabled since 2026-10-26, see above).
+
 ```ini
 [Unit]
 Description=Claude Code Remote Control (drive local sessions from claude.ai/code & the Claude mobile app)

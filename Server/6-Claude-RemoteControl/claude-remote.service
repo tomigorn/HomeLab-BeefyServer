@@ -1,0 +1,35 @@
+[Unit]
+Description=Claude Code Remote Control (drive local sessions from claude.ai/code & the Claude mobile app)
+# Never permanently give up: always keep retrying (no start-rate limit) so a
+# transient crash-loop (auth/network blip) can't leave the service dead until reboot.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+
+# The directory Claude works in. Change to a specific project/repo if you prefer.
+WorkingDirectory=%h
+
+# Stable PATH. beefy uses the native standalone build at ~/.local/bin/claude
+# (no fnm/node needed, unlike fastpi).
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+ExecStart=%h/.local/bin/claude remote-control --name beefy --remote-control-session-name-prefix beefy --permission-mode auto
+
+# Stop cleanly: the server handles SIGINT (Ctrl+C) gracefully; plain SIGTERM is
+# ignored and would force a slow 90s SIGKILL on every restart.
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+# Resilience: come back from crashes, network blips, transient auth hiccups
+Restart=always
+RestartSec=10
+
+# Memory ceiling so a long-running/leaking session can't take the host down.
+# MemoryHigh throttles first (soft), MemoryMax is the hard kill line.
+MemoryHigh=1500M
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target

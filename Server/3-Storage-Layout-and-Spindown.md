@@ -1056,7 +1056,10 @@ After=srv-video.mount
 Requires=srv-video.mount
 ```
 
+Repo copy: `3-Storage-Layout-and-Spindown/10-require-srv-video.conf`.
+
 ```bash
+sudo install -d /etc/systemd/system/docker.service.d && sudo install -m 0644 ~/Projects/Server/3-Storage-Layout-and-Spindown/10-require-srv-video.conf /etc/systemd/system/docker.service.d/
 sudo systemctl daemon-reload && sudo systemctl restart docker
 systemctl show docker -p Requires -p RequiresMountsFor -p After   # must list srv-video.mount
 ```

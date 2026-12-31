@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly restart of Claude Code Remote Control (reclaim memory, refresh auth, pick up updates)
+Wants=claude-remote.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart claude-remote.service
