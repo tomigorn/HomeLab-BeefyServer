@@ -1,0 +1,11 @@
+[Unit]
+Description=Repo reconcile after a commit or pull (main moved)
+Documentation=file:///home/buntu/Projects/Docker/_global/scripts/README.md
+
+[Path]
+PathChanged=/home/buntu/Projects/.git/refs/heads/main
+PathChanged=/home/buntu/Projects/.git/ORIG_HEAD
+Unit=repo-reconcile.service
+
+[Install]
+WantedBy=multi-user.target

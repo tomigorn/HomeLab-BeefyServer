@@ -1,0 +1,12 @@
+[Unit]
+Description=Repo reconcile every 15 minutes
+Documentation=file:///home/buntu/Projects/Docker/_global/scripts/README.md
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+# Runs only while beefy is awake: no WakeSystem, nothing here wakes it
+Persistent=false
+
+[Install]
+WantedBy=timers.target
