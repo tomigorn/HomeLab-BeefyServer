@@ -56,6 +56,33 @@ class Hashes(unittest.TestCase):
         self.assertEqual(rd.parse_hashes("web abc123\ndb def456\n\n"), {"web": "abc123", "db": "def456"})
 
 
+class Mentions(unittest.TestCase):
+    def test_accepted_file_does_not_count_as_documentation(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            (repo / "Docker/_global").mkdir(parents=True)
+            (repo / "Docker/_global/repo-drift-accepted.toml").write_text('path = "/etc/x/only-accepted.conf"\n')
+            (repo / "doc.md").write_text("see /etc/x/documented.conf\n")
+            for c in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]):
+                subprocess.run(["git", "-C", d, *c], check=True)
+            idx = rd.RepoIndex(repo)
+            self.assertTrue(idx.mentions("/etc/x/documented.conf"))
+            self.assertFalse(idx.mentions("/etc/x/only-accepted.conf"))
+
+
+class HashDrift(unittest.TestCase):
+    def test_equal_or_unknown_is_clean(self):
+        self.assertFalse(rd.hash_drifted({}, "a", "a"))
+        self.assertFalse(rd.hash_drifted({}, "a", None))
+
+    def test_changed_hash_is_drift(self):
+        self.assertTrue(rd.hash_drifted({}, "old", "new"))
+
+    def test_service_network_mode_is_never_compared(self):
+        self.assertFalse(rd.hash_drifted({"network_mode": "service:gluetun"}, "old", "new"))
+        self.assertTrue(rd.hash_drifted({"network_mode": "host"}, "old", "new"))
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -91,6 +118,10 @@ class Files(unittest.TestCase):
     def test_install_map_reads_install_lines(self):
         text = 'sudo install -m 0755 "$D/beefy_branch_order.py"      /usr/local/sbin/beefy-branch-order\ninstall -m 0644 "$HERE/x.service" /etc/systemd/system/\n'
         self.assertEqual(rd.install_map(text), {"/usr/local/sbin/beefy-branch-order": "beefy_branch_order.py", "/etc/systemd/system/x.service": "x.service"})
+
+    def test_install_map_home_destination(self):
+        text = 'install -m 0644 "$HERE/claude-remote-scratch.conf" "$HOME/.config/systemd/user/claude-remote@.service.d/scratch.conf"\n'
+        self.assertEqual(rd.install_map(text, "/home/x"), {"/home/x/.config/systemd/user/claude-remote@.service.d/scratch.conf": "claude-remote-scratch.conf"})
 
     def test_install_map_scripts_array(self):
         text = 'SCRIPTS=(\n  Docker/a/b/c_exp.py\n  Docker/_global/scripts/ctest.sh\n)\nDEST=${ROOT_SCRIPTS_DEST:-/usr/local/libexec/fastpi}\n'
@@ -129,6 +160,42 @@ class Worktree(unittest.TestCase):
     def test_porcelain_lists_changed_and_untracked(self):
         out = " M Docker/a.yaml\n?? new.txt\nR  old -> new2\n"
         self.assertEqual(rd.parse_porcelain(out), [("modified", "Docker/a.yaml"), ("untracked", "new.txt"), ("renamed", "new2")])
+
+
+class Accepted(unittest.TestCase):
+    ITEMS = [{"kind": "etc", "path": "/etc/apt/apt.conf.d/20example", "detail": "no repo source"},
+             {"kind": "unit", "path": "/etc/systemd/system/a.service", "detail": "differs from repo"}]
+
+    def write(self, text):
+        t = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
+        t.write(text)
+        t.close()
+        self.addCleanup(os.unlink, t.name)
+        return Path(t.name)
+
+    def test_load_filters_by_host(self):
+        p = self.write('[[accepted]]\npath = "/a"\nkind = "etc"\nreason = "stock x"\nhost = "beefy"\n[[accepted]]\npath = "/b"\nkind = "etc"\nreason = "r"\n')
+        self.assertEqual([e["path"] for e in rd.load_accepted(p, "fastpi")], ["/b"])
+        self.assertEqual([e["path"] for e in rd.load_accepted(p, "beefy")], ["/a", "/b"])
+
+    def test_missing_file_is_empty_and_bad_entry_raises(self):
+        self.assertEqual(rd.load_accepted(Path("/nonexistent/x.toml"), "fastpi"), [])
+        with self.assertRaises(ValueError):
+            rd.load_accepted(self.write('[[accepted]]\npath = "/a"\n'), "fastpi")
+
+    def test_accepted_item_is_silenced_only_when_path_and_kind_match(self):
+        acc = [{"path": "/etc/apt/apt.conf.d/20example", "kind": "etc", "reason": "stock x"}]
+        kept, stale = rd.apply_accepted(self.ITEMS, acc)
+        self.assertEqual([i["path"] for i in kept], ["/etc/systemd/system/a.service"])
+        self.assertEqual(stale, [])
+        kept, _ = rd.apply_accepted(self.ITEMS, [{"path": acc[0]["path"], "kind": "unit", "reason": "r"}])
+        self.assertEqual(len(kept), 2)
+
+    def test_entry_matching_nothing_is_reported_stale(self):
+        acc = [{"path": "/gone", "kind": "etc", "reason": "stock y"}]
+        kept, stale = rd.apply_accepted(self.ITEMS, acc)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(stale, [{"kind": "etc", "path": "/gone", "detail": "stale accepted entry (matches nothing): stock y"}])
 
 
 class Output(unittest.TestCase):

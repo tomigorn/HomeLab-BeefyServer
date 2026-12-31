@@ -1,0 +1,84 @@
+# Items of scripts/repo_drift.py that are fine without a repo source. One entry per path: kind (compose, unit, script, etc, worktree), reason, host (omit = every host).
+# An entry that matches no item is reported as stale. The same file lives in the fastpi and the beefy repo.
+
+[[accepted]]
+kind = "etc"
+path = "/etc/apt/apt.conf.d/20auto-upgrades"
+reason = "stock unattended-upgrades (identical to /usr/share/unattended-upgrades/20auto-upgrades)"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/apt/apt.conf.d/50unattended-upgrades"
+reason = "stock unattended-upgrades (identical to /usr/share/unattended-upgrades/50unattended-upgrades)"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/apt/apt.conf.d/50raspi"
+host = "fastpi"
+reason = "stock Raspberry Pi OS image file (not packaged): Acquire::PDiffs 0"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/modprobe.d/raspi-blacklist.conf"
+host = "fastpi"
+reason = "stock Raspberry Pi OS image file (not packaged): empty"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/tmpfiles.d/tmp.conf"
+host = "fastpi"
+reason = "stock Raspberry Pi OS image file (not packaged): D /tmp 1777 root root -"
+
+[[accepted]]
+kind = "unit"
+path = "/etc/systemd/system/getty@tty1.service.d/noclear.conf"
+host = "fastpi"
+reason = "stock Raspberry Pi OS image file (not packaged): TTYVTDisallocate=no"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/systemd/system.conf.d/10-watchdog.conf"
+host = "fastpi"
+reason = "RuntimeWatchdogSec 14s (Docker/_global/pi-hardening-runbook.md) is overridden by the rpi package's 40-rpi-enable-watchdog.conf (1m effective); owner decides whether 14s should win"
+
+[[accepted]]
+kind = "etc"
+path = "/etc/tmpfiles.d/git-privacy-backup.conf"
+host = "fastpi"
+reason = "installed by claude-config (git-privacy rewrite backup of 2026-12-23, removable after 2027-01-22)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/git-privacy-list.service"
+host = "fastpi"
+reason = "installed by claude-config (git-privacy)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/git-privacy-list.timer"
+host = "fastpi"
+reason = "installed by claude-config (git-privacy)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/git-privacy-scan.service"
+host = "fastpi"
+reason = "installed by claude-config (git-privacy)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/git-privacy-scan.timer"
+host = "fastpi"
+reason = "installed by claude-config (git-privacy)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/tower-update.service"
+host = "fastpi"
+reason = "installed from the HomeLab-Unraid-Tower repo (fastpi/tower-update/, docs/updates.md)"
+
+[[accepted]]
+kind = "unit"
+path = "/home/pi/.config/systemd/user/tower-update.timer"
+host = "fastpi"
+reason = "installed from the HomeLab-Unraid-Tower repo (fastpi/tower-update/, docs/updates.md)"

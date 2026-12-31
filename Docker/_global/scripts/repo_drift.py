@@ -2,6 +2,7 @@
 """Repo-vs-live drift: what runs or is installed on this host but differs from the repo (nightly, repo-drift.timer).
 Kinds: compose (running containers vs `docker compose config` of the repo: image, env keys, mounts, labels), unit (systemd units and drop-ins), script (/usr/local), etc (/etc drop-ins, sysctl and journald effective values), worktree (uncommitted files in the repo).
 Writes the textfile metrics drift_items{host,kind} and a JSON list of the items (read by arch_page.py). Never prints env values. Never fixes anything. Doc: README.md "repo-drift".
+Accepted list: Docker/_global/repo-drift-accepted.toml ([[accepted]] path, kind, reason, optional host) silences exactly those items; an entry that matches nothing is reported as stale.
 Usage: repo_drift.py --host fastpi --prom FILE --json FILE [--no-help]   Tests: python3 test_repo_drift.py"""
 import argparse
 import json
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -21,6 +23,7 @@ SCRIPT_DIRS = [Path("/usr/local/sbin"), Path("/usr/local/bin"), Path("/usr/local
 ETC_DIRS = [Path(p) for p in ("/etc/sysctl.d", "/etc/modprobe.d", "/etc/tmpfiles.d", "/etc/ssh/sshd_config.d", "/etc/apt/apt.conf.d", "/etc/docker", "/etc/claude-here")]
 SKIP_REPO = re.compile(r"(^|/)(_Deprecated|plugins-local|node_modules|__pycache__)/|\.bak|/test[_-]|\.pyc$")
 TIMEOUT = 120
+ACCEPTED = REPO / "Docker/_global/repo-drift-accepted.toml"
 
 
 # ---------- compose ----------
@@ -47,6 +50,13 @@ def compose_diffs(svc, insp):
         elif str(live_labels[k]) != str(v):
             out.append(f"label changed: {k}")
     return out
+
+
+def hash_drifted(svc, live, want):
+    """A container on `network_mode: service:X` stores a hash with X's container id, so `config --hash` can never equal it: not comparable."""
+    if not want or str(svc.get("network_mode", "")).startswith("service:"):
+        return False
+    return want != live
 
 
 def parse_hashes(out):
@@ -96,7 +106,7 @@ def collect_compose(runner=sh):
                 continue
             items += [{"kind": "compose", "path": f"{proj}/{name}", "detail": r} for r in compose_diffs(svc, d)]
             want = hashes.get(lab.get("com.docker.compose.service", ""))
-            if want and want != lab.get("com.docker.compose.config-hash"):
+            if hash_drifted(svc, lab.get("com.docker.compose.config-hash"), want):
                 items.append({"kind": "compose", "path": f"{proj}/{name}", "detail": "config-hash: repo compose changed since the container was created"})
     return items
 
@@ -107,11 +117,12 @@ def norm(name):
     return re.sub(r"\.(sh|py)$", "", name).replace("_", "-")
 
 
-def install_map(text):
+def install_map(text, home=HOME):
     """dest path -> source basename from `install ... "$X/src" /dest` lines and the SCRIPTS=( ) list of install-root-scripts.sh."""
     out = {}
-    for m in re.finditer(r'\binstall\b[^\n]*?"?\$\{?\w+\}?/([\w./-]+)"?\s+(/[\w./-]+)', text):
-        src, dest = m.groups()
+    for m in re.finditer(r'\binstall\b[^\n]*?"?\$\{?\w+\}?/([\w./-]+)"?\s+"?(\$\{?HOME\}?)?(/[\w./@-]+)', text):
+        src, h, dest = m.groups()
+        dest = (str(home) if h else "") + dest
         out[dest + src.rsplit("/", 1)[-1] if dest.endswith("/") else dest] = src.rsplit("/", 1)[-1]
     arr = re.search(r"^SCRIPTS=\(\n(.*?)^\)", text, re.M | re.S)
     dm = re.search(r"DEST=\$\{\w+:-([^}]+)\}", text)
@@ -189,7 +200,7 @@ class RepoIndex:
         return list(dict.fromkeys(c))
 
     def mentions(self, path, runner=sh):
-        return runner(["git", "-C", str(self.repo), "grep", "-qF", "--", str(path)]).returncode == 0
+        return runner(["git", "-C", str(self.repo), "grep", "-qF", "-e", str(path), "--", ".", ":(exclude)" + str(ACCEPTED.relative_to(REPO))]).returncode == 0
 
 
 def dpkg_owned(paths, runner=sh):
@@ -332,6 +343,34 @@ def collect_worktree(runner=sh):
     return [{"kind": "worktree", "path": path, "detail": what} for what, path in parse_porcelain(p.stdout)]
 
 
+# ---------- accepted list ----------
+
+def load_accepted(path, host):
+    """Entries of the accepted file that apply to this host (no `host` key = every host). Missing file = none."""
+    try:
+        data = tomllib.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return []
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"{path}: {e}")
+    out = []
+    for e in data.get("accepted", []):
+        if not all(isinstance(e.get(k), str) and e[k] for k in ("path", "kind", "reason")) or e["kind"] not in KINDS:
+            raise ValueError(f"{path}: entry needs path, kind ({'/'.join(KINDS)}) and reason: {e}")
+        if e.get("host", host) == host:
+            out.append(e)
+    return out
+
+
+def apply_accepted(items, accepted):
+    """(items not accepted, stale entries as items). Stale = no item has that path and kind."""
+    keys = {(e["kind"], e["path"]) for e in accepted}
+    kept = [i for i in items if (i["kind"], i["path"]) not in keys]
+    seen = {(i["kind"], i["path"]) for i in items}
+    stale = [{"kind": e["kind"], "path": e["path"], "detail": f"stale accepted entry (matches nothing): {e['reason']}"} for e in accepted if (e["kind"], e["path"]) not in seen]
+    return kept, stale
+
+
 # ---------- output ----------
 
 def counts(items):
@@ -397,6 +436,14 @@ def main(argv=None):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             print(f"ERROR {kind}: {e}", file=sys.stderr)
             failed.append(kind)
+    bad = False
+    try:
+        accepted = [e for e in load_accepted(ACCEPTED, a.host) if e["kind"] not in failed]
+        items, stale = apply_accepted(items, accepted)
+        items += stale
+    except ValueError as e:
+        print(f"ERROR accepted list: {e}", file=sys.stderr)
+        bad = True
     items = merge_previous(items, failed, prev)
     now = time.time()
     c = counts(items)
@@ -408,7 +455,7 @@ def main(argv=None):
     for i in items:
         print(f"{a.host} {i['kind']} {i['path']}: {i['detail']}")
     print(f"drift: " + ", ".join(f"{k} {c[k]}" for k in KINDS) + (f"; errors: {' '.join(failed)}" if failed else ""))
-    return 1 if failed else 0
+    return 1 if failed or bad else 0
 
 
 if __name__ == "__main__":
