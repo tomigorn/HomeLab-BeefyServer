@@ -255,6 +255,10 @@ class Helpers(unittest.TestCase):
         self.assertTrue(rr.is_risky("docker compose up -d x\n"))
         self.assertFalse(rr.is_risky("# docker compose up\necho 'Run: docker compose up -d'\nsudo install a b\n"))
 
+    def test_check_header_contract(self):
+        self.assertTrue(rr.CHECK_HEADER.search("# Usage: install.sh          install\n#        install.sh --check  print the number of copies that differ (0 = fine)"))
+        self.assertFalse(rr.CHECK_HEADER.search("#        apt/install.sh --check     dry run of unattended-upgrades with the installed config"))
+
     def test_busy_verdict(self):
         self.assertEqual(rr.busy_verdict(0, []), (False, ""))
         self.assertTrue(rr.busy_verdict(1, [])[0])

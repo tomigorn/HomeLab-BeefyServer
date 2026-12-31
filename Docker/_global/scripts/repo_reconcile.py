@@ -3,7 +3,7 @@
 A unit, script or /etc file that differs from its repo source is fixed by the installer that names it (install-root-scripts.sh --check, install*.sh), then the project's post-update check runs; a failure restores the previous installed copies and sends ONE message (remembered in the state file).
 A compose project whose container differs from the repo compose is recreated through update-project.sh <dir> recreate, except edge projects and download stacks with jobs in the queue: those are reported once with the exact command. Waits while the repo files it would install have uncommitted edits. Never deletes anything ("no repo source" is repo_drift.py's report).
 Same file on fastpi and beefy: keep identical. Doc: README.md "Repo drift".
-A --check counts as drift only when it exits 0 and prints a number > 0 on its last line (other --check meanings are ignored).
+A --check is run only when the installer's header comment says it prints a number (install-root-scripts.sh); it counts as drift only when it exits 0 and prints a number > 0 on its last line (other --check meanings are ignored).
 Usage: repo_reconcile.py [--dry-run] [--state FILE]    Tests: python3 test_repo_reconcile.py"""
 import argparse
 import fcntl
@@ -29,6 +29,7 @@ FIXABLE = re.compile(r"^(image:|env key missing|mount missing|label (missing|cha
 STATEFUL_TIERS = {"notify", "edge"}
 RISKY = re.compile(r"docker\s+(compose\s+)?(restart|stop|down|rm)\b|compose\s+(up|down|restart|stop)\b|systemctl\s+(restart|stop)\s+\S*(traefik|authentik|crowdsec|adguard|docker)")
 BUSY_QBIT = ("downloading", "stalledDL", "metaDL", "forcedMetaDL", "queuedDL", "forcedDL", "checkingDL", "checkingResumeData", "allocating", "moving")
+CHECK_HEADER = re.compile(r"^#.*--check\b.*\b(prints?|number|count)\b", re.M | re.I)
 INSTALL_TIMEOUT = 1800
 CHECK_TIMEOUT = 600
 
@@ -140,7 +141,7 @@ def collect_file_items(repo=REPO):
         sig = sha(*[c.read_bytes() for c in cands if c.is_file()])
         items.append(Item("report", f"noinstaller:{p}", sig, f"{p} differs from the repo and no installer names it", command="add it to its install.sh, then run that"))
     for inst, text in installers:
-        if "--check" not in text or any(i.installer == inst for i in items):
+        if not CHECK_HEADER.search("\n".join(text.splitlines()[:15])) or any(i.installer == inst for i in items):
             continue
         rc, out = run(["bash", str(inst), "--check"], timeout=CHECK_TIMEOUT)
         last = (out.strip().splitlines() or ["?"])[-1]
