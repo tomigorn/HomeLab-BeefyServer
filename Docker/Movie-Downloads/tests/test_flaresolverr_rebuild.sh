@@ -51,9 +51,11 @@ case "$url" in
   */tag) body='[{"label":"flaresolverr","id":1}]' ;;
   */indexer/test)
     id=$(grep -o '"id": *[0-9]*' | head -1 | grep -o '[0-9]*$'); v=FAKE_IDX_$id
+    echo "$id" >> "$FAKE_TESTS"
     case "${!v:-ok}" in
       ok) ;;
       challenge) code=400; body='[{"errorMessage":"Unable to access x, FlareSolverr: Error solving the challenge. Timeout after 60.0 seconds."}]' ;;
+      hang) exec sleep 30 ;;
       timeout) [ -z "$wcode" ] || printf 000; exit 28 ;;
       ended) code=400; body='[{"errorMessage":"Unable to connect to indexer. An error occurred while sending the request.","detailedDescription":"The response ended prematurely. (ResponseEnded)"}]' ;;
       other) code=400; body='[{"errorMessage":"Name or service not known"}]' ;;
@@ -70,8 +72,8 @@ printf '#!/bin/sh\nexit "${FAKE_POSTCHECK_RC:-0}"\n' > "$T/postcheck"; chmod +x 
 export FAKE_INDEXERS='[{"id":4,"enable":true,"tags":[1]},{"id":6,"enable":true,"tags":[1]},{"id":9,"enable":true,"tags":[1]},{"id":5,"enable":true,"tags":[]},{"id":7,"enable":false,"tags":[1]}]'
 
 run_real() { # the real verify against the fakes
-  : > "$T/log"; : > "$T/alerts"
-  PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FS_STATE="$T/state" FS_DRIVER_DIR=/srv/appdata/flaresolverr FS_ALERT="$T/alert" \
+  : > "$T/log"; : > "$T/alerts"; : > "$T/tests"
+  PATH="$T/bin:$PATH" FAKE_LOG="$T/log" FAKE_TESTS="$T/tests" FS_TEST_TIMEOUT=${FS_TEST_TIMEOUT:-1} FS_STATE="$T/state" FS_DRIVER_DIR=/srv/appdata/flaresolverr FS_ALERT="$T/alert" \
     FS_PROWLARR_CONFIG="$T/prowlarr.xml" FS_PROWLARR_URL=http://prowlarr FS_POST_CHECK="$T/postcheck" bash "$SCRIPT" "$@" > "$T/out" 2>&1
 }
 
@@ -122,13 +124,19 @@ echo "verify (health, plain request, tagged indexers)"
 export FAKE_FP_candidate=new
 run_real; rc=$?
 assert_eq "all tagged indexers ok: exit 0, no alert" "0 0" "$rc $(grep -c . "$T/alerts")"
+FAKE_IDX_4=ok run_real; rc=$?
+assert_eq "first indexer ok: later ones are not tested" "0 4" "$rc $(tr '\n' ' ' < "$T/tests" | sed 's/ $//')"
 FAKE_IDX_4=challenge FAKE_IDX_6=challenge FAKE_IDX_9=ok run_real; rc=$?
 assert_eq "one indexer ok, others blocked: exit 0" "0" "$rc"
 assert_eq "one ok: no info line" "0" "$(grep -c 'sites blocked' "$T/out")"
 FAKE_IDX_4=challenge FAKE_IDX_6=timeout FAKE_IDX_9=challenge run_real; rc=$?
 assert_eq "all blocked by the challenge, image fine: exit 0, no rollback" "0 0" "$rc $(grep -c 'rollback flaresolverr-local:current' "$T/log")"
+assert_eq "no test passed: every indexer is tested" "4 6 9" "$(tr '\n' ' ' < "$T/tests" | sed 's/ $//')"
 assert_eq "all blocked: one info line, no alert" "1 0" "$(grep -c 'image OK, sites blocked by Cloudflare' "$T/out") $(grep -c . "$T/alerts")"
 assert_eq "only the enabled tagged indexers are tested" "3" "$(grep -c 'indexer .: Cloudflare challenge' "$T/out")"
+start=$SECONDS
+FAKE_IDX_4=hang FAKE_IDX_6=hang FAKE_IDX_9=hang run_real; rc=$?
+assert_eq "hanging indexer tests: blocked, no rollback, capped per indexer" "0 1 1" "$rc $(grep -c 'image OK, sites blocked' "$T/out") $(( SECONDS - start < 10 ? 1 : 0 ))"
 FAKE_IDX_4=ended FAKE_IDX_6=ended FAKE_IDX_9=ended run_real; rc=$?
 assert_eq "all indexers: connection dropped by FlareSolverr (ResponseEnded) = blocked, no rollback" "0 1" "$rc $(grep -c "image OK, sites blocked" "$T/out")"
 FAKE_IDX_4=other run_real; rc=$?

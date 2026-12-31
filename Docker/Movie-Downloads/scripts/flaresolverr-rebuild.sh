@@ -34,13 +34,13 @@ driver() { # driver new|rollback
 
 apply() { (cd "$MD" && $DOCKER compose up -d --no-deps flaresolverr >/dev/null 2>&1); }
 
-# a Prowlarr indexer test through FlareSolverr; 0 = ok, 2 = Cloudflare challenge not solved (unsolved challenge, timeout or connection dropped by FlareSolverr), 1 = any other failure
+# a Prowlarr indexer test through FlareSolverr, capped at FS_TEST_TIMEOUT (60 s); 0 = ok, 2 = Cloudflare challenge not solved (unsolved challenge, timeout or connection dropped by FlareSolverr), 1 = any other failure
 indexer_test() { # indexer_test <id>
   local out code rc=0
   out=$(mktemp)
-  code=$(pr_post "$PR_URL/api/v1/indexer/test" -o "$out" < <(pr_get "$PR_URL/api/v1/indexer/$1")) || rc=$?
+  code=$(PR_WRAP="timeout ${FS_TEST_TIMEOUT:-60}" pr_post "$PR_URL/api/v1/indexer/test" -o "$out" < <(pr_get "$PR_URL/api/v1/indexer/$1")) || rc=$?
   if [ "$rc" = 0 ] && [[ $code == 2* ]]; then rm -f "$out"; return 0; fi
-  if [ "$rc" = 28 ] || grep -qiE 'solving the challenge|challenge detected|Timeout after|ResponseEnded|Unable to connect to indexer' "$out"; then rm -f "$out"; return 2; fi
+  if [ "$rc" = 28 ] || [ "$rc" = 124 ] || grep -qiE 'solving the challenge|challenge detected|Timeout after|ResponseEnded|Unable to connect to indexer' "$out"; then rm -f "$out"; return 2; fi
   rm -f "$out"; return 1
 }
 
@@ -60,7 +60,7 @@ verify() {
   port=$(sed -n 's/^PROWLARR_PORT=//p' "$MD/.env" 2>/dev/null); port=${port:-9696}
   PR_URL=${FS_PROWLARR_URL:-http://127.0.0.1:$port}
   pr_get() { curl -sf -m 150 -H @<(printf 'X-Api-Key: %s\n' "$k") "$@"; }
-  pr_post() { curl -s -m 280 -w '%{http_code}' -H @<(printf 'X-Api-Key: %s\n' "$k") -H 'Content-Type: application/json' -X POST -d @- "$@"; }
+  pr_post() { ${PR_WRAP:-} curl -s -m 280 -w '%{http_code}' -H @<(printf 'X-Api-Key: %s\n' "$k") -H 'Content-Type: application/json' -X POST -d @- "$@"; }
   proxy=$(pr_get "$PR_URL/api/v1/indexerproxy" | jq -c 'first(.[] | select(.implementation == "FlareSolverr"))')
   pr_post "$PR_URL/api/v1/indexerproxy/test" -o /dev/null <<<"$proxy" | grep -q '^2' || { log "Prowlarr proxy test failed"; return 1; }
   tag=$(pr_get "$PR_URL/api/v1/tag" | jq -r '.[] | select(.label == "flaresolverr") | .id')
@@ -70,7 +70,7 @@ verify() {
     n=$((n+1)); rc=0
     indexer_test "$id" || rc=$?
     case $rc in
-      0) ok=$((ok+1)) ;;
+      0) ok=$((ok+1)); break ;;
       2) blocked=$((blocked+1)); log "Prowlarr indexer $id: Cloudflare challenge not solved" ;;
       *) log "Prowlarr indexer $id test failed"; return 1 ;;
     esac
